@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import case, cast, func, literal, select, true
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Text, case, cast, func, literal, select, true
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.database.models.decision import Decision
@@ -560,7 +560,9 @@ class AnalyticsRepository:
         topic_elements = func.jsonb_array_elements(safe_topics).table_valued(
             "value"
         ).lateral("topic_elements")
-        raw_topic = topic_elements.c.value.op("#>>")(literal("{}"))
+        raw_topic = topic_elements.c.value.op("#>>")(
+            literal([], type_=ARRAY(Text))
+        )
         normalized_topic = func.btrim(
             func.regexp_replace(func.lower(raw_topic), r"\s+", " ", "g")
         )

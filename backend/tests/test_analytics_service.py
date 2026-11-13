@@ -296,6 +296,8 @@ class AnalyticsServiceTests(unittest.TestCase):
         self.assertIn("summaries.version desc", topic_sql)
         self.assertIn("jsonb_typeof", topic_sql)
         self.assertIn("jsonb_array_elements", topic_sql)
+        self.assertIn("#>>", topic_sql)
+        self.assertIn("::TEXT[]", topic_sql)
         self.assertIn("regexp_replace", topic_sql)
         self.assertIn("distinct", topic_sql)
         self.assertIn("row_number() over", topic_sql)
