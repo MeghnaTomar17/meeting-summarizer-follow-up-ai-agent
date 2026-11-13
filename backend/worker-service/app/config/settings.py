@@ -28,10 +28,19 @@ class WorkerSettings(SharedSettings):
     celery_result_serializer: Literal["json"] = "json"
     celery_accept_content: tuple[Literal["json"], ...] = ("json",)
     celery_timezone: Literal["UTC"] = "UTC"
-    celery_task_acks_late: Literal[True] = True
-    celery_task_reject_on_worker_lost: Literal[True] = True
+    # Use bool types so Pydantic Settings parses environment strings; the
+    # validator below keeps these reliability settings fixed at True.
+    celery_task_acks_late: bool = True
+    celery_task_reject_on_worker_lost: bool = True
     celery_worker_prefetch_multiplier: int = Field(default=1, ge=1)
     celery_worker_concurrency: int = Field(default=1, ge=1)
+
+    @field_validator("celery_task_acks_late", "celery_task_reject_on_worker_lost")
+    @classmethod
+    def require_reliable_task_delivery(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError("Celery task acknowledgment reliability settings must remain enabled.")
+        return value
 
     @field_validator("background_job_verification_public_key", mode="before")
     @classmethod
