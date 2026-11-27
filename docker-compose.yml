@@ -112,8 +112,16 @@ services:
     environment:
       <<: *docker-service-env
       APP_ENV: ${APP_ENV:-development}
+      BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY:
       INTERNAL_PRINCIPAL_PUBLIC_KEY:
       OUTBOX_PUBLICATION_AUTH_PRIVATE_KEY:
+      OUTBOX_PUBLICATION_MAX_ATTEMPTS: ${OUTBOX_PUBLICATION_MAX_ATTEMPTS:-3}
+      OUTBOX_PUBLICATION_MAX_AMBIGUITY_RECOVERY_CLAIMS: ${OUTBOX_PUBLICATION_MAX_AMBIGUITY_RECOVERY_CLAIMS:-1}
+      OUTBOX_PUBLICATION_RETRY_BASE_SECONDS: ${OUTBOX_PUBLICATION_RETRY_BASE_SECONDS:-2}
+      OUTBOX_PUBLICATION_RETRY_MAX_SECONDS: ${OUTBOX_PUBLICATION_RETRY_MAX_SECONDS:-60}
+      PROCESSING_JOB_LEASE_SECONDS: ${PROCESSING_JOB_LEASE_SECONDS:-960}
+      OUTBOX_DISPATCH_POLL_INTERVAL_SECONDS: ${OUTBOX_DISPATCH_POLL_INTERVAL_SECONDS:-5}
+      OUTBOX_DISPATCH_BATCH_SIZE: ${OUTBOX_DISPATCH_BATCH_SIZE:-10}
     expose:
       - "8001"
     depends_on:
@@ -127,6 +135,32 @@ services:
       timeout: 5s
       retries: 3
       start_period: 25s
+    restart: unless-stopped
+
+  outbox-dispatcher:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/meeting.Dockerfile
+    environment:
+      <<: *docker-service-env
+      APP_ENV: ${APP_ENV:-development}
+      INTERNAL_PRINCIPAL_PUBLIC_KEY:
+      OUTBOX_PUBLICATION_AUTH_PRIVATE_KEY:
+      OUTBOX_PUBLICATION_MAX_ATTEMPTS: ${OUTBOX_PUBLICATION_MAX_ATTEMPTS:-3}
+      OUTBOX_PUBLICATION_MAX_AMBIGUITY_RECOVERY_CLAIMS: ${OUTBOX_PUBLICATION_MAX_AMBIGUITY_RECOVERY_CLAIMS:-1}
+      OUTBOX_PUBLICATION_RETRY_BASE_SECONDS: ${OUTBOX_PUBLICATION_RETRY_BASE_SECONDS:-2}
+      OUTBOX_PUBLICATION_RETRY_MAX_SECONDS: ${OUTBOX_PUBLICATION_RETRY_MAX_SECONDS:-60}
+      PROCESSING_JOB_LEASE_SECONDS: ${PROCESSING_JOB_LEASE_SECONDS:-960}
+      OUTBOX_DISPATCH_POLL_INTERVAL_SECONDS: ${OUTBOX_DISPATCH_POLL_INTERVAL_SECONDS:-5}
+      OUTBOX_DISPATCH_BATCH_SIZE: ${OUTBOX_DISPATCH_BATCH_SIZE:-10}
+    command: ["python", "-m", "app.outbox_dispatcher"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - mannerai-network
+    healthcheck:
+      disable: true
     restart: unless-stopped
 
   ai-service:
@@ -168,8 +202,18 @@ services:
     environment:
       <<: *docker-service-env
       APP_ENV: ${APP_ENV:-development}
+      BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY:
       QDRANT_API_KEY:
-      EMBEDDING_MODEL:
+      QDRANT_COLLECTION_NAME: ${QDRANT_COLLECTION_NAME:-meeting_chunks_qwen3_v1}
+      QDRANT_DISTANCE_METRIC: ${QDRANT_DISTANCE_METRIC:-Cosine}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-ollama}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-qwen3-embedding:0.6b}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1024}
+      EMBEDDING_MODEL_DIGEST: ${EMBEDDING_MODEL_DIGEST:-sha256:ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d}
+      EMBEDDING_TIMEOUT_SECONDS: ${EMBEDDING_TIMEOUT_SECONDS:-30}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OLLAMA_BASE_URL: ${OLLAMA_DOCKER_BASE_URL:-http://host.docker.internal:11434}
     ports:
       - "${SEARCH_SERVICE_PORT:-8003}:8003"
     depends_on:
@@ -193,6 +237,7 @@ services:
     environment:
       <<: *docker-service-env
       APP_ENV: ${APP_ENV:-development}
+      BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY:
       AI_MODEL_PROVIDER: ${AI_MODEL_PROVIDER:-ollama}
       AI_MODEL: ${AI_MODEL:-llama3.2:3b}
       OLLAMA_BASE_URL: ${OLLAMA_DOCKER_BASE_URL:-http://host.docker.internal:11434}

@@ -10,7 +10,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from sqlalchemy import DateTime, Enum as SQLEnum, Text
+from sqlalchemy import DateTime, Enum as SQLEnum, Index, String, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -19,7 +19,7 @@ from shared.database.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 
 
 class MeetingStatus(str, Enum):
-    """Persisted lifecycle states for a meeting."""
+    """Coarse meeting lifecycle projection; processing jobs are authoritative."""
 
     PENDING = "pending"
     PROCESSING = "processing"
@@ -31,6 +31,7 @@ class Meeting(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """Meeting domain entity."""
 
     __tablename__ = "meetings"
+    __table_args__ = (Index("ix_meetings_deleted_at_id", "deleted_at", "id"),)
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -58,6 +59,11 @@ class Meeting(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         DateTime(timezone=True),
         nullable=True,
     )
+
+    timezone_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    # Durable soft-delete intent; public reads exclude rows with a tombstone.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     participants: Mapped[list[Any]] = mapped_column(
         JSONB,

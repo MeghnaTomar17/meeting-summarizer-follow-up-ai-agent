@@ -10,7 +10,12 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.repositories.job_outbox_repository import JobOutboxRepository
+from app.repositories.transcript_index_cleanup_job_repository import (
+    TranscriptIndexCleanupIdentityError,
+    TranscriptIndexCleanupJobRepository,
+)
 from shared.database.models.job_outbox_event import JobOutboxEvent
+from shared.schemas.transcript_index_cleanup_job import TRANSCRIPT_CLEANUP_EVENT_TYPE
 from shared.jobs.outbox_policy import (
     MAX_OUTBOX_AMBIGUITY_RECOVERY_CLAIMS,
     MAX_OUTBOX_PUBLICATION_ATTEMPTS,
@@ -32,6 +37,17 @@ class OutboxEventPublisher(Protocol):
         job_id: UUID,
         event_type: str,
         payload: dict[str, object],
+    ) -> None: ...
+
+    async def publish_transcript_cleanup_outbox_event(
+        self,
+        *,
+        event_id: UUID,
+        owner_id: UUID,
+        job_id: UUID,
+        event_type: str,
+        payload: dict[str, object],
+        service_subject: str = "meeting-service",
     ) -> None: ...
 
 
@@ -94,16 +110,44 @@ class JobOutboxRelayService:
             raise OutboxLeaseLostError("Outbox event does not have a current publication lease.")
 
         try:
-            await self._publisher.publish_outbox_event(
-                event_id=event.id,
-                owner_id=event.owner_id,
-                job_id=event.job_id,
-                event_type=event.event_type,
-                payload=event.payload,
-            )
+            if event.event_type == TRANSCRIPT_CLEANUP_EVENT_TYPE:
+                # Owner/scope authority comes from the persisted cleanup job
+                # and its source rows, never from a client or bare outbox JSON.
+                async with self._session_factory() as session:
+                    async with session.begin():
+                        owner_id, envelope = await TranscriptIndexCleanupJobRepository(
+                            session
+                        ).resolve_publication_identity(
+                            event_id=event.id,
+                            job_id=event.job_id,
+                            lease_token=lease_token,
+                            now=self._clock(),
+                        )
+                await self._publisher.publish_transcript_cleanup_outbox_event(
+                    event_id=event.id,
+                    owner_id=owner_id,
+                    job_id=event.job_id,
+                    event_type=event.event_type,
+                    payload=envelope.model_dump(mode="json"),
+                )
+            else:
+                await self._publisher.publish_outbox_event(
+                    event_id=event.id,
+                    owner_id=event.owner_id,
+                    job_id=event.job_id,
+                    event_type=event.event_type,
+                    payload=event.payload,
+                )
         except OutboxPublicationError as error:
             await self._record_publication_failure(event, lease_token, error)
             raise
+        except TranscriptIndexCleanupIdentityError:
+            # Persisted scope/eligibility is resolved before calling the
+            # external publisher. A mismatch is a permanent invalid event,
+            # not an ambiguous broker outcome.
+            error = OutboxPublicationError(OutboxFailureCategory.EVENT_INVALID)
+            await self._record_publication_failure(event, lease_token, error)
+            raise error from None
         except Exception:
             # Once the publisher boundary is entered, unexpected failure does
             # not establish whether the broker accepted the message.

@@ -115,13 +115,23 @@ class QdrantVectorRepository:
                 collection = await self._client.get_collection(collection_name)
                 self._validate_existing_collection(collection)
             else:
-                await self._client.create_collection(
-                    collection_name=collection_name,
-                    vectors_config=_qdrant_models().VectorParams(
-                        size=self._settings.embedding_dimensions,
-                        distance=_distance_for(self._settings.qdrant_distance_metric),
-                    ),
-                )
+                try:
+                    await self._client.create_collection(
+                        collection_name=collection_name,
+                        vectors_config=_qdrant_models().VectorParams(
+                            size=self._settings.embedding_dimensions,
+                            distance=_distance_for(self._settings.qdrant_distance_metric),
+                        ),
+                    )
+                except Exception:
+                    # Another Search instance may have created the same
+                    # configured collection after our existence check. Accept
+                    # only a now-existing collection with the exact expected
+                    # vector configuration; otherwise preserve a safe failure.
+                    if not await self._client.collection_exists(collection_name):
+                        raise
+                    collection = await self._client.get_collection(collection_name)
+                    self._validate_existing_collection(collection)
             self._initialized = True
         except QdrantCollectionConfigurationMismatchError:
             raise
@@ -152,6 +162,7 @@ class QdrantVectorRepository:
                     payload={
                         **record.chunk.model_dump(mode="json"),
                         "embedding_model": record.embedding_model.model_dump(mode="json"),
+                        "embedding_model_digest": self._settings.embedding_model_digest,
                     },
                 )
                 for record in batch.records
@@ -228,13 +239,17 @@ class QdrantVectorRepository:
             results.append(self._validate_search_point(point, scope))
         return results
 
-    async def delete_transcript(self, transcript_id: UUID) -> None:
-        """Delete points matching a transcript payload identity."""
-        await self._delete_by_payload("transcript_id", transcript_id)
+    async def delete_meeting(self, *, owner_id: UUID, meeting_id: UUID) -> None:
+        """Delete only one owner's exact meeting projection in this collection."""
+        await self._delete_by_scope(owner_id=owner_id, meeting_id=meeting_id)
 
-    async def delete_meeting(self, meeting_id: UUID) -> None:
-        """Delete points matching a meeting payload identity."""
-        await self._delete_by_payload("meeting_id", meeting_id)
+    async def delete_transcript(
+        self, *, owner_id: UUID, meeting_id: UUID, transcript_id: UUID
+    ) -> None:
+        """Delete only one owner/meeting/revision projection."""
+        await self._delete_by_scope(
+            owner_id=owner_id, meeting_id=meeting_id, transcript_id=transcript_id
+        )
 
     async def aclose(self) -> None:
         """Close only the SDK client owned by this repository."""
@@ -265,14 +280,32 @@ class QdrantVectorRepository:
         except Exception:
             raise QdrantOperationError() from None
 
-    async def _delete_by_payload(self, field: str, value: UUID) -> None:
+    async def _delete_by_scope(
+        self,
+        *,
+        owner_id: UUID,
+        meeting_id: UUID,
+        transcript_id: UUID | None = None,
+    ) -> None:
         self._require_initialized()
+        fields = {"owner_id": owner_id, "meeting_id": meeting_id}
+        if transcript_id is not None:
+            fields["transcript_id"] = transcript_id
         try:
+            selector = _qdrant_models().FilterSelector(
+                filter=_qdrant_models().Filter(
+                    must=[
+                        _qdrant_models().FieldCondition(
+                            key=field,
+                            match=_qdrant_models().MatchValue(value=str(value)),
+                        )
+                        for field, value in fields.items()
+                    ]
+                )
+            )
             await self._client.delete(
                 collection_name=self._settings.qdrant_collection_name,
-                points_selector=_qdrant_models().FilterSelector(
-                    filter=self._payload_filter(field, value)
-                ),
+                points_selector=selector,
                 wait=True,
             )
         except Exception:
@@ -350,6 +383,8 @@ class QdrantVectorRepository:
                 or model_identity.provider != self._settings.embedding_provider
                 or model_identity.model != self._settings.embedding_model
                 or model_identity.dimensions != self._settings.embedding_dimensions
+                or payload.get("embedding_model_digest")
+                != self._settings.embedding_model_digest
             ):
                 raise ValueError("Inconsistent point identity or owner")
             score = point.score

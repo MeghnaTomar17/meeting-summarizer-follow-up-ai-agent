@@ -8,7 +8,10 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from shared.database.models.meeting import Meeting
+from shared.database.models.meeting import MeetingStatus
 from shared.database.models.processing_job import ProcessingJobRecord
+from shared.jobs.status_projection import meeting_status_for_job_status
 
 
 class ProcessingJobRepository:
@@ -41,3 +44,41 @@ class ProcessingJobRepository:
     async def update(self, record: ProcessingJobRecord) -> ProcessingJobRecord:
         await self._session.flush()
         return record
+
+    async def synchronize_meeting_status_from_latest_job(
+        self, meeting_id: UUID, owner_id: UUID
+    ) -> MeetingStatus:
+        """Project the latest owner-authorized job status onto its Meeting row.
+
+        The caller owns the transaction. Locking the Meeting row serializes
+        projections made by concurrent job lifecycle transactions.
+        """
+        meeting_result = await self._session.execute(
+            select(Meeting)
+            .where(
+                Meeting.id == meeting_id,
+                Meeting.created_by == owner_id,
+            )
+            .with_for_update()
+        )
+        meeting = meeting_result.scalar_one_or_none()
+        if meeting is None:
+            raise ValueError("Processing job meeting is unavailable to its owner.")
+
+        latest_status = await self._session.scalar(
+            select(ProcessingJobRecord.status)
+            .where(
+                ProcessingJobRecord.meeting_id == meeting_id,
+                ProcessingJobRecord.owner_id == owner_id,
+            )
+            .order_by(
+                ProcessingJobRecord.created_at.desc(),
+                ProcessingJobRecord.job_id.desc(),
+            )
+            .limit(1)
+        )
+        if latest_status is None:
+            raise ValueError("Processing job status is unavailable for its meeting.")
+        meeting.status = meeting_status_for_job_status(latest_status)
+        await self._session.flush()
+        return meeting.status

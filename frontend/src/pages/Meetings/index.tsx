@@ -1,62 +1,134 @@
-import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useLocation } from "react-router-dom";
 import { ApiError } from "../../utils/apiClient";
-import { meetingApi, type MeetingListItem, type MeetingListResponse } from "../../services/meetingApi";
+import { meetingApi, type MeetingListItem, type MeetingListResponse, type ProcessingStatus } from "../../services/meetingApi";
+import { Button } from "../../components/ui/Button";
+import { Icon } from "../../components/ui/Icon";
+import { PageHeader } from "../../components/ui/PageHeader";
+import { StatePanel } from "../../components/ui/StatePanel";
+import { StatusBadge } from "../../components/ui/StatusBadge";
 
 const PAGE_SIZE = 20;
+const processingStatuses: { value: ProcessingStatus; label: string }[] = [
+  { value: "queued", label: "Queued" },
+  { value: "running", label: "Running" },
+  { value: "completed", label: "Completed" },
+  { value: "partial", label: "Partial" },
+  { value: "failed", label: "Failed" },
+];
 
 function errorMessage(error: unknown): string {
   return error instanceof ApiError ? error.message : "Unable to load meetings. Try again.";
 }
 
 function meetingDate(value: string | null): string {
-  if (!value) return "Not scheduled";
+  if (!value) return "Date not set";
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 
-function Status({ children }: { children: string }) {
-  return <span className={`status-pill status-${children}`}>{children.replaceAll("_", " ")}</span>;
+function restoredLibraryState(value: unknown): { page: number; query: string; processingFilter: ProcessingStatus | "all" } {
+  if (!value || typeof value !== "object") return { page: 1, query: "", processingFilter: "all" };
+  const state = value as { page?: unknown; query?: unknown; processingFilter?: unknown };
+  const page = state.page;
+  const query = state.query;
+  const filter = state.processingFilter;
+  return {
+    page: typeof page === "number" && Number.isInteger(page) && page > 0 ? page : 1,
+    query: typeof query === "string" ? query : "",
+    processingFilter: filter === "all" || processingStatuses.some((status) => status.value === filter)
+      ? filter as ProcessingStatus | "all"
+      : "all",
+  };
 }
 
 export default function MeetingsPage() {
-  const [page, setPage] = useState(1);
+  const location = useLocation();
+  const [restoredState] = useState(() => restoredLibraryState(location.state));
+  const [page, setPage] = useState(restoredState.page);
   const [result, setResult] = useState<MeetingListResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [query, setQuery] = useState(restoredState.query);
+  const [processingFilter, setProcessingFilter] = useState<ProcessingStatus | "all">(restoredState.processingFilter);
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    let active = true;
     setLoading(true);
     setError(null);
-    try {
-      setResult(await meetingApi.list(page, PAGE_SIZE));
-    } catch (reason) {
-      setError(errorMessage(reason));
-    } finally {
-      setLoading(false);
-    }
-  }, [page]);
+    void meetingApi.list(page, PAGE_SIZE).then((response) => {
+      if (active) setResult(response);
+    }).catch((reason: unknown) => {
+      if (active) setError(errorMessage(reason));
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [page, attempt]);
 
-  useEffect(() => { void load(); }, [load, attempt]);
-
-  const changePage = (next: number) => {
-    setPage(next);
-    setAttempt(0);
-  };
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const meetings = (result?.items ?? []).filter((meeting) => {
+    const matchesQuery = !normalizedQuery || meeting.title.toLocaleLowerCase().includes(normalizedQuery);
+    const matchesStatus = processingFilter === "all" || meeting.processing_status === processingFilter;
+    return matchesQuery && matchesStatus;
+  });
+  const pageCount = Math.max(1, result?.pagination.total_pages ?? 1);
 
   return (
     <section className="meetings-page" aria-labelledby="meetings-title">
-      <div className="meetings-heading"><div><p className="eyebrow">Workspace</p><h1 id="meetings-title">Meetings</h1><p className="muted">Your meetings and their processing progress.</p></div><div className="meetings-actions"><Link className="button button-primary" to="/upload">Add transcript</Link><button className="button button-quiet" onClick={() => setAttempt((value) => value + 1)} type="button" disabled={loading}>Refresh</button></div></div>
-      {loading && <p className="meetings-message" role="status" aria-busy="true">Loading meetings…</p>}
-      {!loading && error && <div className="dashboard-message dashboard-error" role="alert"><p>{error}</p><button className="button button-primary" onClick={() => setAttempt((value) => value + 1)} type="button">Retry</button></div>}
-      {!loading && !error && result && result.items.length === 0 && <p className="meetings-empty">{result.pagination.total === 0 ? "No meetings yet." : "No meetings on this page."}</p>}
-      {!loading && !error && result && result.items.length > 0 && <>
-        <div className="meetings-table-wrap"><table className="meetings-table"><thead><tr><th scope="col">Title</th><th scope="col">Date</th><th scope="col">Status</th><th scope="col">Processing Status</th></tr></thead>
-          <tbody>{result.items.map((meeting: MeetingListItem) => <tr key={meeting.id}><th scope="row" data-label="Title"><Link to={`/meetings/${encodeURIComponent(meeting.id)}`}>{meeting.title}</Link></th><td data-label="Date">{meeting.scheduled_at ? <time dateTime={meeting.scheduled_at}>{meetingDate(meeting.scheduled_at)}</time> : "Not scheduled"}</td><td data-label="Status"><Status>{meeting.status}</Status></td><td data-label="Processing Status">{meeting.processing_status ? <Status>{meeting.processing_status}</Status> : <span aria-label="No processing job">—</span>}</td></tr>)}</tbody>
-        </table></div>
-        <div className="pagination-controls" aria-label="Meeting list pagination"><span className="muted">Page {result.pagination.page} of {Math.max(1, result.pagination.total_pages)} · {result.pagination.total} meetings</span><div><button className="button button-quiet" disabled={loading || page <= 1} onClick={() => changePage(page - 1)} type="button">Previous</button><button className="button button-quiet" disabled={loading || page >= result.pagination.total_pages} onClick={() => changePage(page + 1)} type="button">Next</button></div></div>
-      </>}
+      <PageHeader
+        eyebrow="Workspace · Meeting library"
+        title="Meetings"
+        titleId="meetings-title"
+        description="A searchable record of your conversations and the work they set in motion."
+        action={<Button variant="quiet" icon={<Icon name="refresh" />} onClick={() => setAttempt((value) => value + 1)} type="button" disabled={loading}>Refresh</Button>}
+      />
+
+      <div className="meeting-library-tools">
+        <label className="meeting-search-field">
+          <span className="sr-only">Search meeting titles on this page</span>
+          <Icon name="search" />
+          <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search meeting titles on this page" />
+        </label>
+        <label className="meeting-filter-field">
+          <span>Processing</span>
+          <select value={processingFilter} onChange={(event) => setProcessingFilter(event.target.value as ProcessingStatus | "all")}>
+            <option value="all">All statuses</option>
+            {processingStatuses.map((status) => <option key={status.value} value={status.value}>{status.label}</option>)}
+          </select>
+        </label>
+      </div>
+      {result && <p className="meeting-library-count" aria-live="polite"><strong>{result.pagination.total.toLocaleString()}</strong> {result.pagination.total === 1 ? "meeting" : "meetings"} in your library <span>· Filters apply to this page of results</span></p>}
+
+      {loading && <div className="meeting-library-skeleton" role="status" aria-busy="true"><span className="sr-only">Loading meetings…</span><i /><i /><i /></div>}
+      {!loading && error && <StatePanel kind="error" title="Your meetings couldn’t load" description={error} action={<Button variant="primary" icon={<Icon name="refresh" />} onClick={() => setAttempt((value) => value + 1)} type="button">Try again</Button>} />}
+      {!loading && !error && result && result.pagination.total === 0 && <StatePanel kind="empty" title="Your library is ready" description="Add a transcript to create your first meeting record." action={<Link className="button button-primary" to="/upload"><Icon name="plus" /><span>Add transcript</span></Link>} />}
+      {!loading && !error && result && result.pagination.total > 0 && meetings.length === 0 && <StatePanel kind="empty" title="No meetings match these filters" description="Try another title or processing status. Filters only search the current page." action={<Button variant="quiet" onClick={() => { setQuery(""); setProcessingFilter("all"); }} type="button">Clear filters</Button>} />}
+
+      {!loading && !error && meetings.length > 0 && <ul className="meeting-library-list" aria-label="Meetings on this page">
+        {meetings.map((meeting: MeetingListItem) => (
+          <li className="meeting-library-card" key={meeting.id}>
+            <div className="meeting-library-main">
+              <span className="meeting-monogram" aria-hidden="true">{meeting.title.trim().charAt(0).toUpperCase() || "M"}</span>
+              <div className="meeting-library-copy">
+                <h2><Link to={`/meetings/${encodeURIComponent(meeting.id)}`} state={{ fromMeetingLibrary: { page, query, processingFilter } }}>{meeting.title}</Link></h2>
+                <p><time dateTime={meeting.scheduled_at ?? meeting.created_at}>{meetingDate(meeting.scheduled_at ?? meeting.created_at)}</time><span aria-hidden="true">·</span><span>{meeting.scheduled_at ? "Scheduled" : "Added"}</span></p>
+              </div>
+            </div>
+            <div className="meeting-library-status" aria-label="Meeting and processing status">
+              <StatusBadge status={meeting.status} />
+              {meeting.processing_status ? <StatusBadge status={meeting.processing_status} label={`AI ${meeting.processing_status.replaceAll("_", " ")}`} /> : <span className="status-unavailable">No AI job</span>}
+            </div>
+            <Link className="meeting-open-link" to={`/meetings/${encodeURIComponent(meeting.id)}`} state={{ fromMeetingLibrary: { page, query, processingFilter } }} aria-label={`Open ${meeting.title}`}><span>Open</span><Icon name="arrow" size={17} /></Link>
+          </li>
+        ))}
+      </ul>}
+
+      {!error && result && result.pagination.total > 0 && <nav className="pagination-controls" aria-label="Meeting list pagination">
+        <span className="muted">Page {page} of {pageCount} <span aria-hidden="true">·</span> {result.pagination.total.toLocaleString()} total</span>
+        <div><Button variant="quiet" disabled={page <= 1} onClick={() => setPage((current) => current - 1)} type="button">Previous</Button><Button variant="quiet" disabled={page >= pageCount} onClick={() => setPage((current) => current + 1)} type="button">Next</Button></div>
+      </nav>}
     </section>
   );
 }

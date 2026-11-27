@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { authApi } from "../services/authApi";
+import { authApi, type UserProfileUpdate } from "../services/authApi";
 import type { User } from "../types/user";
 import {
   AUTH_SESSION_EXPIRED_EVENT,
@@ -13,6 +13,7 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   login(email: string, password: string): Promise<void>;
   signup(email: string, password: string): Promise<User>;
+  updateProfile(input: UserProfileUpdate): Promise<User>;
   logout(): Promise<void>;
 }
 
@@ -42,6 +43,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     },
     signup: (email, password) => authApi.signup({ email, password }),
+    async updateProfile(input) {
+      const updated = await authApi.updateProfile(input);
+      setUser(updated);
+      return updated;
+    },
     async logout() {
       const refreshToken = getAuthTokens()?.refresh_token;
       clearAuthTokens();

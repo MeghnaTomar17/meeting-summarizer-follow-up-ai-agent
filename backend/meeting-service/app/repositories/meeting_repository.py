@@ -26,8 +26,14 @@ class MeetingRepository:
         await self._session.flush()
         return meeting
 
-    async def get_by_id(self, meeting_id: UUID) -> Meeting | None:
+    async def get_by_id(
+        self, meeting_id: UUID, *, for_update: bool = False, include_deleted: bool = False
+    ) -> Meeting | None:
         statement = select(Meeting).where(Meeting.id == meeting_id)
+        if not include_deleted:
+            statement = statement.where(Meeting.deleted_at.is_(None))
+        if for_update:
+            statement = statement.with_for_update()
         result = await self._session.execute(statement)
         return result.scalar_one_or_none()
 
@@ -40,7 +46,7 @@ class MeetingRepository:
     ) -> list[Meeting]:
         statement = (
             select(Meeting)
-            .where(Meeting.organization_id == organization_id)
+            .where(Meeting.organization_id == organization_id, Meeting.deleted_at.is_(None))
             .order_by(Meeting.created_at.desc(), Meeting.id.desc())
             .offset(offset)
             .limit(limit)
@@ -52,7 +58,10 @@ class MeetingRepository:
         statement = (
             select(func.count())
             .select_from(Meeting)
-            .where(Meeting.organization_id == organization_id)
+            .where(
+                Meeting.organization_id == organization_id,
+                Meeting.deleted_at.is_(None),
+            )
         )
         result = await self._session.execute(statement)
         return result.scalar_one()
@@ -77,7 +86,7 @@ class MeetingRepository:
         )
         statement = (
             select(Meeting, latest_job_status.label("processing_status"))
-            .where(Meeting.created_by == owner_id)
+            .where(Meeting.created_by == owner_id, Meeting.deleted_at.is_(None))
             .order_by(Meeting.created_at.desc(), Meeting.id.desc())
             .offset(offset)
             .limit(limit)
@@ -86,7 +95,9 @@ class MeetingRepository:
         return [(row[0], row[1]) for row in result.all()]
 
     async def count_by_owner(self, owner_id: UUID) -> int:
-        statement = select(func.count()).select_from(Meeting).where(Meeting.created_by == owner_id)
+        statement = select(func.count()).select_from(Meeting).where(
+            Meeting.created_by == owner_id, Meeting.deleted_at.is_(None)
+        )
         result = await self._session.execute(statement)
         return result.scalar_one()
 

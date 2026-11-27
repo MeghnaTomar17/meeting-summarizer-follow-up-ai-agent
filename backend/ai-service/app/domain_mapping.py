@@ -7,8 +7,10 @@ remain responsible for invoking the corresponding domain service.
 
 from __future__ import annotations
 
+from datetime import datetime, time, timezone
 from typing import TypeVar
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ValidationError
 
@@ -60,18 +62,37 @@ def map_summary_output(
 
 
 def map_task_output(
-    output: TaskAgentOutput, *, meeting_id: UUID | str
+    output: TaskAgentOutput,
+    *,
+    meeting_id: UUID | str,
+    timezone_name: str | None = None,
 ) -> list[TaskBase]:
     value = _validated_output(TaskAgentOutput, output)
     trusted_id = _trusted_meeting_id(meeting_id)
     tasks: list[TaskBase] = []
     for item in value.tasks:
+        due_at = None
         if item.due_date is not None:
-            # The current domain accepts datetime, while AI supplies date only.
-            # Do not manufacture a time or timezone to force the conversion.
-            raise AIOutputMappingError(
-                "Task due date cannot map to the current datetime domain contract."
-            )
+            if timezone_name is None:
+                raise AIOutputMappingError(
+                    "Task due date requires the meeting's configured timezone."
+                )
+            try:
+                meeting_timezone = ZoneInfo(timezone_name)
+                local_deadline = datetime.combine(
+                    item.due_date,
+                    time.max.replace(tzinfo=meeting_timezone, fold=1),
+                )
+                due_at = local_deadline.astimezone(timezone.utc)
+                round_trip = due_at.astimezone(meeting_timezone).replace(tzinfo=None)
+                if round_trip != local_deadline.replace(tzinfo=None):
+                    raise ValueError(
+                        "Local deadline does not exist in the configured timezone."
+                    )
+            except (TypeError, ValueError, OverflowError, ZoneInfoNotFoundError):
+                raise AIOutputMappingError(
+                    "Task due date or meeting timezone cannot be represented."
+                ) from None
         # assignee_name remains available on the typed AI result; the current
         # domain accepts only a resolved assignee_id, so it remains unset here.
         tasks.append(
@@ -80,7 +101,7 @@ def map_task_output(
                 title=item.title,
                 description=item.description,
                 assignee_id=None,
-                due_at=None,
+                due_at=due_at,
             )
         )
     return tasks

@@ -30,6 +30,7 @@ export interface AuthTokens {
 export interface RequestOptions {
   authenticated?: boolean;
   retryOnUnauthorized?: boolean;
+  headers?: HeadersInit;
 }
 
 export const AUTH_SESSION_EXPIRED_EVENT = "meeting-agent:auth-session-expired";
@@ -108,6 +109,7 @@ async function request<T>(
   const send = () => {
     const headers = new Headers({ Accept: "application/json" });
     if (body !== undefined) headers.set("Content-Type", "application/json");
+    new Headers(options.headers).forEach((value, name) => headers.set(name, value));
     if (authenticated && authTokens?.access_token) {
       headers.set("Authorization", `Bearer ${authTokens.access_token}`);
     }
@@ -169,4 +171,5 @@ async function request<T>(
 export const apiClient = {
   get: <T>(path: string, options?: RequestOptions) => request<T>("GET", path, undefined, options),
   post: <T>(path: string, body?: unknown, options?: RequestOptions) => request<T>("POST", path, body, options),
+  patch: <T>(path: string, body?: unknown, options?: RequestOptions) => request<T>("PATCH", path, body, options),
 };

@@ -7,6 +7,7 @@ from typing import Literal
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from pydantic import Field, RedisDsn, SecretStr, field_validator, model_validator
+from urllib.parse import urlparse
 
 from shared.config.base import AppEnv, SharedSettings, cached_settings_factory
 
@@ -19,6 +20,7 @@ class WorkerSettings(SharedSettings):
     background_job_issuer: str = "ai-service"
     background_job_audience: str = "mannerai-worker"
     background_job_authorization_max_age_seconds: int = Field(default=120, ge=1, le=300)
+    search_service_url: str = "http://localhost:8003"
     celery_broker_url: RedisDsn = "redis://localhost:6379/1"
     celery_broker_connection_timeout: float = Field(default=5.0, gt=0, le=60)
     celery_broker_socket_connect_timeout: float = Field(default=5.0, gt=0, le=60)
@@ -69,6 +71,16 @@ class WorkerSettings(SharedSettings):
             if not isinstance(key, RSAPublicKey) or key.key_size < 2048:
                 raise ValueError("BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY must be RSA-2048 or stronger")
         return self
+
+    @field_validator("search_service_url")
+    @classmethod
+    def validate_search_service_url(cls, value: str) -> str:
+        parsed = urlparse(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise ValueError("SEARCH_SERVICE_URL must be an absolute HTTP(S) URL.")
+        if parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError("SEARCH_SERVICE_URL must not contain credentials or query data.")
+        return value.rstrip("/")
 
 
 get_settings = cached_settings_factory(WorkerSettings)

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from openai import AsyncOpenAI
+from typing import Any
 
 from app.config.settings import SearchSettings, get_settings
 from embeddings.contracts import EmbeddingModelIdentity, EmbeddingProvider
 from embeddings.errors import EmbeddingProviderNotConfiguredError
+from embeddings.ollama_provider import OllamaEmbeddingProvider
 from embeddings.openai_provider import OpenAIEmbeddingProvider
 from embeddings.service import EmbeddingService
 
@@ -14,18 +15,21 @@ from embeddings.service import EmbeddingService
 def create_embedding_provider(
     settings: SearchSettings | None = None,
     *,
-    client: AsyncOpenAI | None = None,
+    client: Any | None = None,
 ) -> EmbeddingProvider:
     configured = settings or get_settings()
-    if configured.embedding_provider.lower() != "openai":
-        raise EmbeddingProviderNotConfiguredError()
-    return OpenAIEmbeddingProvider.from_settings(configured, client=client)
+    provider = configured.embedding_provider.lower()
+    if provider == "ollama":
+        return OllamaEmbeddingProvider.from_settings(configured, client=client)
+    if provider == "openai":
+        return OpenAIEmbeddingProvider.from_settings(configured, client=client)
+    raise EmbeddingProviderNotConfiguredError()
 
 
 def create_embedding_service(
     settings: SearchSettings | None = None,
     *,
-    client: AsyncOpenAI | None = None,
+    client: Any | None = None,
 ) -> EmbeddingService:
     configured = settings or get_settings()
     identity = EmbeddingModelIdentity(

@@ -26,6 +26,8 @@ from shared.jobs.outbox_policy import (
 from shared.schemas.outbox_publication import (
     OutboxPublicationRequest,
     OutboxPublicationResponse,
+    TranscriptIndexOutboxPublicationRequest,
+    TranscriptCleanupOutboxPublicationRequest,
 )
 
 router = APIRouter(prefix="/internal/intelligence", tags=["internal-intelligence"])
@@ -113,6 +115,91 @@ async def publish_outbox_event(
         raise BadRequestError(
             OutboxFailureCategory.EVENT_INVALID.safe_message,
             code=f"outbox_{OutboxFailureCategory.EVENT_INVALID.value}",
+        ) from None
+    except CelerySubmissionError:
+        raise ServiceUnavailableError(
+            OutboxFailureCategory.PUBLICATION_OUTCOME_UNKNOWN.safe_message,
+            code=f"outbox_{OutboxFailureCategory.PUBLICATION_OUTCOME_UNKNOWN.value}",
+        ) from None
+    except OutboxPublicationError as error:
+        raise ServiceUnavailableError(
+            error.category.safe_message,
+            code=f"outbox_{error.category.value}",
+        ) from None
+    except Exception:
+        raise ServiceUnavailableError(
+            OutboxFailureCategory.PUBLICATION_OUTCOME_UNKNOWN.safe_message,
+            code=f"outbox_{OutboxFailureCategory.PUBLICATION_OUTCOME_UNKNOWN.value}",
+        ) from None
+    return OutboxPublicationResponse(event_id=payload.event_id, job_id=payload.job_id)
+
+
+@outbox_router.post(
+    "/indexing-outbox-events",
+    response_model=OutboxPublicationResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def publish_transcript_indexing_outbox_event(
+    payload: TranscriptIndexOutboxPublicationRequest,
+    service_id: str = Depends(get_authenticated_outbox_publisher),
+    publisher: CeleryJobSubmissionPort = Depends(get_outbox_publication_port),
+) -> OutboxPublicationResponse:
+    """Publish a Meeting-owned typed index event using AI-owned signing keys."""
+    try:
+        await publisher.publish_transcript_indexing_outbox_event(
+            event_id=payload.event_id,
+            owner_id=payload.owner_id,
+            job_id=payload.job_id,
+            event_type=payload.event_type,
+            payload=payload.payload.model_dump(mode="json"),
+            service_subject=service_id,
+        )
+    except UnsupportedQueueJobError:
+        raise BadRequestError(
+            OutboxFailureCategory.EVENT_INVALID.safe_message,
+            code=f"outbox_{OutboxFailureCategory.EVENT_INVALID.value}",
+        ) from None
+    except CelerySubmissionError:
+        raise ServiceUnavailableError(
+            OutboxFailureCategory.PUBLICATION_OUTCOME_UNKNOWN.safe_message,
+            code=f"outbox_{OutboxFailureCategory.PUBLICATION_OUTCOME_UNKNOWN.value}",
+        ) from None
+    except OutboxPublicationError as error:
+        raise ServiceUnavailableError(
+            error.category.safe_message,
+            code=f"outbox_{error.category.value}",
+        ) from None
+    except Exception:
+        raise ServiceUnavailableError(
+            OutboxFailureCategory.PUBLICATION_OUTCOME_UNKNOWN.safe_message,
+            code=f"outbox_{OutboxFailureCategory.PUBLICATION_OUTCOME_UNKNOWN.value}",
+        ) from None
+    return OutboxPublicationResponse(event_id=payload.event_id, job_id=payload.job_id)
+
+
+@outbox_router.post(
+    "/cleanup-outbox-events",
+    response_model=OutboxPublicationResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def publish_transcript_cleanup_outbox_event(
+    payload: TranscriptCleanupOutboxPublicationRequest,
+    service_id: str = Depends(get_authenticated_outbox_publisher),
+    publisher: CeleryJobSubmissionPort = Depends(get_outbox_publication_port),
+) -> OutboxPublicationResponse:
+    """Sign and publish one typed cleanup event using AI-owned credentials."""
+    try:
+        await publisher.publish_transcript_cleanup_outbox_event(
+            event_id=payload.event_id,
+            owner_id=payload.owner_id,
+            job_id=payload.job_id,
+            event_type=payload.event_type,
+            payload=payload.payload.model_dump(mode="json"),
+            service_subject=service_id,
+        )
+    except UnsupportedQueueJobError:
+        raise BadRequestError(
+            "Transcript cleanup event is invalid.", code="transcript_cleanup_invalid"
         ) from None
     except CelerySubmissionError:
         raise ServiceUnavailableError(

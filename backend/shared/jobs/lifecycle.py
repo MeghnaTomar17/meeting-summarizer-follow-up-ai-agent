@@ -129,6 +129,9 @@ class ProcessingJobService:
             stored = await self._repository.create_if_absent(requested)
             if not self._matches(stored, meeting_id, transcript_id, owner_id, requested_operations):
                 raise LifecycleIdentityError("The job ID is already registered to different input.")
+            await self._repository.synchronize_meeting_status_from_latest_job(
+                stored.meeting_id, stored.owner_id
+            )
             return stored
 
     async def claim(
@@ -148,13 +151,22 @@ class ProcessingJobService:
                 raise LifecycleIdentityError("The verified job does not match a registered job.")
             status = JobStatus(record.status)
             if status in {JobStatus.COMPLETED, JobStatus.PARTIAL, JobStatus.FAILED}:
+                await self._repository.synchronize_meeting_status_from_latest_job(
+                    record.meeting_id, record.owner_id
+                )
                 return ClaimResult("terminal", status, record.attempt_count)
             if status == JobStatus.RUNNING and record.lease_expires_at and record.lease_expires_at > current:
+                await self._repository.synchronize_meeting_status_from_latest_job(
+                    record.meeting_id, record.owner_id
+                )
                 return ClaimResult(
                     "already_running", status, record.attempt_count,
                     retry_after_seconds=max(1.0, (record.lease_expires_at - current).total_seconds()),
                 )
             if record.next_attempt_at and record.next_attempt_at > current:
+                await self._repository.synchronize_meeting_status_from_latest_job(
+                    record.meeting_id, record.owner_id
+                )
                 return ClaimResult(
                     "not_due", JobStatus.QUEUED, record.attempt_count,
                     retry_after_seconds=max(1.0, (record.next_attempt_at - current).total_seconds()),
@@ -167,6 +179,9 @@ class ProcessingJobService:
                 record.lease_token = None
                 record.lease_expires_at = None
                 await self._repository.update(record)
+                await self._repository.synchronize_meeting_status_from_latest_job(
+                    record.meeting_id, record.owner_id
+                )
                 return ClaimResult("terminal", JobStatus.FAILED, record.attempt_count)
             lease = uuid4()
             self._transition(record, JobStatus.RUNNING)
@@ -179,6 +194,9 @@ class ProcessingJobService:
             record.failure_category = None
             record.failure_message = None
             await self._repository.update(record)
+            await self._repository.synchronize_meeting_status_from_latest_job(
+                record.meeting_id, record.owner_id
+            )
             return ClaimResult("claimed", JobStatus.RUNNING, record.attempt_count, lease)
 
     async def validate_registered(
@@ -214,8 +232,10 @@ class ProcessingJobService:
         expected_status: JobStatus,
         expected_lease_token: UUID | None,
         category: FailureCategory = FailureCategory.SECURITY,
+        now: datetime | None = None,
     ) -> bool:
         """Record verified-target rejection without incrementing execution attempts."""
+        current = now or datetime.now(timezone.utc)
         async with self._session.begin():
             record = await self._repository.get_by_id(job_id, for_update=True)
             if (
@@ -227,33 +247,50 @@ class ProcessingJobService:
                 return False
             if expected_status not in {JobStatus.QUEUED, JobStatus.RUNNING}:
                 return False
+            if expected_status == JobStatus.RUNNING and not self._owns_live_lease(
+                record, expected_lease_token, current
+            ):
+                return False
             self._transition(record, JobStatus.FAILED)
             record.failure_category = category.value
             record.failure_message = _SAFE_FAILURE_MESSAGES[category]
-            record.completed_at = datetime.now(timezone.utc)
+            record.completed_at = current
             record.next_attempt_at = None
             record.lease_token = None
             record.lease_expires_at = None
             await self._repository.update(record)
+            await self._repository.synchronize_meeting_status_from_latest_job(
+                record.meeting_id, record.owner_id
+            )
             return True
 
     async def complete(
-        self, job_id: UUID, lease_token: UUID, *, status: JobStatus, result: dict[str, Any]
+        self,
+        job_id: UUID,
+        lease_token: UUID,
+        *,
+        status: JobStatus,
+        result: dict[str, Any],
+        now: datetime | None = None,
     ) -> bool:
         if status not in {JobStatus.COMPLETED, JobStatus.PARTIAL}:
             raise ValueError("Successful completion must be completed or partial.")
+        current = now or datetime.now(timezone.utc)
         async with self._session.begin():
             record = await self._repository.get_by_id(job_id, for_update=True)
-            if record is None or record.status != JobStatus.RUNNING.value or record.lease_token != lease_token:
+            if record is None or not self._owns_live_lease(record, lease_token, current):
                 return False
             if self._completed_result_persister is not None:
                 await self._completed_result_persister(self._session, record, result)
             self._transition(record, status)
             record.result = result
-            record.completed_at = datetime.now(timezone.utc)
+            record.completed_at = current
             record.lease_token = None
             record.lease_expires_at = None
             await self._repository.update(record)
+            await self._repository.synchronize_meeting_status_from_latest_job(
+                record.meeting_id, record.owner_id
+            )
             return True
 
     async def fail(
@@ -269,7 +306,7 @@ class ProcessingJobService:
         safe_message = _SAFE_FAILURE_MESSAGES[category]
         async with self._session.begin():
             record = await self._repository.get_by_id(job_id, for_update=True)
-            if record is None or record.status != JobStatus.RUNNING.value or record.lease_token != lease_token:
+            if record is None or not self._owns_live_lease(record, lease_token, current):
                 return FailureResult(JobStatus.FAILED, False, None, 0 if record is None else record.attempt_count)
             should_retry = retryable and category == FailureCategory.TRANSIENT_INFRASTRUCTURE and record.attempt_count < record.max_attempts
             record.failure_category = category.value
@@ -282,6 +319,9 @@ class ProcessingJobService:
                 record.next_attempt_at = current + timedelta(seconds=delay)
                 record.completed_at = None
                 await self._repository.update(record)
+                await self._repository.synchronize_meeting_status_from_latest_job(
+                    record.meeting_id, record.owner_id
+                )
                 return FailureResult(JobStatus.QUEUED, True, delay, record.attempt_count)
             if retryable and category == FailureCategory.TRANSIENT_INFRASTRUCTURE:
                 record.failure_category = FailureCategory.ATTEMPTS_EXHAUSTED.value
@@ -290,7 +330,23 @@ class ProcessingJobService:
             record.completed_at = current
             record.next_attempt_at = None
             await self._repository.update(record)
+            await self._repository.synchronize_meeting_status_from_latest_job(
+                record.meeting_id, record.owner_id
+            )
             return FailureResult(JobStatus.FAILED, False, None, record.attempt_count)
+
+    @staticmethod
+    def _owns_live_lease(
+        record: ProcessingJobRecord, lease_token: UUID | None, now: datetime
+    ) -> bool:
+        """Require the matching lease to remain unexpired at the write boundary."""
+        return (
+            record.status == JobStatus.RUNNING.value
+            and lease_token is not None
+            and record.lease_token == lease_token
+            and record.lease_expires_at is not None
+            and record.lease_expires_at > now
+        )
 
     @staticmethod
     def _transition(record: ProcessingJobRecord, target: JobStatus) -> None:

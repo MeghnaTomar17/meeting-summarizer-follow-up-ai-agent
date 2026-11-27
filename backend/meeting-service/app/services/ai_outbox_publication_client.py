@@ -15,8 +15,15 @@ from shared.jobs.outbox_policy import (
 from shared.schemas.outbox_publication import (
     OutboxPublicationRequest,
     OutboxPublicationResponse,
+    TranscriptCleanupOutboxPublicationRequest,
+    TranscriptIndexOutboxPublicationRequest,
 )
 from shared.schemas.ai_job_envelope import AIProcessingJobEnvelope
+from shared.schemas.transcript_indexing_job import TranscriptIndexingJobEnvelope
+from shared.schemas.transcript_index_cleanup_job import (
+    TRANSCRIPT_CLEANUP_EVENT_TYPE,
+    TranscriptIndexCleanupEnvelope,
+)
 from shared.security.service_principal import (
     OUTBOX_PUBLICATION_AUDIENCE,
     OUTBOX_PUBLICATION_ISSUER,
@@ -49,16 +56,44 @@ class AIOutboxPublicationClient:
         if private_key is None:
             raise OutboxPublicationError(OutboxFailureCategory.CONFIGURATION_INVALID)
         try:
-            envelope = AIProcessingJobEnvelope.model_validate_json(
-                json.dumps(payload, allow_nan=False, separators=(",", ":"))
-            )
-            request = OutboxPublicationRequest(
-                event_id=event_id,
-                owner_id=owner_id,
-                job_id=job_id,
-                event_type=event_type,
-                payload=envelope,
-            )
+            if event_type == "ai.processing.requested.v1":
+                envelope = AIProcessingJobEnvelope.model_validate_json(
+                    json.dumps(payload, allow_nan=False, separators=(",", ":"))
+                )
+                request = OutboxPublicationRequest(
+                    event_id=event_id,
+                    owner_id=owner_id,
+                    job_id=job_id,
+                    event_type=event_type,
+                    payload=envelope,
+                )
+                endpoint = "/internal/jobs/outbox-events"
+            elif event_type == "transcript.indexing.requested.v1":
+                envelope = TranscriptIndexingJobEnvelope.model_validate_json(
+                    json.dumps(payload, allow_nan=False, separators=(",", ":"))
+                )
+                request = TranscriptIndexOutboxPublicationRequest(
+                    event_id=event_id,
+                    owner_id=owner_id,
+                    job_id=job_id,
+                    event_type=event_type,
+                    payload=envelope,
+                )
+                endpoint = "/internal/jobs/indexing-outbox-events"
+            elif event_type == TRANSCRIPT_CLEANUP_EVENT_TYPE:
+                envelope = TranscriptIndexCleanupEnvelope.model_validate_json(
+                    json.dumps(payload, allow_nan=False, separators=(",", ":"))
+                )
+                request = TranscriptCleanupOutboxPublicationRequest(
+                    event_id=event_id,
+                    owner_id=owner_id,
+                    job_id=job_id,
+                    event_type=event_type,
+                    payload=envelope,
+                )
+                endpoint = "/internal/jobs/cleanup-outbox-events"
+            else:
+                raise ValueError("Unsupported outbox event type")
         except Exception:
             raise OutboxPublicationError(OutboxFailureCategory.EVENT_INVALID) from None
         try:
@@ -81,7 +116,7 @@ class AIOutboxPublicationClient:
                 timeout=self._settings.ai_service_timeout_seconds,
             ) as client:
                 response = await client.post(
-                    "/internal/jobs/outbox-events",
+                    endpoint,
                     json=request.model_dump(mode="json"),
                     headers=headers,
                 )

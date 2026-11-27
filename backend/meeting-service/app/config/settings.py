@@ -53,10 +53,20 @@ class MeetingSettings(SharedSettings):
         gt=0,
         le=MAX_OUTBOX_RETRY_CAP_SECONDS,
     )
+    outbox_dispatch_poll_interval_seconds: float = Field(
+        default=5.0, gt=0, le=300, allow_inf_nan=False
+    )
+    outbox_dispatch_batch_size: int = Field(default=10, ge=1, le=100)
     internal_principal_public_key: str = Field(
         default=_DEV_INTERNAL_PRINCIPAL_PUBLIC_KEY
     )
+    background_job_verification_public_key: SecretStr | None = None
     outbox_publication_auth_private_key: SecretStr | None = None
+
+    @field_validator("background_job_verification_public_key", mode="before")
+    @classmethod
+    def empty_background_job_key_is_unset(cls, value: object) -> object:
+        return None if value == "" else value
 
     @field_validator("outbox_publication_auth_private_key", mode="before")
     @classmethod
@@ -93,6 +103,20 @@ class MeetingSettings(SharedSettings):
             or parsed_url.fragment
         ):
             raise ValueError("AI_SERVICE_URL must be an absolute HTTP(S) URL without credentials.")
+        verification_key = self.background_job_verification_public_key
+        if self.app_env == AppEnv.PRODUCTION and verification_key is None:
+            raise ValueError("BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY is required in production")
+        if verification_key is not None:
+            from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
+
+            try:
+                parsed_public_key = load_pem_public_key(
+                    verification_key.get_secret_value().replace("\\n", "\n").encode()
+                )
+            except (TypeError, ValueError) as error:
+                raise ValueError("BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY must be valid PEM") from error
+            if not isinstance(parsed_public_key, RSAPublicKey) or parsed_public_key.key_size < 2048:
+                raise ValueError("BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY must be RSA-2048 or stronger")
         auth_key = self.outbox_publication_auth_private_key
         if self.app_env == AppEnv.PRODUCTION and auth_key is None:
             raise ValueError("OUTBOX_PUBLICATION_AUTH_PRIVATE_KEY is required in production")

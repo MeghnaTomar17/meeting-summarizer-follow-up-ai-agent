@@ -60,7 +60,11 @@ class DomainOutputMapper(Protocol):
     ) -> SummaryBase: ...
 
     def map_task_output(
-        self, output: TaskAgentOutput, *, meeting_id: UUID | str
+        self,
+        output: TaskAgentOutput,
+        *,
+        meeting_id: UUID | str,
+        timezone_name: str | None = None,
     ) -> list[TaskBase]: ...
 
     def map_decision_output(
@@ -166,7 +170,10 @@ class AIProcessingService:
 
             try:
                 output = self._map_output(
-                    result.operation, result.output, request.meeting_id
+                    result.operation,
+                    result.output,
+                    request.meeting_id,
+                    transcript.timezone_name,
                 )
             except Exception:
                 mapped_results.append(
@@ -226,11 +233,15 @@ class AIProcessingService:
         operation: ProcessingOperation,
         output: AgentOutput | None,
         meeting_id: UUID,
+        timezone_name: str | None,
     ) -> MappedOutput:
         if output is None:
             raise ValueError("Successful orchestration result has no output.")
         method = getattr(self._output_mapper, _MAPPER_METHODS[operation])
-        mapped = method(output, meeting_id=meeting_id)
+        kwargs = {"meeting_id": meeting_id}
+        if operation == ProcessingOperation.TASKS:
+            kwargs["timezone_name"] = timezone_name
+        mapped = method(output, **kwargs)
         expected = _MAPPED_ITEM_TYPES[operation]
         if expected is SummaryBase:
             if type(mapped) is not SummaryBase:

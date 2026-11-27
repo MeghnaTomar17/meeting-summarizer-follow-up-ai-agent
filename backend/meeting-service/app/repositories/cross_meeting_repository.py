@@ -81,7 +81,7 @@ class CrossMeetingRepository:
         filters: list[Any] | None = None,
     ) -> tuple[list[Any], int]:
         """Use one parent join and distinct IDs to keep evidence rows unique."""
-        predicates = [Meeting.created_by == owner_id]
+        predicates = [Meeting.created_by == owner_id, Meeting.deleted_at.is_(None)]
         if model is not Meeting:
             predicates.append(model.meeting_id == Meeting.id)
         if since is not None:

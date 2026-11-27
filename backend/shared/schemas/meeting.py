@@ -9,9 +9,10 @@ from __future__ import annotations
 from datetime import datetime
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from shared.jobs.lifecycle import JobStatus
+from shared.utils.timezones import validate_timezone_name
 
 
 class MeetingStatus(str, Enum):
@@ -25,7 +26,13 @@ class MeetingBase(BaseModel):
     title: str
     description: str | None = None
     scheduled_at: datetime | None = None
+    timezone_name: str | None = Field(default=None, max_length=128)
     participants: list[str] = Field(default_factory=list)
+
+    @field_validator("timezone_name")
+    @classmethod
+    def validate_timezone_name(cls, value: str | None) -> str | None:
+        return validate_timezone_name(value)
 
 
 class MeetingCreate(MeetingBase):
@@ -47,11 +54,17 @@ class MeetingUpdate(BaseModel):
     title: str = Field(default_factory=str)
     description: str | None = None
     scheduled_at: datetime | None = None
+    timezone_name: str | None = Field(default=None, max_length=128)
     participants: list[str] = Field(default_factory=list)
+
+    @field_validator("timezone_name")
+    @classmethod
+    def validate_timezone_name(cls, value: str | None) -> str | None:
+        return validate_timezone_name(value)
 
 
 class MeetingStatusUpdate(BaseModel):
-    """Request payload for an internal meeting status update."""
+    """Legacy manual status input for meetings without a processing job."""
 
     model_config = ConfigDict(extra="forbid")
 

@@ -15,6 +15,7 @@ from shared.schemas.semantic_search import (
     SemanticSearchResponse,
 )
 from shared.schemas.transcript_indexing import TranscriptIndexingResult
+from shared.schemas.transcript_indexing import TranscriptSourceReference
 from uuid import UUID
 
 router = APIRouter(prefix="/search", tags=["search"])
@@ -32,15 +33,39 @@ async def semantic_search(
     request: Request,
     current_user: User = Depends(get_current_user),
     client: SearchServiceClient = Depends(get_search_client),
+    meeting_client: MeetingServiceClient = Depends(get_meeting_client),
 ) -> SemanticSearchResponse:
-    """Forward the query with a new Search-audience signed principal."""
+    """Search, then validate each source against current owner-authorized rows."""
     request_id = getattr(request.state, "request_id", None)
     if not isinstance(request_id, str):
         request_id = None
-    return await client.search(
+    response = await client.search(
         payload,
         user_id=current_user.id,
         request_id=request_id,
+    )
+    if not response.results:
+        return response
+    references_by_identity = {
+        (item.meeting_id, item.transcript_id): TranscriptSourceReference(
+            meeting_id=item.meeting_id,
+            transcript_id=item.transcript_id,
+        )
+        for item in response.results
+    }
+    validation = await meeting_client.validate_current_transcript_sources(
+        list(references_by_identity.values()),
+        user_id=current_user.id,
+        request_id=request_id,
+    )
+    current = {(item.meeting_id, item.transcript_id) for item in validation.current}
+    return response.model_copy(
+        update={
+            "results": [
+                item for item in response.results
+                if (item.meeting_id, item.transcript_id) in current
+            ]
+        }
     )
 
 

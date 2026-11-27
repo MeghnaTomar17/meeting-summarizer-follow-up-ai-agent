@@ -46,6 +46,7 @@ class AnalyticsRepository:
         """Return scheduled future follow-ups for meetings owned by this user."""
         filters = (
             Meeting.created_by == owner_id,
+            Meeting.deleted_at.is_(None),
             Followup.status == FollowupStatus.SCHEDULED,
             Followup.scheduled_at.is_not(None),
             Followup.scheduled_at > as_of,
@@ -75,7 +76,9 @@ class AnalyticsRepository:
     ) -> dict[str, object]:
         """Return aggregate values scoped through the owner's meetings."""
         total_meetings = await self._scalar(
-            select(func.count(Meeting.id)).where(Meeting.created_by == owner_id)
+            select(func.count(Meeting.id)).where(
+                Meeting.created_by == owner_id, Meeting.deleted_at.is_(None)
+            )
         )
 
         weekly_rows = await self._weekly_meeting_rows(
@@ -85,7 +88,7 @@ class AnalyticsRepository:
         task_statement = (
             select(Task.status, func.count(Task.id))
             .join(Meeting, Task.meeting_id == Meeting.id)
-            .where(Meeting.created_by == owner_id)
+            .where(Meeting.created_by == owner_id, Meeting.deleted_at.is_(None))
             .group_by(Task.status)
         )
         task_result = await self._session.execute(task_statement)
@@ -96,6 +99,7 @@ class AnalyticsRepository:
             .join(Meeting, Task.meeting_id == Meeting.id)
             .where(
                 Meeting.created_by == owner_id,
+                Meeting.deleted_at.is_(None),
                 Task.due_at.is_not(None),
                 Task.due_at < as_of,
                 Task.status.notin_((TaskStatus.DONE, TaskStatus.CANCELLED)),
@@ -104,13 +108,13 @@ class AnalyticsRepository:
         decision_count = await self._scalar(
             select(func.count(Decision.id))
             .join(Meeting, Decision.meeting_id == Meeting.id)
-            .where(Meeting.created_by == owner_id)
+            .where(Meeting.created_by == owner_id, Meeting.deleted_at.is_(None))
         )
 
         followup_statement = (
             select(Followup.status, func.count(Followup.id))
             .join(Meeting, Followup.meeting_id == Meeting.id)
-            .where(Meeting.created_by == owner_id)
+            .where(Meeting.created_by == owner_id, Meeting.deleted_at.is_(None))
             .group_by(Followup.status)
         )
         followup_result = await self._session.execute(followup_statement)
@@ -121,7 +125,7 @@ class AnalyticsRepository:
 
         meeting_status_statement = (
             select(Meeting.status, func.count(Meeting.id))
-            .where(Meeting.created_by == owner_id)
+            .where(Meeting.created_by == owner_id, Meeting.deleted_at.is_(None))
             .group_by(Meeting.status)
         )
         meeting_status_result = await self._session.execute(meeting_status_statement)
@@ -135,6 +139,7 @@ class AnalyticsRepository:
             .join(Meeting, ProcessingJobRecord.meeting_id == Meeting.id)
             .where(
                 Meeting.created_by == owner_id,
+                Meeting.deleted_at.is_(None),
                 ProcessingJobRecord.owner_id == owner_id,
             )
             .group_by(ProcessingJobRecord.status)
@@ -175,6 +180,7 @@ class AnalyticsRepository:
             .join(Meeting, Decision.meeting_id == Meeting.id)
             .where(
                 Meeting.created_by == owner_id,
+                Meeting.deleted_at.is_(None),
                 Decision.created_at >= week_start,
                 Decision.created_at < week_end,
             )
@@ -220,6 +226,7 @@ class AnalyticsRepository:
             .join(Meeting, Meeting.id == MeetingInsight.meeting_id)
             .where(
                 Meeting.created_by == owner_id,
+                Meeting.deleted_at.is_(None),
                 MeetingInsight.category == InsightCategory.BLOCKER,
                 normalized != "",
             )
@@ -340,7 +347,7 @@ class AnalyticsRepository:
                 func.count(Transcript.id).over().label("total_transcripts"),
             )
             .join(Transcript, Transcript.meeting_id == Meeting.id)
-            .where(Meeting.created_by == owner_id)
+            .where(Meeting.created_by == owner_id, Meeting.deleted_at.is_(None))
             .order_by(Meeting.created_at.desc(), Meeting.id.asc())
             .limit(meetings_limit)
             .cte("recent_owned_transcripts")
@@ -498,6 +505,7 @@ class AnalyticsRepository:
             select(week_bucket.label("week_start"), func.count(Meeting.id))
             .where(
                 Meeting.created_by == owner_id,
+                Meeting.deleted_at.is_(None),
                 Meeting.scheduled_at >= week_start,
                 Meeting.scheduled_at < week_end,
             )
@@ -532,7 +540,7 @@ class AnalyticsRepository:
                 summary_rank,
             )
             .join(Meeting, Summary.meeting_id == Meeting.id)
-            .where(Meeting.created_by == owner_id)
+            .where(Meeting.created_by == owner_id, Meeting.deleted_at.is_(None))
             .subquery("ranked_owner_summaries")
         )
         week_bucket = func.date_trunc(
@@ -547,6 +555,7 @@ class AnalyticsRepository:
             .join(ranked_summaries, ranked_summaries.c.meeting_id == Meeting.id)
             .where(
                 Meeting.created_by == owner_id,
+                Meeting.deleted_at.is_(None),
                 Meeting.scheduled_at >= week_start,
                 Meeting.scheduled_at < week_end,
                 ranked_summaries.c.summary_rank == 1,

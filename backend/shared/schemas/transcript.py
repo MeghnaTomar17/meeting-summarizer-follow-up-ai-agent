@@ -11,6 +11,7 @@ from datetime import datetime
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from shared.utils.timezones import validate_timezone_name
 
 
 class TranscriptSegment(BaseModel):
@@ -40,6 +41,13 @@ class TranscriptInDB(TranscriptBase):
     id: str
     created_at: datetime
     updated_at: datetime
+    # Added by the owner-authorized Meeting Service read path; never transcript input.
+    timezone_name: str | None = None
+
+    @field_validator("timezone_name")
+    @classmethod
+    def validate_meeting_timezone(cls, value: str | None) -> str | None:
+        return validate_timezone_name(value)
 
     # TODO: raw_text, source (stt|upload)
     # TODO: chunk_ids — populated after search-service semantic chunking indexes vectors

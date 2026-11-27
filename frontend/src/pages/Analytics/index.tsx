@@ -1,103 +1,61 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { analyticsApi, type AnalyticsOverview, type AnalyticsTrends, type RecurringBlockersResponse, type SpeakerParticipationResponse, type TaskCompletionTrends } from "../../services/analyticsApi";
 import { ApiError } from "../../utils/apiClient";
-import {
-  analyticsApi,
-  type AnalyticsOverview,
-  type AnalyticsTrends,
-  type TaskCompletionTrends,
-} from "../../services/analyticsApi";
+import { Button } from "../../components/ui/Button";
+import { PageHeader } from "../../components/ui/PageHeader";
+import { Panel } from "../../components/ui/Panel";
+import { StatePanel } from "../../components/ui/StatePanel";
 
-type AnalyticsData = { overview: AnalyticsOverview; trends: AnalyticsTrends; taskCompletion: TaskCompletionTrends };
-type SeriesPoint = { label: string; value: number; fullDate?: string };
-
-function errorMessage(error: unknown): string {
-  return error instanceof ApiError ? error.message : "Unable to load analytics. Try again.";
-}
-
-function weekLabel(value: string): string {
-  // The API value is already the UTC calendar date that defines the week.
-  return value;
-}
-
-function titleId(title: string): string {
-  return `analytics-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")}`;
-}
-
-function BarChart({ title, description, points, emptyMessage }: {
-  title: string; description: string; points: SeriesPoint[]; emptyMessage: string;
-}) {
-  const id = titleId(title);
-  const maximum = Math.max(0, ...points.map((point) => point.value));
-  return <section className="analytics-panel" aria-labelledby={id}>
-    <h2 id={id}>{title}</h2><p className="analytics-description">{description}</p>
-    {points.length === 0 || maximum === 0
-      ? <p className="analytics-empty">{emptyMessage}</p>
-      : <div className="analytics-bars" role="img" aria-label={`${title}. ${points.map((point) => `${point.label}: ${point.value}`).join(", ")}`}>
-        {points.map((point) => <div className="analytics-bar-row" key={`${point.label}-${point.fullDate ?? ""}`}>
-          <span className="analytics-bar-label" title={point.fullDate}>{point.label}</span>
-          <span className="analytics-bar-track"><span className="analytics-bar-fill" style={{ width: `${(point.value / maximum) * 100}%` }} /></span>
-          <span className="analytics-bar-value">{point.value.toLocaleString()}</span>
-        </div>)}
-      </div>}
-  </section>;
+type AnalyticsData = { overview: AnalyticsOverview; trends: AnalyticsTrends; taskCompletion: TaskCompletionTrends; blockers: RecurringBlockersResponse; speakers: SpeakerParticipationResponse };
+type Point = { label: string; value: number; date?: string };
+function errorMessage(error: unknown) { return error instanceof ApiError ? error.message : "Unable to load analytics. Try again."; }
+function BarChart({ title, description, points, emptyMessage }: { title: string; description: string; points: Point[]; emptyMessage: string }) {
+  const id = `analytics-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")}`;
+  const max = Math.max(0, ...points.map((point) => point.value));
+  return <Panel id={id} title={title} className="analytics-panel"><p className="analytics-description">{description}</p>
+    {points.length === 0 || max === 0 ? <p className="analytics-empty">{emptyMessage}</p> : <div className="analytics-bars" role="img" aria-label={`${title}. ${points.map((point) => `${point.label}: ${point.value}`).join(", ")}`}>
+      {points.map((point) => <div className="analytics-bar-row" key={`${point.label}-${point.date ?? ""}`}><span className="analytics-bar-label" title={point.date}>{point.label}</span><span className="analytics-bar-track"><span className="analytics-bar-fill" style={{ width: `${point.value / max * 100}%` }} /></span><span className="analytics-bar-value">{point.value.toLocaleString()}</span></div>)}
+    </div>}
+  </Panel>;
 }
 
 export default function AnalyticsPage() {
-  const [data, setData] = useState<AnalyticsData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [refresh, setRefresh] = useState(0);
-  const requestSequence = useRef(0);
-
+  const [data, setData] = useState<AnalyticsData | null>(null); const [loading, setLoading] = useState(true); const [error, setError] = useState<string | null>(null); const [refresh, setRefresh] = useState(0); const sequence = useRef(0);
   const load = useCallback(async () => {
-    const requestId = ++requestSequence.current;
-    setLoading(true);
-    setError(null);
+    const id = ++sequence.current; setLoading(true); setError(null);
     try {
-      const [overview, trends, taskCompletion] = await Promise.all([
-        analyticsApi.getOverview(), analyticsApi.getTrends(), analyticsApi.getTaskCompletionTrends(),
-      ]);
-      if (requestId === requestSequence.current) setData({ overview, trends, taskCompletion });
-    } catch (reason) {
-      if (requestId === requestSequence.current) setError(errorMessage(reason));
-    } finally {
-      if (requestId === requestSequence.current) setLoading(false);
-    }
+      const [overview, trends, taskCompletion, blockers, speakers] = await Promise.all([analyticsApi.getOverview(), analyticsApi.getTrends(), analyticsApi.getTaskCompletionTrends(), analyticsApi.getRecurringBlockers(), analyticsApi.getSpeakerParticipation()]);
+      if (sequence.current === id) setData({ overview, trends, taskCompletion, blockers, speakers });
+    } catch (reason) { if (sequence.current === id) setError(errorMessage(reason)); }
+    finally { if (sequence.current === id) setLoading(false); }
   }, []);
-
-  useEffect(() => { void load(); return () => { requestSequence.current += 1; }; }, [load, refresh]);
-
+  useEffect(() => { void load(); return () => { sequence.current += 1; }; }, [load, refresh]);
   if (loading && !data) return <section className="analytics-page" aria-busy="true"><p role="status">Loading analytics…</p></section>;
-  if (error && !data) return <section className="analytics-page" aria-labelledby="analytics-title">
-    <div className="analytics-heading"><div><p className="eyebrow">Workspace</p><h1 id="analytics-title">Analytics</h1></div></div>
-    <div className="dashboard-message dashboard-error" role="alert"><p>{error}</p><button className="button button-primary" type="button" onClick={() => setRefresh((value) => value + 1)}>Retry</button></div>
-  </section>;
+  if (error && !data) return <section className="analytics-page"><PageHeader eyebrow="Workspace" title="Analytics" titleId="analytics-title" description="A clear view of your persisted meeting activity." /><StatePanel kind="error" title="Analytics could not load" description={error} action={<Button variant="primary" onClick={() => setRefresh((value) => value + 1)}>Retry</Button>} /></section>;
   if (!data) return null;
-
-  const topics = new Map<string, number>();
-  data.trends.topic_trends.forEach((week) => week.topics.forEach(({ topic, count }) => topics.set(topic, (topics.get(topic) ?? 0) + count)));
+  const topics = new Map<string, number>(); data.trends.topic_trends.forEach((week) => week.topics.forEach(({ topic, count }) => topics.set(topic, (topics.get(topic) ?? 0) + count)));
   const topicPoints = [...topics].map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value || a.label.localeCompare(b.label));
-  const taskStatusPoints = [
-    { label: "Open (including in progress)", value: data.overview.open_tasks },
-    { label: "Completed", value: data.overview.completed_tasks },
-  ];
-
   return <section className="analytics-page" aria-labelledby="analytics-title">
-    <div className="analytics-heading"><div><p className="eyebrow">Workspace</p><h1 id="analytics-title">Analytics</h1><p className="muted">Persisted meeting, decision, task, and summary-topic data.</p></div>
-      <button className="button button-quiet" type="button" onClick={() => setRefresh((value) => value + 1)} disabled={loading}>{loading ? "Refreshing…" : "Refresh"}</button>
-    </div>
-    {error && <div className="dashboard-message dashboard-error" role="alert"><p>{error}</p><button className="button button-primary" type="button" onClick={() => setRefresh((value) => value + 1)}>Retry</button></div>}
-    {loading && <p className="analytics-refresh-status" role="status">Refreshing analytics…</p>}
+    <PageHeader eyebrow="Workspace intelligence" title="Analytics" titleId="analytics-title" description="Patterns from persisted, owner-scoped meetings, tasks, decisions and summaries." action={<Button variant="quiet" onClick={() => setRefresh((value) => value + 1)} disabled={loading}>{loading ? "Refreshing…" : "Refresh"}</Button>} />
+    {error && <StatePanel kind="error" title="Refresh failed" description={error} action={<Button variant="primary" onClick={() => setRefresh((value) => value + 1)}>Retry</Button>} />}{loading && <p role="status" className="analytics-refresh-status">Refreshing analytics…</p>}
+    <div className="analytics-metrics" aria-label="Current totals"><Metric label="Meetings" value={data.overview.total_meetings} /><Metric label="Open tasks" value={data.overview.open_tasks} /><Metric label="Completed tasks" value={data.overview.completed_tasks} /><Metric label="Overdue tasks" value={data.overview.overdue_tasks} /><Metric label="Decisions" value={data.overview.decisions} /><Metric label="Follow-ups" value={data.overview.followups} /></div>
     <div className="analytics-grid">
-      <BarChart title="Meetings per week" description="Meetings by scheduled date, grouped into UTC calendar weeks. Zero-count weeks are included." points={data.overview.meetings_per_week.map(({ week_start, count }) => ({ label: weekLabel(week_start), fullDate: week_start, value: count }))} emptyMessage="No meeting activity in the returned weekly window." />
-      <section className="analytics-panel" aria-labelledby="analytics-tasks-completed-over-time">
-        <h2 id="analytics-tasks-completed-over-time">Tasks completed over time</h2>
-        <p className="analytics-description">Historical completion events are not currently recorded, so a time series cannot be calculated.</p>
-        <p className="analytics-unavailable">Unavailable: {data.taskCompletion.reason}</p>
-      </section>
-      <BarChart title="Open versus completed tasks" description="Current task status snapshot; open includes open and in-progress tasks. This is not a historical trend." points={taskStatusPoints} emptyMessage="No open or completed tasks are currently recorded." />
-      <BarChart title="Decisions over time" description="Persisted decisions by creation date, grouped into UTC calendar weeks." points={data.trends.decision_trends.map(({ week_start, count }) => ({ label: weekLabel(week_start), fullDate: week_start, value: count }))} emptyMessage="No decisions in the returned weekly window." />
-      <BarChart title="Recurring topics" description="Exact normalized topic strings listed in each meeting’s latest persisted summary. Values sum meeting-topic occurrences across the returned weeks; topics are not semantically clustered." points={topicPoints} emptyMessage="No persisted summary topics in the returned weekly window." />
+      <BarChart title="Meeting frequency" description="Meetings by scheduled date, grouped into UTC calendar weeks." points={data.overview.meetings_per_week.map(({ week_start, count }) => ({ label: week_start, date: week_start, value: count }))} emptyMessage="No meeting activity in the returned weekly window." />
+      <BarChart title="Decisions over time" description="Persisted decisions by creation date, grouped into UTC calendar weeks." points={data.trends.decision_trends.map(({ week_start, count }) => ({ label: week_start, date: week_start, value: count }))} emptyMessage="No decisions in the returned weekly window." />
+      <BarChart title="Current task status" description="A current snapshot. Open includes open and in-progress tasks; it is not a historical trend." points={[{ label: "Open", value: data.overview.open_tasks }, { label: "Completed", value: data.overview.completed_tasks }]} emptyMessage="No open or completed tasks are currently recorded." />
+      <BarChart title="Recurring topics" description="Exact normalized topic strings summed across the returned weekly summaries; topics are not semantically clustered." points={topicPoints} emptyMessage="No persisted summary topics in the returned weekly window." />
+      <Panel id="analytics-blockers" eyebrow="Persisted insight evidence" title="Recurring blockers" className="analytics-panel">
+        {data.blockers.recurring_blockers.length ? <ul className="analytics-evidence-list">{data.blockers.recurring_blockers.map((blocker) => <li key={blocker.group_id}><strong>{blocker.description}</strong><p>{blocker.meeting_count} meetings · {blocker.evidence_count} evidence records{blocker.evidence_truncated ? " · evidence list truncated" : ""}</p><ul>{blocker.evidence.slice(0, 3).map((item) => <li key={item.insight_id}><Link to={`/meetings/${encodeURIComponent(item.meeting_id)}`}>{item.title}</Link></li>)}</ul></li>)}</ul> : <p className="analytics-empty">No recurring blocker groups were returned.</p>}
+      </Panel>
+      <Panel id="analytics-speakers" eyebrow="Transcript-derived counts" title="Speaker participation" className="analytics-panel">
+        <p className="analytics-description">Attributed transcript segment counts, per meeting. Speaker labels are not matched across meetings.</p>
+        {data.speakers.meetings.length ? <div className="speaker-meeting-list">{data.speakers.meetings.map((meeting) => <div className="speaker-meeting" key={meeting.transcript_id}><h3><Link to={`/meetings/${encodeURIComponent(meeting.meeting_id)}`}>Open meeting</Link></h3><p>{meeting.segment_count} segments · {meeting.unknown_speaker_segment_count} without a speaker label</p>{meeting.speakers.length ? <ul>{meeting.speakers.map((speaker) => <li key={speaker.speaker}><span>{speaker.speaker}</span><span>{speaker.segment_count} segments</span></li>)}</ul> : <p className="analytics-empty">No speaker labels in this transcript.</p>}{meeting.speakers_truncated && <small>Speaker list is truncated.</small>}</div>)}</div> : <p className="analytics-empty">No transcript participation data was returned.</p>}
+        {data.speakers.truncated && <p className="analytics-unavailable">Showing a bounded set of meetings ({data.speakers.total_transcripts} transcripts total).</p>}
+      </Panel>
+      <Panel id="analytics-task-history" eyebrow="Capability status" title="Task completion over time" className="analytics-panel"><p className="analytics-description">The service does not persist completion timestamps, so a historical series cannot be calculated.</p><p className="analytics-unavailable">Unavailable: {data.taskCompletion.reason}</p></Panel>
     </div>
   </section>;
 }
+
+function Metric({ label, value }: { label: string; value: number }) { return <div className="analytics-metric"><span>{label}</span><strong>{value.toLocaleString()}</strong></div>; }

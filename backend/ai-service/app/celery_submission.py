@@ -18,6 +18,20 @@ from shared.jobs.outbox_policy import (
     OutboxPublicationError,
 )
 from shared.security.background_job_authorization import issue_job_authorization
+from shared.security.transcript_indexing_authorization import (
+    issue_transcript_indexing_authorization,
+)
+from shared.security.transcript_index_cleanup_authorization import (
+    issue_transcript_index_cleanup_authorization,
+)
+from shared.schemas.transcript_indexing_job import (
+    TRANSCRIPT_INDEXING_EVENT_TYPE,
+    TranscriptIndexingJobEnvelope,
+)
+from shared.schemas.transcript_index_cleanup_job import (
+    TRANSCRIPT_CLEANUP_EVENT_TYPE,
+    TranscriptIndexCleanupEnvelope,
+)
 
 
 class UnsupportedQueueJobError(ValueError):
@@ -198,6 +212,145 @@ class CeleryJobSubmissionPort:
         except Exception:
             raise CelerySubmissionError(
                 "Celery broker publication failed; the outbox event was not acknowledged."
+            ) from None
+        if getattr(result, "id", None) != str(job_id):
+            raise OutboxPublicationError(OutboxFailureCategory.PROTOCOL_ERROR)
+
+    async def publish_transcript_indexing_outbox_event(
+        self,
+        *,
+        event_id,
+        owner_id,
+        job_id,
+        event_type: str,
+        payload: dict[str, object],
+        service_subject: str = "meeting-service",
+    ) -> None:
+        """Publish a separately typed index job using AI-owned signing keys."""
+        await asyncio.to_thread(
+            self._publish_transcript_indexing_outbox_event,
+            event_id=event_id,
+            owner_id=owner_id,
+            job_id=job_id,
+            event_type=event_type,
+            payload=payload,
+            service_subject=service_subject,
+        )
+
+    def _publish_transcript_indexing_outbox_event(
+        self,
+        *,
+        event_id,
+        owner_id,
+        job_id,
+        event_type: str,
+        payload: dict[str, object],
+        service_subject: str,
+    ) -> None:
+        if event_type != TRANSCRIPT_INDEXING_EVENT_TYPE:
+            raise UnsupportedQueueJobError("Unsupported transcript indexing event type.")
+        try:
+            envelope = TranscriptIndexingJobEnvelope.model_validate_json(
+                json.dumps(payload, allow_nan=False, separators=(",", ":"))
+            )
+        except (TypeError, ValueError):
+            raise UnsupportedQueueJobError("Transcript indexing event is invalid.") from None
+        if envelope.event_id != event_id or envelope.job_id != job_id:
+            raise UnsupportedQueueJobError("Transcript indexing event identity is inconsistent.")
+        try:
+            authorization = issue_transcript_indexing_authorization(
+                envelope,
+                owner_id,
+                private_key=self._signing_key,
+                service_subject=service_subject,
+                expires_seconds=min(self._authorization_expire_seconds, 120),
+            )
+        except Exception:
+            raise OutboxPublicationError(
+                OutboxFailureCategory.CONFIGURATION_INVALID
+            ) from None
+        message = {
+            "envelope": envelope.model_dump(mode="json"),
+            "authorization": authorization,
+        }
+        try:
+            result = self._publisher.send_task(
+                "mannerai.index_transcript_job",
+                args=[message],
+                task_id=str(job_id),
+                headers={"outbox_event_id": str(event_id)},
+            )
+        except Exception:
+            raise CelerySubmissionError(
+                "Celery transcript indexing publication failed."
+            ) from None
+        if getattr(result, "id", None) != str(job_id):
+            raise OutboxPublicationError(OutboxFailureCategory.PROTOCOL_ERROR)
+
+    async def publish_transcript_cleanup_outbox_event(
+        self,
+        *,
+        event_id,
+        owner_id,
+        job_id,
+        event_type: str,
+        payload: dict[str, object],
+        service_subject: str = "meeting-service",
+    ) -> None:
+        """Publish a persisted cleanup event with cleanup-only authority."""
+        await asyncio.to_thread(
+            self._publish_transcript_cleanup_outbox_event,
+            event_id=event_id,
+            owner_id=owner_id,
+            job_id=job_id,
+            event_type=event_type,
+            payload=payload,
+            service_subject=service_subject,
+        )
+
+    def _publish_transcript_cleanup_outbox_event(
+        self,
+        *,
+        event_id,
+        owner_id,
+        job_id,
+        event_type: str,
+        payload: dict[str, object],
+        service_subject: str,
+    ) -> None:
+        if event_type != TRANSCRIPT_CLEANUP_EVENT_TYPE:
+            raise UnsupportedQueueJobError("Unsupported transcript cleanup event type.")
+        try:
+            envelope = TranscriptIndexCleanupEnvelope.model_validate_json(
+                json.dumps(payload, allow_nan=False, separators=(",", ":"))
+            )
+        except (TypeError, ValueError):
+            raise UnsupportedQueueJobError("Transcript cleanup event is invalid.") from None
+        if envelope.event_id != event_id or envelope.job_id != job_id:
+            raise UnsupportedQueueJobError("Transcript cleanup event identity is inconsistent.")
+        try:
+            authorization = issue_transcript_index_cleanup_authorization(
+                envelope,
+                owner_id,
+                private_key=self._signing_key,
+                service_subject=service_subject,
+                expires_seconds=min(self._authorization_expire_seconds, 120),
+            )
+        except Exception:
+            raise OutboxPublicationError(
+                OutboxFailureCategory.CONFIGURATION_INVALID
+            ) from None
+        message = {"envelope": envelope.model_dump(mode="json"), "authorization": authorization}
+        try:
+            result = self._publisher.send_task(
+                "mannerai.cleanup_transcript_index_job",
+                args=[message],
+                task_id=str(job_id),
+                headers={"outbox_event_id": str(event_id)},
+            )
+        except Exception:
+            raise CelerySubmissionError(
+                "Celery transcript cleanup publication failed."
             ) from None
         if getattr(result, "id", None) != str(job_id):
             raise OutboxPublicationError(OutboxFailureCategory.PROTOCOL_ERROR)

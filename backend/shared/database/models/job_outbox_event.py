@@ -33,12 +33,40 @@ class JobOutboxEvent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "(lock_token IS NOT NULL AND locked_until IS NOT NULL)",
             name="ck_job_outbox_events_lock_state",
         ),
+        CheckConstraint(
+            "(processing_job_id IS NOT NULL AND transcript_index_job_id IS NULL "
+            "AND cleanup_job_id IS NULL "
+            "AND job_id = processing_job_id AND event_type = 'ai.processing.requested.v1') OR "
+            "(processing_job_id IS NULL AND transcript_index_job_id IS NOT NULL "
+            "AND cleanup_job_id IS NULL AND job_id = transcript_index_job_id "
+            "AND event_type = 'transcript.indexing.requested.v1') OR "
+            "(processing_job_id IS NULL AND transcript_index_job_id IS NULL "
+            "AND cleanup_job_id IS NOT NULL AND job_id = cleanup_job_id "
+            "AND event_type = 'transcript.index.cleanup.requested.v1')",
+            name="ck_job_outbox_events_typed_job",
+        ),
         Index("uq_job_outbox_events_job_id", "job_id", unique=True),
         Index("ix_job_outbox_events_pending", "status", "created_at"),
+        Index("ix_job_outbox_events_cleanup_job_id", "cleanup_job_id"),
     )
 
-    job_id: Mapped[uuid.UUID] = mapped_column(
-        PGUUID(as_uuid=True), ForeignKey("processing_jobs.job_id", ondelete="CASCADE"), nullable=False
+    # `job_id` remains the stable polymorphic job identity used by the relay.
+    # Exactly one typed FK identifies the owning job table.
+    job_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    processing_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("processing_jobs.job_id", ondelete="CASCADE"), nullable=True
+    )
+    transcript_index_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("transcript_index_jobs.job_id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    cleanup_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey(
+            "transcript_index_cleanup_jobs.job_id", ondelete="CASCADE"
+        ),
+        nullable=True,
     )
     owner_id: Mapped[uuid.UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False

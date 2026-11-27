@@ -19,6 +19,8 @@ from shared.database.models.refresh_session import RefreshSession
 from shared.database.models.summary import Summary
 from shared.database.models.task import Task, TaskStatus
 from shared.database.models.transcript import Transcript
+from shared.database.models.transcript_index_job import TranscriptIndexJobRecord
+from shared.database.models.transcript_index_cleanup_job import TranscriptIndexCleanupJobRecord
 from shared.database.models.user import User
 
 __all__ = [
@@ -40,5 +42,7 @@ __all__ = [
     "Task",
     "TaskStatus",
     "Transcript",
+    "TranscriptIndexJobRecord",
+    "TranscriptIndexCleanupJobRecord",
     "User",
 ]

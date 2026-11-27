@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
 
 from jose import jwt
@@ -10,6 +11,7 @@ from jose.exceptions import JWTError
 SERVICE_PRINCIPAL_TYPE = "service_principal"
 OUTBOX_PUBLICATION_ISSUER = "meeting-service"
 OUTBOX_PUBLICATION_AUDIENCE = "ai-service:outbox-publication"
+MAX_SERVICE_PRINCIPAL_TTL_SECONDS = 60
 
 
 def create_service_principal(
@@ -53,7 +55,22 @@ def verify_service_principal(
         algorithms=["RS256"],
         issuer=issuer,
         audience=audience,
+        options={"require_exp": True, "require_iat": True},
     )
+    issued_at = claims.get("iat")
+    expires_at = claims.get("exp")
+    if (
+        isinstance(issued_at, bool)
+        or not isinstance(issued_at, (int, float))
+        or (isinstance(issued_at, float) and not math.isfinite(issued_at))
+        or isinstance(expires_at, bool)
+        or not isinstance(expires_at, (int, float))
+        or (isinstance(expires_at, float) and not math.isfinite(expires_at))
+    ):
+        raise JWTError("Invalid service principal lifetime.")
+    lifetime = expires_at - issued_at
+    if not 0 < lifetime <= MAX_SERVICE_PRINCIPAL_TTL_SECONDS:
+        raise JWTError("Invalid service principal lifetime.")
     if claims.get("type") != SERVICE_PRINCIPAL_TYPE or claims.get("sub") != subject:
         raise JWTError("Invalid service principal identity.")
     return subject
@@ -63,6 +80,7 @@ __all__ = [
     "SERVICE_PRINCIPAL_TYPE",
     "OUTBOX_PUBLICATION_ISSUER",
     "OUTBOX_PUBLICATION_AUDIENCE",
+    "MAX_SERVICE_PRINCIPAL_TTL_SECONDS",
     "create_service_principal",
     "verify_service_principal",
 ]

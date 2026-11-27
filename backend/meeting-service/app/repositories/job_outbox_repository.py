@@ -9,6 +9,8 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.database.models.job_outbox_event import JobOutboxEvent
+from shared.schemas.transcript_indexing_job import TRANSCRIPT_INDEXING_EVENT_TYPE
+from shared.schemas.transcript_index_cleanup_job import TRANSCRIPT_CLEANUP_EVENT_TYPE
 from shared.jobs.outbox_policy import (
     MAX_OUTBOX_AMBIGUITY_RECOVERY_CLAIMS,
     MAX_OUTBOX_PUBLICATION_ATTEMPTS,
@@ -24,6 +26,11 @@ _RETRYABLE_CATEGORIES = (
     OutboxFailureCategory.BROKER_UNAVAILABLE.value,
 )
 _UNKNOWN_OUTCOME = OutboxFailureCategory.PUBLICATION_OUTCOME_UNKNOWN.value
+_PUBLISHABLE_EVENT_TYPES = (
+    "ai.processing.requested.v1",
+    TRANSCRIPT_INDEXING_EVENT_TYPE,
+    TRANSCRIPT_CLEANUP_EVENT_TYPE,
+)
 
 
 class JobOutboxRepository:
@@ -62,6 +69,7 @@ class JobOutboxRepository:
             select(JobOutboxEvent)
             .where(
                 JobOutboxEvent.status == "pending",
+                JobOutboxEvent.event_type.in_(_PUBLISHABLE_EVENT_TYPES),
                 JobOutboxEvent.available_at <= now,
                 JobOutboxEvent.attempt_count < max_attempts,
                 or_(
@@ -115,6 +123,7 @@ class JobOutboxRepository:
             select(JobOutboxEvent)
             .where(
                 JobOutboxEvent.status == "pending",
+                JobOutboxEvent.event_type.in_(_PUBLISHABLE_EVENT_TYPES),
                 JobOutboxEvent.last_error_category == _UNKNOWN_OUTCOME,
                 JobOutboxEvent.available_at <= now,
                 JobOutboxEvent.ambiguity_recovery_count < max_ambiguity_claims,

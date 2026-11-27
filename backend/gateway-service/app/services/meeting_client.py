@@ -23,7 +23,12 @@ from shared.schemas.meeting import (
 )
 from shared.schemas.meeting_submission import MeetingSubmissionReceipt, MeetingSubmissionRequest
 from shared.schemas.transcript import TranscriptInDB, TranscriptWrite
-from shared.schemas.transcript_indexing import TranscriptIndexSource
+from shared.schemas.transcript_indexing import (
+    TranscriptIndexSource,
+    TranscriptSourceReference,
+    TranscriptSourceValidationRequest,
+    TranscriptSourceValidationResponse,
+)
 from shared.schemas.summary import SummaryBase, SummaryInDB
 from shared.schemas.task import TaskBase, TaskInDB, TaskUpdate
 from shared.schemas.decision import DecisionBase, DecisionInDB
@@ -189,6 +194,23 @@ class MeetingServiceClient:
             user_id, request_id,
         )
         return TranscriptIndexSource.model_validate(response)
+
+    async def validate_current_transcript_sources(
+        self,
+        references: list[TranscriptSourceReference],
+        *,
+        user_id: UUID,
+        request_id: str | None,
+    ) -> TranscriptSourceValidationResponse:
+        request = TranscriptSourceValidationRequest(references=references)
+        response = await self._request(
+            "POST",
+            "/meetings/search-source-validation",
+            request.model_dump(mode="json"),
+            user_id,
+            request_id,
+        )
+        return TranscriptSourceValidationResponse.model_validate(response)
 
     async def query_cross_meeting_data(
         self,

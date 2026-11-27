@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from typing import Any
-from datetime import timezone
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError as PydanticValidationError
@@ -18,6 +18,10 @@ from app.repositories.organization_repository import OrganizationRepository
 from app.repositories.meeting_submission_repository import MeetingSubmissionRepository
 from app.services.organization_authorization import OrganizationAuthorization, OrganizationPermission
 from app.repositories.transcript_repository import TranscriptRepository
+from app.repositories.transcript_index_job_repository import TranscriptIndexJobRepository
+from app.repositories.transcript_index_cleanup_job_repository import (
+    TranscriptIndexCleanupJobRepository,
+)
 from shared.database.models.meeting import Meeting, MeetingStatus as ORMMeetingStatus
 from shared.database.models.transcript import Transcript
 from shared.database.models.processing_job import ProcessingJobRecord
@@ -31,7 +35,14 @@ from shared.schemas.meeting_insight import MeetingInsightInDB
 from shared.schemas.organization import PersonalOrganizationResponse
 from shared.schemas.processing_status import MeetingProcessingStatus
 from shared.schemas.transcript import TranscriptBase, TranscriptInDB, TranscriptSegment
-from shared.schemas.transcript_indexing import TranscriptIndexSource
+from shared.schemas.transcript_indexing import (
+    TranscriptIndexSource,
+    TranscriptSourceReference,
+    TranscriptSourceValidationResponse,
+    TranscriptIndexingEligibilityResponse,
+)
+from shared.schemas.transcript_indexing_job import TRANSCRIPT_INDEX_GENERATION
+from shared.schemas.transcript_index_cleanup_job import TRANSCRIPT_CLEANUP_GENERATION
 from shared.schemas.meeting_submission import MeetingSubmissionReceipt, MeetingSubmissionRequest
 from shared.schemas.ai_job_envelope import AIProcessingJobEnvelope
 from shared.jobs.lifecycle import JobStatus
@@ -47,10 +58,19 @@ class MeetingService:
         meeting_repository: MeetingRepository,
         transcript_repository: TranscriptRepository,
         organization_repository: OrganizationRepository | None = None,
+        transcript_index_job_repository: TranscriptIndexJobRepository | None = None,
+        transcript_index_cleanup_job_repository: TranscriptIndexCleanupJobRepository | None = None,
     ) -> None:
         self._session = session
         self._meeting_repository = meeting_repository
         self._transcript_repository = transcript_repository
+        self._transcript_index_job_repository = (
+            transcript_index_job_repository or TranscriptIndexJobRepository(session)
+        )
+        self._transcript_index_cleanup_job_repository = (
+            transcript_index_cleanup_job_repository
+            or TranscriptIndexCleanupJobRepository(session)
+        )
         self._insight_repository = MeetingInsightRepository(session)
         self._organization_repository = organization_repository or OrganizationRepository(session)
         self._organization_authorization = OrganizationAuthorization(self._organization_repository)
@@ -73,6 +93,7 @@ class MeetingService:
             title=payload.title,
             description=payload.description,
             scheduled_at=payload.scheduled_at,
+            timezone_name=payload.timezone_name,
             participants=payload.participants,
             status=ORMMeetingStatus.PENDING,
         )
@@ -132,6 +153,7 @@ class MeetingService:
                     title=payload.meeting.title,
                     description=payload.meeting.description,
                     scheduled_at=payload.meeting.scheduled_at,
+                    timezone_name=payload.meeting.timezone_name,
                     participants=payload.meeting.participants,
                     status=ORMMeetingStatus.PENDING,
                 )
@@ -155,6 +177,13 @@ class MeetingService:
                     language=normalized.language,
                 )
                 transcript = await self._transcript_repository.create(transcript)
+                await self._transcript_index_job_repository.register_for_revision(
+                    owner_id=authenticated_user_id,
+                    meeting_id=meeting.id,
+                    transcript_id=transcript.id,
+                    revision_number=transcript.revision_number,
+                    embedding_generation=TRANSCRIPT_INDEX_GENERATION,
+                )
 
                 job_id = uuid4()
                 operations = list(payload.requested_operations)
@@ -177,6 +206,8 @@ class MeetingService:
                 outbox = JobOutboxEvent(
                     id=uuid4(),
                     job_id=job_id,
+                    processing_job_id=job_id,
+                    transcript_index_job_id=None,
                     owner_id=authenticated_user_id,
                     event_type="ai.processing.requested.v1",
                     payload=envelope.model_dump(mode="json"),
@@ -282,6 +313,37 @@ class MeetingService:
         meeting = await self.require_owned_meeting(meeting_id, authenticated_user_id)
         return self._meeting_to_public(meeting)
 
+    async def delete_meeting(self, meeting_id: str, authenticated_user_id: UUID) -> None:
+        """Tombstone an owner-authorized meeting without cascading source rows.
+
+        This is an application use case only; no public DELETE route is exposed
+        until product/API scope explicitly requires one. The tombstone and
+        index-job fencing share the request transaction.
+        """
+        meeting_uuid = self._parse_uuid(meeting_id, "meeting ID")
+        meeting = await self._meeting_repository.get_by_id(
+            meeting_uuid, for_update=True, include_deleted=True
+        )
+        if meeting is None:
+            raise NotFoundError("Meeting not found.")
+        if meeting.created_by != authenticated_user_id:
+            raise ForbiddenError()
+        if meeting.deleted_at is not None:
+            return
+
+        deleted_at = datetime.now(timezone.utc)
+        meeting.deleted_at = deleted_at
+        await self._transcript_index_job_repository.fence_meeting_jobs(
+            meeting.id, deleted_at=deleted_at
+        )
+        await self._transcript_index_cleanup_job_repository.register_meeting_deleted(
+            owner_id=authenticated_user_id,
+            meeting_id=meeting.id,
+            cleanup_generation=TRANSCRIPT_CLEANUP_GENERATION,
+        )
+        await self._meeting_repository.update(meeting)
+        await self._session.commit()
+
     async def list_meeting_insights(
         self, meeting_id: str, owner_id: UUID, *, page: int, page_size: int
     ) -> PaginatedResponse[MeetingInsightInDB]:
@@ -305,12 +367,23 @@ class MeetingService:
         self, meeting_id: str, owner_id: UUID
     ) -> MeetingProcessingStatus:
         meeting = await self.require_owned_meeting(meeting_id, owner_id)
+        transcript = await self._transcript_repository.get_by_meeting_id(meeting.id)
         job = await self._meeting_repository.latest_processing_job(meeting.id, owner_id)
-        if job is None:
-            return MeetingProcessingStatus(meeting_id=meeting.id)
+        if transcript is None or job is None or job.transcript_id != transcript.id:
+            job = None
+        indexing_job = None
+        if transcript is not None:
+            indexing_job = await self._transcript_index_job_repository.status_for_source(
+                owner_id=owner_id, meeting_id=meeting.id, transcript_id=transcript.id
+            )
         return MeetingProcessingStatus(
-            meeting_id=meeting.id, status=job.status,
-            updated_at=job.updated_at, completed_at=job.completed_at,
+            meeting_id=meeting.id,
+            status=job.status if job is not None else None,
+            updated_at=job.updated_at if job is not None else None,
+            completed_at=job.completed_at if job is not None else None,
+            indexing_status=indexing_job.status if indexing_job is not None else None,
+            indexing_updated_at=indexing_job.updated_at if indexing_job is not None else None,
+            indexing_completed_at=indexing_job.completed_at if indexing_job is not None else None,
         )
 
     async def list_meetings(
@@ -363,7 +436,18 @@ class MeetingService:
         status: SchemaMeetingStatus,
         authenticated_user_id: UUID,
     ) -> MeetingPublic:
-        meeting = await self.require_owned_meeting(meeting_id, authenticated_user_id)
+        # Serialize legacy pre-processing updates with worker status
+        # projection. Once a durable job exists, its lifecycle is authoritative.
+        meeting = await self.require_owned_meeting(
+            meeting_id, authenticated_user_id, for_update=True
+        )
+        latest_job = await self._meeting_repository.latest_processing_job(
+            meeting.id, authenticated_user_id
+        )
+        if latest_job is not None:
+            raise ConflictError(
+                "Meeting status is controlled by its processing job."
+            )
 
         updated = await self._meeting_repository.update_status(
             meeting,
@@ -393,7 +477,9 @@ class MeetingService:
         authenticated_user_id: UUID,
     ) -> TranscriptInDB:
         meeting_id = self._parse_uuid(payload.meeting_id, "meeting ID")
-        await self.require_owned_meeting(str(meeting_id), authenticated_user_id)
+        meeting = await self.require_owned_meeting(
+            str(meeting_id), authenticated_user_id
+        )
 
         existing = await self._transcript_repository.get_by_meeting_id(meeting_id)
         if existing is not None:
@@ -405,8 +491,15 @@ class MeetingService:
             language=payload.language,
         )
         created = await self._transcript_repository.create(transcript)
+        await self._transcript_index_job_repository.register_for_revision(
+            owner_id=authenticated_user_id,
+            meeting_id=meeting.id,
+            transcript_id=created.id,
+            revision_number=created.revision_number,
+            embedding_generation=TRANSCRIPT_INDEX_GENERATION,
+        )
         await self._session.commit()
-        return self._transcript_to_in_db(created)
+        return self._transcript_to_in_db(created, timezone_name=meeting.timezone_name)
 
     async def get_transcript(
         self,
@@ -417,7 +510,9 @@ class MeetingService:
         transcript = await self._transcript_repository.get_by_meeting_id(meeting.id)
         if transcript is None:
             raise NotFoundError("Transcript not found.")
-        return self._transcript_to_in_db(transcript)
+        return self._transcript_to_in_db(
+            transcript, timezone_name=meeting.timezone_name
+        )
 
     async def get_transcript_revision(
         self,
@@ -432,7 +527,9 @@ class MeetingService:
         )
         if transcript is None:
             raise NotFoundError("Transcript not found.")
-        return self._transcript_to_in_db(transcript)
+        return self._transcript_to_in_db(
+            transcript, timezone_name=meeting.timezone_name
+        )
 
     async def get_transcript_index_source(
         self,
@@ -445,8 +542,59 @@ class MeetingService:
         if transcript is None:
             raise NotFoundError("Transcript not found.")
         return TranscriptIndexSource(
-            transcript=self._transcript_to_in_db(transcript),
+            transcript=self._transcript_to_in_db(
+                transcript, timezone_name=meeting.timezone_name
+            ),
             organization_id=meeting.organization_id,
+        )
+
+    async def get_transcript_index_source_revision(
+        self,
+        meeting_id: str,
+        transcript_id: UUID,
+        authenticated_user_id: UUID,
+    ) -> TranscriptIndexSource:
+        """Return an exact immutable revision after the canonical owner check."""
+        meeting = await self.require_owned_meeting(meeting_id, authenticated_user_id)
+        transcript = await self._transcript_repository.get_revision(meeting.id, transcript_id)
+        if transcript is None:
+            raise NotFoundError("Transcript revision not found.")
+        return TranscriptIndexSource(
+            transcript=self._transcript_to_in_db(
+                transcript, timezone_name=meeting.timezone_name
+            ),
+            organization_id=meeting.organization_id,
+        )
+
+    async def validate_current_transcript_sources(
+        self,
+        references: list[TranscriptSourceReference],
+        authenticated_user_id: UUID,
+    ) -> TranscriptSourceValidationResponse:
+        """Batch-check owner and current revision for candidate vector sources."""
+        current = await self._transcript_repository.list_current_owned_references(
+            authenticated_user_id,
+            [(item.meeting_id, item.transcript_id) for item in references],
+        )
+        return TranscriptSourceValidationResponse(
+            current=[
+                item for item in references
+                if (item.meeting_id, item.transcript_id) in current
+            ]
+        )
+
+    async def validate_current_transcript_index_job(
+        self,
+        envelope,
+        authenticated_owner_id: UUID,
+    ) -> TranscriptIndexingEligibilityResponse:
+        """Recheck the signed job source against current persisted owner state."""
+        current = await self._transcript_repository.list_current_owned_references(
+            authenticated_owner_id,
+            [(envelope.meeting_id, envelope.transcript_id)],
+        )
+        return TranscriptIndexingEligibilityResponse(
+            is_current=(envelope.meeting_id, envelope.transcript_id) in current
         )
 
     async def replace_transcript(
@@ -467,8 +615,17 @@ class MeetingService:
             segments=self._segments_to_dicts(segments),
             language=language,
         )
+        await self._transcript_index_job_repository.register_for_revision(
+            owner_id=authenticated_user_id,
+            meeting_id=meeting.id,
+            transcript_id=revision.id,
+            revision_number=revision.revision_number,
+            embedding_generation=TRANSCRIPT_INDEX_GENERATION,
+        )
         await self._session.commit()
-        return self._transcript_to_in_db(revision)
+        return self._transcript_to_in_db(
+            revision, timezone_name=meeting.timezone_name
+        )
 
     @staticmethod
     def _parse_uuid(value: str, field_name: str) -> UUID:
@@ -481,11 +638,17 @@ class MeetingService:
         self,
         meeting_id: str,
         authenticated_user_id: UUID,
+        *,
+        for_update: bool = False,
     ) -> Meeting:
         """Return a meeting only after applying the canonical ownership check."""
-        meeting = await self._meeting_repository.get_by_id(
-            self._parse_uuid(meeting_id, "meeting ID")
-        )
+        meeting_uuid = self._parse_uuid(meeting_id, "meeting ID")
+        if for_update:
+            meeting = await self._meeting_repository.get_by_id(
+                meeting_uuid, for_update=True
+            )
+        else:
+            meeting = await self._meeting_repository.get_by_id(meeting_uuid)
         if meeting is None:
             raise NotFoundError("Meeting not found.")
         if meeting.created_by != authenticated_user_id:
@@ -506,6 +669,7 @@ class MeetingService:
             title=meeting.title,
             description=meeting.description,
             scheduled_at=meeting.scheduled_at,
+            timezone_name=meeting.timezone_name,
             participants=meeting.participants,
             status=SchemaMeetingStatus(meeting.status.value),
             created_at=meeting.created_at,
@@ -519,7 +683,9 @@ class MeetingService:
         return [segment.model_dump() for segment in segments]
 
     @classmethod
-    def _transcript_to_in_db(cls, transcript: Transcript) -> TranscriptInDB:
+    def _transcript_to_in_db(
+        cls, transcript: Transcript, *, timezone_name: str | None = None
+    ) -> TranscriptInDB:
         return TranscriptInDB(
             id=str(transcript.id),
             meeting_id=str(transcript.meeting_id),
@@ -527,4 +693,5 @@ class MeetingService:
             language=transcript.language or "en",
             created_at=transcript.created_at,
             updated_at=transcript.updated_at,
+            timezone_name=timezone_name,
         )

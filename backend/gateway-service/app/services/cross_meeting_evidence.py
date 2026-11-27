@@ -20,6 +20,7 @@ from shared.schemas.cross_meeting import (
     CrossMeetingStructuredData,
 )
 from shared.schemas.semantic_search import SemanticSearchRequest, SemanticSearchResponse
+from shared.schemas.transcript_indexing import TranscriptSourceReference
 from shared.api.constants import MAX_PAGE_SIZE
 from shared.schemas.cross_meeting import StructuredTaskFilter
 
@@ -92,6 +93,31 @@ class CrossMeetingEvidenceService:
                 for result in semantic.results
             ):
                 raise ValueError("Search returned results outside the meeting filter.")
+            if semantic.results:
+                references_by_identity = {
+                    (item.meeting_id, item.transcript_id): TranscriptSourceReference(
+                        meeting_id=item.meeting_id,
+                        transcript_id=item.transcript_id,
+                    )
+                    for item in semantic.results
+                }
+                validation = await self._meeting_client.validate_current_transcript_sources(
+                    list(references_by_identity.values()),
+                    user_id=user_id,
+                    request_id=request_id,
+                )
+                current = {
+                    (item.meeting_id, item.transcript_id)
+                    for item in validation.current
+                }
+                semantic = semantic.model_copy(
+                    update={
+                        "results": [
+                            item for item in semantic.results
+                            if (item.meeting_id, item.transcript_id) in current
+                        ]
+                    }
+                )
         except Exception as error:
             _logger.error(
                 "cross_meeting_semantic_retrieval_failed error_type=%s",

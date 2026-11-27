@@ -31,12 +31,39 @@ export interface InsightRecord { id: string; meeting_id: string; category: strin
 export interface FollowupRecord { id: string; meeting_id: string; subject: string; body_html: string; recipients: string[]; status: "draft" | "scheduled" | "sent" | "failed"; scheduled_at: string | null; sent_at: string | null; created_at: string }
 export interface Page<T> { items: T[]; pagination: { page: number; page_size: number; total: number; total_pages: number } }
 type JobStatus = "queued" | "running" | "completed" | "partial" | "failed";
-export interface MeetingProcessingStatus { meeting_id: string; status: JobStatus | null; updated_at: string | null; completed_at: string | null }
+export type TranscriptIndexingStatus = "pending" | "running" | "completed" | "failed" | "superseded";
+export interface MeetingProcessingStatus {
+  meeting_id: string;
+  status: JobStatus | null;
+  updated_at: string | null;
+  completed_at: string | null;
+  indexing_status: TranscriptIndexingStatus | null;
+  indexing_updated_at: string | null;
+  indexing_completed_at: string | null;
+}
 
-export interface MeetingCreateInput { organization_id: string; title: string; description?: string; scheduled_at?: string; participants: string[] }
+export interface MeetingCreateInput { organization_id: string; title: string; description?: string; scheduled_at?: string; timezone_name?: string; participants: string[] }
 export interface TranscriptInput { language: string; segments: TranscriptSegment[] }
+export type QueueOperation = "summary" | "tasks" | "decisions" | "follow_ups" | "insights";
+export interface MeetingSubmissionInput {
+  meeting: MeetingCreateInput;
+  transcript: TranscriptInput;
+  requested_operations: QueueOperation[];
+}
+export interface MeetingSubmissionReceipt {
+  meeting_id: string;
+  transcript_id: string;
+  processing_status: "queued" | "running" | "completed" | "partial" | "failed";
+}
+export interface PersonalOrganization {
+  id: string;
+  name: string;
+  role: "owner";
+  created_at: string;
+}
 
 export const meetingApi = {
+  getPersonalOrganization: () => apiClient.get<PersonalOrganization>("organizations/personal"),
   list: (page = 1, pageSize = 20) =>
     apiClient.get<MeetingListResponse>(`meetings?page=${page}&page_size=${pageSize}`),
   getById: (id: string) => apiClient.get<MeetingDetails>(`meetings/${encodeURIComponent(id)}`),
@@ -49,4 +76,8 @@ export const meetingApi = {
   getProcessingStatus: (id: string) => apiClient.get<MeetingProcessingStatus>(`meetings/${encodeURIComponent(id)}/processing-status`),
   create: (input: MeetingCreateInput) => apiClient.post<MeetingDetails>("meetings", input),
   createTranscript: (id: string, input: TranscriptInput) => apiClient.post<TranscriptRecord>(`meetings/${encodeURIComponent(id)}/transcript`, input),
+  submit: (input: MeetingSubmissionInput, idempotencyKey: string) =>
+    apiClient.post<MeetingSubmissionReceipt>("meetings/submit", input, {
+      headers: { "Idempotency-Key": idempotencyKey },
+    }),
 };

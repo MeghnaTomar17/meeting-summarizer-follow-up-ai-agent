@@ -5,6 +5,7 @@ export interface SignupInput {
   email: string;
   password: string;
 }
+export interface UserProfileUpdate { email: string }
 
 export const authApi = {
   login: (email: string, password: string) =>
@@ -12,6 +13,7 @@ export const authApi = {
   signup: (input: SignupInput) =>
     apiClient.post<User>("/auth/signup", input, { authenticated: false }),
   me: () => apiClient.get<User>("/auth/me"),
+  updateProfile: (input: UserProfileUpdate) => apiClient.patch<User>("/users/me", input),
   logout: (refreshToken: string) =>
     apiClient.post<{ success: boolean }>(
       "/auth/logout",

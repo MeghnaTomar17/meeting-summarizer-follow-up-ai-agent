@@ -2,6 +2,10 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { searchApi, type SemanticSearchResult } from "../../services/searchApi";
 import { ApiError } from "../../utils/apiClient";
+import { PageHeader } from "../../components/ui/PageHeader";
+import { Panel } from "../../components/ui/Panel";
+import { StatePanel } from "../../components/ui/StatePanel";
+import { Button } from "../../components/ui/Button";
 
 const MAX_QUERY_LENGTH = 2000;
 
@@ -70,10 +74,8 @@ export default function SearchPage() {
 
   return (
     <section className="search-page" aria-labelledby="search-title">
-      <header className="search-heading">
-        <div><p className="eyebrow">Workspace</p><h1 id="search-title">Search meetings</h1>
-          <p className="muted">Find relevant transcript excerpts across your meetings.</p></div>
-      </header>
+      <PageHeader eyebrow="Find in your workspace" title="Search meetings" titleId="search-title" description="Search current, owner-authorized transcript excerpts with source context." />
+      <Panel id="semantic-search-panel" eyebrow="Transcript search" title="What are you looking for?" className="intelligence-query-panel">
       <form className="search-form" onSubmit={submit} noValidate>
         <label htmlFor="meeting-search-query">Search query</label>
         <div className="search-controls">
@@ -94,18 +96,17 @@ export default function SearchPage() {
             placeholder="What did we decide about hiring?"
             aria-describedby={validationError ? "search-validation-error" : "search-score-help"}
           />
-          <button className="button button-primary" type="submit">Search</button>
+          <Button variant="primary" type="submit" disabled={loading}>Search</Button>
         </div>
         {validationError
           ? <p id="search-validation-error" className="form-message form-error" role="alert">{validationError}</p>
           : <p id="search-score-help" className="field-hint">Scores are raw vector-search scores; higher means more similar. They are not percentages, and their range depends on the configured distance metric.</p>}
       </form>
+      </Panel>
 
       {loading && <p className="search-message" role="status" aria-busy="true">Searching transcripts…</p>}
-      {!loading && error && <div className="dashboard-message dashboard-error" role="alert">
-        <p>{error}</p><button className="button button-primary" type="button" onClick={() => void runSearch(submittedQuery)}>Retry search</button>
-      </div>}
-      {!loading && results && results.length === 0 && <p className="search-message">No matching transcript excerpts found.</p>}
+      {!loading && error && <StatePanel kind="error" title="Search could not be completed" description={error} action={<Button variant="primary" type="button" onClick={() => void runSearch(submittedQuery)}>Retry search</Button>} />}
+      {!loading && results && results.length === 0 && <StatePanel kind="empty" title="No matching excerpts" description="Try different words or a broader question. Only current transcript sources are returned." />}
       {!loading && results && results.length > 0 && <>
         <p className="search-result-count" role="status">{results.length} {results.length === 1 ? "result" : "results"} for “{submittedQuery}”</p>
         <ol className="search-results">
@@ -118,9 +119,11 @@ export default function SearchPage() {
               </div>
               <blockquote>{result.text}</blockquote>
               <div className="search-source">
-                <span>Source meeting: <code>{result.meeting_id}</code></span>
-                {time && <span>Transcript time: {time}</span>}
-                <Link to={`/meetings/${encodeURIComponent(result.meeting_id)}`}>Open meeting details</Link>
+                <span className="source-reference">Transcript · chunk {result.chunk_index + 1}</span>
+                <details className="source-identifiers"><summary>Source references</summary><code>Meeting {result.meeting_id} · Transcript {result.transcript_id} · chunk {result.chunk_id}</code></details>
+                {result.source_segments.map((segment) => <span key={segment.index}>{segment.speaker ? `Speaker ${segment.speaker}` : `Segment ${segment.index + 1}`}</span>)}
+                {time && <span>Transcript time · {time}</span>}
+                <Link to={`/meetings/${encodeURIComponent(result.meeting_id)}`} aria-label={`Open source meeting ${result.meeting_id}`}>Open source meeting</Link>
               </div>
             </li>;
           })}

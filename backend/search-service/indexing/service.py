@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 import logging
 from uuid import UUID
 
@@ -51,6 +52,7 @@ class TranscriptIndexingService:
         *,
         meeting_id: UUID,
         owner_id: UUID,
+        source_eligibility_check: Callable[[], Awaitable[bool]] | None = None,
     ) -> TranscriptIndexingResult:
         """Validate source identity, prepare all vectors, then replace the transcript."""
         try:
@@ -67,10 +69,45 @@ class TranscriptIndexingService:
         except (ValueError, TypeError):
             raise ValidationError("Transcript source identity is invalid.") from None
 
+        if source_eligibility_check is not None:
+            try:
+                if not await source_eligibility_check():
+                    raise ValidationError("Transcript is no longer an eligible source.")
+            except ValidationError:
+                raise
+            except Exception:
+                raise SemanticSearchUnavailableError() from None
+
         try:
             batch = await self._pipeline.prepare(source.transcript, scope=scope)
+            if source_eligibility_check is not None:
+                try:
+                    if not await source_eligibility_check():
+                        raise ValidationError("Transcript is no longer an eligible source.")
+                except ValidationError:
+                    raise
+                except Exception:
+                    raise SemanticSearchUnavailableError() from None
             await self._repository.initialize_collection()
             await self._repository.upsert_transcript_batch(batch)
+            if source_eligibility_check is not None:
+                # Close the remaining race where deletion/supersession happens
+                # after the pre-write check but before Qdrant accepts the upsert.
+                try:
+                    still_current = await source_eligibility_check()
+                except ValidationError:
+                    raise
+                except Exception:
+                    raise SemanticSearchUnavailableError() from None
+                if not still_current:
+                    await self._repository.delete_transcript(
+                        owner_id=owner_id,
+                        meeting_id=meeting_id,
+                        transcript_id=transcript_id,
+                    )
+                    raise ValidationError("Transcript is no longer an eligible source.")
+        except ValidationError:
+            raise
         except Exception as error:
             _logger.error("transcript_indexing_failed error_type=%s", type(error).__name__)
             raise SemanticSearchUnavailableError() from None

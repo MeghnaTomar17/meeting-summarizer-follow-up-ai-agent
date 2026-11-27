@@ -1,9 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { ApiError } from "../../utils/apiClient";
-import { meetingApi, type DecisionRecord, type FollowupRecord, type InsightRecord, type MeetingDetails as Meeting, type MeetingProcessingStatus, type SummaryRecord, type TaskRecord, type TranscriptRecord } from "../../services/meetingApi";
+import { meetingApi, type DecisionRecord, type FollowupRecord, type InsightRecord, type MeetingDetails as Meeting, type MeetingProcessingStatus, type ProcessingStatus, type SummaryRecord, type TaskRecord, type TranscriptRecord } from "../../services/meetingApi";
+import { Button } from "../../components/ui/Button";
+import { Icon } from "../../components/ui/Icon";
+import { PageHeader } from "../../components/ui/PageHeader";
+import { StatePanel } from "../../components/ui/StatePanel";
+import { StatusBadge } from "../../components/ui/StatusBadge";
 
-const tabs = ["Transcript", "Summary", "Tasks", "Decisions", "Insights", "Follow-up"] as const;
+const tabs = ["Summary", "Tasks", "Decisions", "Transcript", "Insights", "Follow-up"] as const;
 type Tab = typeof tabs[number];
 type SectionData = TranscriptRecord | SummaryRecord | TaskRecord[] | DecisionRecord[] | InsightRecord[] | FollowupRecord[];
 const loaders: Record<Tab, (id: string) => Promise<SectionData>> = {
@@ -16,20 +21,81 @@ const loaders: Record<Tab, (id: string) => Promise<SectionData>> = {
 };
 
 function isMissing(error: unknown): boolean { return error instanceof ApiError && error.status === 404; }
-function formatDate(value: string | null | undefined): string { return value ? new Date(value).toLocaleString() : "Not scheduled"; }
+function formatDate(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+}
+function formatTranscriptTime(milliseconds: number | null): string | null {
+  if (milliseconds === null || !Number.isFinite(milliseconds) || milliseconds < 0) return null;
+  const seconds = Math.floor(milliseconds / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainder = seconds % 60;
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`
+    : `${minutes}:${String(remainder).padStart(2, "0")}`;
+}
+function tabId(tab: Tab): string { return `meeting-tab-${tab.toLowerCase().replaceAll(" ", "-")}`; }
+function returnLibraryStateFromState(state: unknown): { page: number; query: string; processingFilter: ProcessingStatus | "all" } | null {
+  if (!state || typeof state !== "object" || !("fromMeetingLibrary" in state)) return null;
+  const from = (state as { fromMeetingLibrary?: unknown }).fromMeetingLibrary;
+  if (!from || typeof from !== "object") return null;
+  const context = from as { page?: unknown; query?: unknown; processingFilter?: unknown };
+  const processingStatuses: ProcessingStatus[] = ["queued", "running", "completed", "partial", "failed"];
+  const processingFilter = context.processingFilter === "all" || processingStatuses.includes(context.processingFilter as ProcessingStatus)
+    ? context.processingFilter as ProcessingStatus | "all"
+    : "all";
+  return {
+    page: typeof context.page === "number" && Number.isInteger(context.page) && context.page > 0 ? context.page : 1,
+    query: typeof context.query === "string" ? context.query : "",
+    processingFilter,
+  };
+}
+
+function draftHtmlToText(bodyHtml: string): string {
+  const textOnlyMarkup = bodyHtml
+    .replace(/<(script|style|iframe|object|embed|svg|math|template|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<br\s*\/?\s*>/gi, "\n")
+    .replace(/<\/(?:p|div|li|h[1-6]|blockquote|tr)\s*>/gi, "\n")
+    .replace(/<[^>]*>/g, "");
+
+  const namedEntities: Record<string, string> = {
+    amp: "&", apos: "'", copy: "©", gt: ">", hellip: "…", lt: "<",
+    mdash: "—", nbsp: " ", ndash: "–", quot: '"',
+  };
+  return textOnlyMarkup.replace(/&(#x[\da-f]+|#\d+|[a-z][a-z\d]+);/gi, (entity, reference: string) => {
+    if (reference.startsWith("#")) {
+      const codePoint = reference[1]?.toLowerCase() === "x"
+        ? Number.parseInt(reference.slice(2), 16)
+        : Number.parseInt(reference.slice(1), 10);
+      if (!Number.isInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) return "�";
+      return String.fromCodePoint(codePoint);
+    }
+    return namedEntities[reference.toLowerCase()] ?? entity;
+  })
+    .replace(/\u00a0/g, " ")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
 
 export default function MeetingDetailsPage() {
   const { meetingId = "" } = useParams();
   const location = useLocation();
+  const returnLibraryState = returnLibraryStateFromState(location.state);
   const [meeting, setMeeting] = useState<Meeting | null>(null);
   const [meetingError, setMeetingError] = useState<string | null>(null);
   const [meetingAttempt, setMeetingAttempt] = useState(0);
-  const [activeTab, setActiveTab] = useState<Tab>("Transcript");
+  const [activeTab, setActiveTab] = useState<Tab>("Summary");
   const [sections, setSections] = useState<Partial<Record<Tab, { data?: SectionData; error?: string; loading?: boolean; empty?: boolean }>>>({});
   const [sectionAttempt, setSectionAttempt] = useState(0);
   const [processing, setProcessing] = useState<MeetingProcessingStatus | null>(null);
   const [processingError, setProcessingError] = useState(false);
+  const [processingLoading, setProcessingLoading] = useState(true);
   const [statusAttempt, setStatusAttempt] = useState(0);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     let active = true;
@@ -53,35 +119,88 @@ export default function MeetingDetailsPage() {
   }, [meetingId, activeTab, sectionAttempt]);
 
   const refreshStatus = useCallback(async (active: () => boolean): Promise<MeetingProcessingStatus | null> => {
-    try { const status = await meetingApi.getProcessingStatus(meetingId); if (active()) { setProcessing(status); setProcessingError(false); } return status; }
-    catch { if (active()) { setProcessing(null); setProcessingError(true); } return null; }
+    if (active()) setProcessingLoading(true);
+    try {
+      const status = await meetingApi.getProcessingStatus(meetingId);
+      if (active()) { setProcessing(status); setProcessingError(false); }
+      return status;
+    } catch {
+      if (active()) { setProcessing(null); setProcessingError(true); }
+      return null;
+    } finally {
+      if (active()) setProcessingLoading(false);
+    }
   }, [meetingId]);
+
   useEffect(() => {
     let mounted = true;
     let timer: number | undefined;
     const poll = async () => {
       const status = await refreshStatus(() => mounted);
-      if (mounted && (status?.status === "queued" || status?.status === "running")) timer = window.setTimeout(() => void poll(), 5000);
+      if (mounted && (
+        status?.status === "queued" || status?.status === "running" ||
+        status?.indexing_status === "pending" || status?.indexing_status === "running"
+      )) timer = window.setTimeout(() => void poll(), 5000);
     };
     void poll();
     return () => { mounted = false; if (timer !== undefined) window.clearTimeout(timer); };
   }, [refreshStatus, statusAttempt]);
 
+  function activateTab(index: number) {
+    const nextIndex = (index + tabs.length) % tabs.length;
+    const nextTab = tabs[nextIndex];
+    setActiveTab(nextTab);
+    setSectionAttempt(0);
+    tabRefs.current[nextIndex]?.focus();
+  }
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (event.key === "ArrowRight") { event.preventDefault(); activateTab(index + 1); }
+    else if (event.key === "ArrowLeft") { event.preventDefault(); activateTab(index - 1); }
+    else if (event.key === "Home") { event.preventDefault(); activateTab(0); }
+    else if (event.key === "End") { event.preventDefault(); activateTab(tabs.length - 1); }
+  }
+
   const section = sections[activeTab];
+  const backState = returnLibraryState;
+
   return <section className="detail-page" aria-labelledby="meeting-detail-title">
-    <Link to="/meetings">← Back to meetings</Link>
+    <Link className="back-link" to="/meetings" state={backState}><span aria-hidden="true">←</span> Meeting library</Link>
     {(location.state as { notice?: string } | null)?.notice && <p role="status">{(location.state as { notice: string }).notice}</p>}
-    {meetingError ? <div role="alert" className="dashboard-message dashboard-error"><p>{meetingError}</p><button className="button button-primary" onClick={() => setMeetingAttempt((n) => n + 1)} type="button">Retry</button></div> : !meeting ? <p role="status">Loading meeting…</p> : <>
-      <header className="detail-heading"><div><p className="eyebrow">Meeting</p><h1 id="meeting-detail-title">{meeting.title}</h1></div><span className={`status-pill status-${meeting.status}`}>{meeting.status.replaceAll("_", " ")}</span></header>
-      <dl className="meeting-metadata"><div><dt>Date</dt><dd>{formatDate(meeting.scheduled_at)}</dd></div><div><dt>Participants</dt><dd>{meeting.participants.length ? meeting.participants.join(", ") : "None listed"}</dd></div><div><dt>Description</dt><dd>{meeting.description || "No description"}</dd></div><div><dt>Processing status</dt><dd>{processingError ? <>Status unavailable. <button className="button button-quiet" type="button" onClick={() => setStatusAttempt((n) => n + 1)}>Retry</button></> : processing?.status ? <span className={`status-pill status-${processing.status}`}>{processing.status}</span> : "No processing job"}{processing?.updated_at && <small> Updated {formatDate(processing.updated_at)}</small>}</dd></div></dl>
-      <div className="detail-tabs" role="tablist" aria-label="Meeting details">
-        {tabs.map((tab) => <button key={tab} role="tab" id={`tab-${tab.toLowerCase().replaceAll(" ", "-")}`} aria-selected={activeTab === tab} onClick={() => { setActiveTab(tab); setSectionAttempt(0); }} type="button">{tab}</button>)}
+    {meetingError ? <StatePanel kind="error" title="This meeting couldn’t load" description={meetingError} action={<Button variant="primary" icon={<Icon name="refresh" />} onClick={() => setMeetingAttempt((number) => number + 1)} type="button">Try again</Button>} /> : !meeting ? <p role="status" aria-busy="true">Loading meeting…</p> : <>
+      <PageHeader eyebrow="Meeting workspace" title={meeting.title} titleId="meeting-detail-title" action={<StatusBadge status={meeting.status} />} />
+
+      <section className="meeting-processing-strip" aria-label="Processing status">
+        <div className="processing-indicator"><span className="processing-icon" aria-hidden="true">AI</span><span><strong>AI processing</strong><small>{processing?.updated_at ? `Updated ${formatDate(processing.updated_at)}` : "Meeting analysis"}</small></span>{processingLoading ? <span role="status" className="status-unavailable">Checking</span> : processingError ? <><span className="status-unavailable">Unavailable</span><Button variant="quiet" onClick={() => setStatusAttempt((number) => number + 1)} type="button">Retry</Button></> : processing?.status ? <StatusBadge status={processing.status} /> : <span className="status-unavailable">No job</span>}</div>
+        <div className="processing-indicator"><span className="processing-icon processing-icon-index" aria-hidden="true"><Icon name="search" size={17} /></span><span><strong>Transcript indexing</strong><small>{processing?.indexing_updated_at ? `Updated ${formatDate(processing.indexing_updated_at)}` : "Search availability"}</small></span>{processingLoading ? <span className="status-unavailable">Checking</span> : processingError ? <span className="status-unavailable">Unavailable</span> : processing?.indexing_status ? <StatusBadge status={processing.indexing_status} /> : <span className="status-unavailable">No current index</span>}</div>
+      </section>
+
+      <dl className="meeting-quick-meta" aria-label="Meeting details">
+        <div><dt>Date</dt><dd>{formatDate(meeting.scheduled_at) ?? "Not scheduled"}</dd></div>
+        <div><dt>Participants</dt><dd>{meeting.participants.length ? meeting.participants.join(", ") : "None listed"}</dd></div>
+        {meeting.description && <div className="meeting-description-meta"><dt>About this meeting</dt><dd>{meeting.description}</dd></div>}
+      </dl>
+
+      <div className="detail-tabs" role="tablist" aria-label="Meeting workspace sections" aria-orientation="horizontal">
+        {tabs.map((tab, index) => <button
+          key={tab}
+          ref={(element) => { tabRefs.current[index] = element; }}
+          role="tab"
+          id={tabId(tab)}
+          aria-controls="meeting-tabpanel"
+          aria-selected={activeTab === tab}
+          tabIndex={activeTab === tab ? 0 : -1}
+          onClick={() => { setActiveTab(tab); setSectionAttempt(0); }}
+          onKeyDown={(event) => handleTabKeyDown(event, index)}
+          type="button"
+        >{tab}</button>)}
       </div>
-      <section className="detail-section" role="tabpanel" aria-labelledby={`tab-${activeTab.toLowerCase().replaceAll(" ", "-")}`}>
-        <h2>{activeTab}</h2>
+
+      <section className={`detail-section detail-section-${activeTab.toLowerCase().replaceAll(" ", "-")}`} role="tabpanel" id="meeting-tabpanel" aria-labelledby={tabId(activeTab)} tabIndex={0}>
+        <div className="detail-section-heading"><div><p className="eyebrow">Meeting record</p><h2>{activeTab === "Summary" ? "AI summary" : activeTab === "Follow-up" ? "Follow-up drafts" : activeTab}</h2></div>{activeTab === "Follow-up" && <span className="draft-review-label">Owner review required</span>}</div>
         {section?.loading && <p role="status">Loading {activeTab.toLowerCase()}…</p>}
-        {section?.error && <div role="alert" className="dashboard-message dashboard-error"><p>{section.error}</p><button className="button button-primary" type="button" onClick={() => setSectionAttempt((n) => n + 1)}>Retry</button></div>}
-        {section?.empty && <p className="meetings-empty">No {activeTab.toLowerCase()} available.</p>}
+        {section?.error && <StatePanel kind="error" title={`${activeTab} couldn’t load`} description={section.error} action={<Button variant="primary" onClick={() => setSectionAttempt((number) => number + 1)} type="button">Try again</Button>} />}
+        {section?.empty && <StatePanel kind="empty" title={`No ${activeTab.toLowerCase()} available.`} description={activeTab === "Summary" ? "A summary will appear here when processing has produced one." : `There is no ${activeTab.toLowerCase()} content for this meeting yet.`} />}
         {section?.data && <SectionContent tab={activeTab} data={section.data} />}
       </section>
     </>}
@@ -91,11 +210,32 @@ export default function MeetingDetailsPage() {
 function SectionContent({ tab, data }: { tab: Tab; data: SectionData }) {
   if (tab === "Transcript") {
     const transcript = data as TranscriptRecord;
-    return <div className="transcript-list">{transcript.segments.length ? transcript.segments.map((segment) => <article key={segment.index}><p className="muted">{segment.speaker || "Speaker"}{segment.start_ms !== null ? ` · ${Math.floor(segment.start_ms / 1000)}s` : ""}</p><p>{segment.text}</p></article>) : <p className="meetings-empty">Transcript has no segments.</p>}</div>;
+    return transcript.segments.length ? <div className="transcript-reading-region" role="region" aria-label="Transcript segments" tabIndex={0}><ol className="transcript-reading-list">{transcript.segments.map((segment) => {
+      const start = formatTranscriptTime(segment.start_ms);
+      const end = formatTranscriptTime(segment.end_ms);
+      return <li key={segment.index} className="transcript-segment">
+        <div className="transcript-segment-meta"><strong>{segment.speaker || "Speaker not identified"}</strong>{(start || end) && <time>{start && end ? `${start}–${end}` : start ?? end}</time>}</div>
+        <p className="transcript-text">{segment.text}</p>
+      </li>;
+    })}</ol></div> : <p className="meetings-empty">Transcript has no segments.</p>;
   }
-  if (tab === "Summary") { const summary = data as SummaryRecord; return <article><p>{summary.content}</p>{summary.key_topics.length > 0 && <p><strong>Key topics:</strong> {summary.key_topics.join(", ")}</p>}</article>; }
-  if (tab === "Tasks") return <ul className="detail-list">{(data as TaskRecord[]).map((item) => <li key={item.id}><strong>{item.title}</strong> <span className="status-pill">{item.status.replaceAll("_", " ")}</span>{item.description && <p>{item.description}</p>}{item.due_at && <small>Due {formatDate(item.due_at)}</small>}</li>)}</ul>;
-  if (tab === "Decisions") return <ul className="detail-list">{(data as DecisionRecord[]).map((item) => <li key={item.id}><strong>{item.statement}</strong>{item.context && <p>{item.context}</p>}</li>)}</ul>;
-  if (tab === "Insights") return <ul className="detail-list">{(data as InsightRecord[]).map((item) => <li key={item.id}><strong>{item.title}</strong> <span className="status-pill">{item.category}</span><p>{item.description}</p></li>)}</ul>;
-  return <ul className="detail-list">{(data as FollowupRecord[]).map((item) => <li key={item.id}><strong>{item.subject}</strong> <span className="status-pill">{item.status}</span><p>Recipients: {item.recipients.join(", ") || "None listed"}</p>{item.scheduled_at && <small>Scheduled {formatDate(item.scheduled_at)}</small>}</li>)}</ul>;
+  if (tab === "Summary") {
+    const summary = data as SummaryRecord;
+    return <article className="summary-reading"><p>{summary.content}</p>{summary.key_topics.length > 0 && <div className="topic-list" aria-label="Key topics">{summary.key_topics.map((topic) => <span className="topic-chip" key={topic}>{topic}</span>)}</div>}<p className="source-provenance">Saved meeting summary{summary.model_name ? ` · ${summary.model_name}` : ""}{summary.version ? ` · Version ${summary.version}` : ""}</p></article>;
+  }
+  if (tab === "Tasks") return <ul className="detail-list task-list">{(data as TaskRecord[]).map((item) => <li key={item.id}>
+    <div className="record-title-line"><strong>{item.title}</strong><StatusBadge status={item.status} /></div>
+    {item.description && <p>{item.description}</p>}
+    <div className="task-meta">{item.assignee_id && <span className="task-assignee">Assignee linked</span>}{item.due_at && <span>Due <time dateTime={item.due_at}>{formatDate(item.due_at)}</time></span>}</div>
+  </li>)}</ul>;
+  if (tab === "Decisions") return <ul className="detail-list decision-list">{(data as DecisionRecord[]).map((item) => <li key={item.id}><span className="record-marker" aria-hidden="true" /><div><strong>{item.statement}</strong>{item.context && <p>{item.context}</p>}{item.participants.length > 0 && <small>Participants: {item.participants.join(", ")}</small>}</div></li>)}</ul>;
+  if (tab === "Insights") return <ul className="detail-list insight-list">{(data as InsightRecord[]).map((item) => <li key={item.id}><StatusBadge status={item.category} /><strong>{item.title}</strong><p>{item.description}</p></li>)}</ul>;
+  return <ul className="detail-list follow-up-list">{(data as FollowupRecord[]).map((item) => <li key={item.id}>
+    <div className="record-title-line"><strong>{item.subject}</strong><StatusBadge status={item.status} label={item.status === "draft" ? "Draft" : item.status} /></div>
+    <p className="draft-owner-note">Draft for owner review. Recipients and content need confirmation before any use.</p>
+    <h3>Draft message</h3>
+    <p className="followup-draft-body" role="note" aria-label="Draft message">{draftHtmlToText(item.body_html) || "No draft content."}</p>
+    <p className="draft-recipients"><strong>Suggested recipients — confirm before sending:</strong> {item.recipients.join(", ") || "None listed"}</p>
+    {item.scheduled_at && <small>Scheduled <time dateTime={item.scheduled_at}>{formatDate(item.scheduled_at)}</time></small>}
+  </li>)}</ul>;
 }

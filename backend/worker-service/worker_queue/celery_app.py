@@ -15,7 +15,11 @@ def create_celery_app(settings: WorkerSettings | None = None) -> Celery:
         "mannerai-worker",
         broker=str(settings.celery_broker_url),
         backend=None,
-        include=("jobs.ai_processing_task",),
+        include=(
+            "jobs.ai_processing_task",
+            "jobs.transcript_indexing_task",
+            "jobs.transcript_cleanup_task",
+        ),
     )
     app.conf.update(
         task_serializer=settings.celery_task_serializer,
@@ -53,11 +57,22 @@ def configure_ai_job_runtime_on_worker_start(**_: object) -> None:
 
     # Integration harnesses can install a deterministic runtime before the
     # worker starts; regular workers receive the environment-backed runtime.
-    if is_job_execution_configured():
-        return
-    from jobs.runtime import create_worker_job_runtime
+    if not is_job_execution_configured():
+        from jobs.runtime import create_worker_job_runtime
 
-    configure_job_execution(create_worker_job_runtime(get_settings()))
+        configure_job_execution(create_worker_job_runtime(get_settings()))
+    from jobs.transcript_indexing_task import configure_transcript_indexing_runtime
+    from jobs.transcript_indexing_task import is_transcript_indexing_runtime_configured
+    from jobs.transcript_indexing_runtime import TranscriptIndexingWorkerRuntime
+
+    if not is_transcript_indexing_runtime_configured():
+        configure_transcript_indexing_runtime(TranscriptIndexingWorkerRuntime(get_settings()))
+    from jobs.transcript_cleanup_task import configure_transcript_cleanup_runtime
+    from jobs.transcript_cleanup_task import is_transcript_cleanup_runtime_configured
+    from jobs.transcript_cleanup_runtime import TranscriptCleanupWorkerRuntime
+
+    if not is_transcript_cleanup_runtime_configured():
+        configure_transcript_cleanup_runtime(TranscriptCleanupWorkerRuntime(get_settings()))
 
 __all__ = ["create_celery_app", "celery_app"]
 

@@ -12,6 +12,9 @@ export default function AuthPage({ mode }: { mode: "login" | "signup" }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const emailError = error.toLowerCase().includes("email");
+  const passwordError = error.toLowerCase().includes("password") || error.toLowerCase().includes("characters");
 
   if (isAuthenticated) return <Navigate to="/dashboard" replace />;
 
@@ -53,13 +56,15 @@ export default function AuthPage({ mode }: { mode: "login" | "signup" }) {
   return (
     <main className="auth-page">
       <section className="auth-card" aria-labelledby="auth-title">
-        <Link className="brand auth-brand" to="/login">MannerAI</Link>
+        <Link className="brand auth-brand" to="/login" aria-label="MannerAI home"><span className="brand-mark" aria-hidden="true">m</span><span>Manner<span className="brand-light">AI</span></span></Link>
         <p className="eyebrow">Meeting intelligence</p>
         <h1 id="auth-title">{isSignup ? "Create your account" : "Welcome back"}</h1>
         <p className="auth-description">{isSignup ? "Sign up to organize and explore your meetings." : "Sign in to continue to your workspace."}</p>
-        <form onSubmit={(event) => void handleSubmit(event)} noValidate>
+        <form onSubmit={(event) => void handleSubmit(event)} noValidate aria-busy={submitting}>
           <label htmlFor="email">Email</label>
           <input
+            aria-describedby={emailError ? "auth-error" : undefined}
+            aria-invalid={emailError}
             autoComplete="email"
             id="email"
             name="email"
@@ -70,17 +75,19 @@ export default function AuthPage({ mode }: { mode: "login" | "signup" }) {
             value={email}
           />
           <label htmlFor="password">Password</label>
-          <input
+          <div className="password-control"><input
+            aria-describedby={passwordError ? "auth-error" : isSignup ? "password-help" : undefined}
+            aria-invalid={passwordError}
             autoComplete={isSignup ? "new-password" : "current-password"}
             id="password"
             name="password"
             onChange={(event) => setPassword(event.target.value)}
             required
-            type="password"
+            type={showPassword ? "text" : "password"}
             value={password}
-          />
-          {isSignup && <p className="field-hint">Use at least 8 characters.</p>}
-          {error && <p className="form-message form-error" role="alert">{error}</p>}
+          /><button className="password-visibility" type="button" aria-pressed={showPassword} aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword((shown) => !shown)}>{showPassword ? "Hide" : "Show"}</button></div>
+          {isSignup && <p id="password-help" className="field-hint">Use at least 8 characters.</p>}
+          {error && <p id="auth-error" className="form-message form-error" role="alert">{error}</p>}
           {success && <p className="form-message form-success" role="status">{success}</p>}
           <button className="button button-primary submit-button" disabled={submitting} type="submit">
             {submitting ? "Please wait…" : isSignup ? "Create account" : "Sign in"}
