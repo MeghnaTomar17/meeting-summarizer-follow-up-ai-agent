@@ -106,14 +106,43 @@ transaction. The response contains only meeting/transcript IDs and the initial
 queued status. Repeating an owner/key with the same canonical payload returns
 the same receipt; a changed payload returns 409. Keys are 1–255 characters.
 Transcript text over 100,000 characters is rejected, never truncated. The
-outbox row becomes visible only after commit; a separate one-event relay can
-publish a claimed row, but no polling or scheduled relay is wired to this API,
-so submission itself does not claim broker delivery.
+outbox row becomes visible only after commit; the Meeting Service-owned
+dispatcher later claims eligible work and publishes through the authenticated
+boundary. A submission receipt confirms durable acceptance, not broker delivery
+or completed processing.
 
 Transcript `PUT /api/v1/meetings/{meeting_id}/transcript` appends an immutable
 transcript revision while retaining the existing `TranscriptInDB` response
 shape. Background jobs resolve the exact transcript UUID captured at submission,
 even when a later revision is created.
+
+The frontend import workflow accepts local `.txt`, `.vtt`, `.srt`, and `.json`
+files, parses them in the browser, and sends normalized JSON to the atomic
+submission endpoint above. Original file bytes are not transmitted or stored.
+Import parsing accepts strict UTF-8 (optional UTF-8 BOM), limits files to 1 MiB,
+segments to 5,000, transcript text to 100,000 characters, and cue offsets to
+24 hours from transcript start. TXT turns each trimmed nonblank line into one
+segment with no speaker or timestamps. JSON import accepts only `language`
+and `segments`, whose segment objects use `index`, `text`, and optional
+`speaker`, `start_ms`, and `end_ms`. SRT accepts numeric cue identifiers when
+present and `HH:MM:SS,mmm` timestamps. WebVTT requires a `WEBVTT` header,
+accepts standard timestamp cues and cue settings, and rejects NOTE, STYLE, and
+REGION blocks. The importer strips recognized simple cue markup and decodes
+supported entities while retaining unknown angle-bracket text literally; it
+is not a general subtitle-format conversion library. Empty files,
+invalid UTF-8, malformed input, unsupported extensions, out-of-range cues,
+and limit violations show a local validation error and do not call the API.
+The existing server-side JSON schema, owner authorization, idempotency and
+atomic submission remain authoritative; server-side errors use the normal API
+error envelope. Meeting metadata may include an explicitly supplied IANA
+`timezone_name`; the browser does not infer a timezone from the device.
+
+`GET /api/v1/meetings/{meeting_id}/processing-status` returns the latest AI
+processing status only when that job references the current transcript
+revision, and separately returns the persisted indexing status attached to
+that revision. Missing/current-revision-mismatched jobs are null. Indexing values are `pending`, `running`,
+`completed`, `failed`, and `superseded`; no percentage or inferred stage is
+returned. The status endpoint remains authenticated and owner-scoped.
 
 The Phase 5 Meeting contract does not define supported search fields or sort
 parameters. The existing internal organization list retains its deterministic

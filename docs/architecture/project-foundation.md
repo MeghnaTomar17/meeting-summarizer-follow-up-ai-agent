@@ -1,8 +1,8 @@
 # MannerAI Meetings Platform — Foundation and Current State
 
 > **Current scope:** Phase 0 through **Phase 10.6 — Semantic Search Integration & Hardening (implemented)**
-> **Phase status:** Phase 9 is complete; Phase 10.1–10.6 are implemented
-> **Current implementation:** Authentication and Meeting Service APIs/persistence, Phase 7 AI processing, Phase 8 job execution, complete Phase 9 background processing, and Phase 10.1–10.6 vector preparation, persistence, and owner-scoped semantic search
+> **Phase status:** Phase 9 is in progress; Phase 10.1–10.6 are implemented
+> **Current implementation:** Authentication and Meeting Service APIs/persistence, Phase 7 AI processing, Phase 8 job execution, Phase 9 background processing with remaining verification, and Phase 10.1–10.6 vector preparation, persistence, and owner-scoped semantic search
 > **Maturity:** Production-grade foundation plus a bounded persistence slice; not a fully production-ready platform
 
 This is the current reference for implemented architecture. The later
@@ -26,6 +26,17 @@ validated against PostgreSQL. Live Redis broker execution remains unvalidated
 because Redis was unavailable in the development environment. Docker remains
 deferred. Public AI API exposure, automatic AI-result persistence, search, and
 frontend integration remain deferred.
+
+When a durable processing job exists, `ProcessingJobRecord.status` is
+authoritative and `Meeting.status` is its coarse lifecycle projection. The
+projection is updated in the same lifecycle transaction using the latest
+owner-scoped job: `queued` maps to `pending`, `running` to `processing`,
+`completed` and `partial` to `ready`, and `failed` to `failed`. The owner-facing
+processing-status response retains the exact job status, including `partial`.
+The legacy manual Meeting status update is limited to meetings without a
+registered job; attempts to override status after job registration conflict.
+Deterministic unit/mock tests cover these rules, but PostgreSQL locking and
+deployed worker synchronization have not been verified for this projection.
 
 Phase 10.1 defines deterministic transcript chunks and the Qdrant collection
 contract. Phase 10.2 adds Search Service's provider-neutral embedding service
@@ -758,11 +769,24 @@ service boundary.
 
 ### Domain mapping limits and insight lifecycle
 
-- Task candidates may include a calendar `due_date`, but the current Task
-  domain requires a datetime `due_at`; the mapper does not invent a time or
-  timezone. Transcript assignee names are not resolved into User UUIDs.
-- Follow-up candidates may identify recipient names, but the current domain
-  requires email addresses; the mapper does not infer addresses.
+- Date-only task `due_date` values map to the end of that calendar date in the
+  persisted meeting IANA timezone and then to UTC `due_at`. A missing or
+  invalid meeting timezone safely rejects date-bearing task mapping. Existing
+  meetings may have a null timezone.
+- Task candidates carry transcript-level `assignee_name`, while `User` has no
+  display name or alias and meeting participants/transcript speakers are
+  unverified strings without user links. Organization membership alone does
+  not establish which user a name identifies. The mapper therefore leaves
+  `assignee_id` unset; names must not be inferred into UUIDs. Safe resolution
+  requires a trusted attendee-to-user link or owner-confirmed assignment plus
+  an explicit eligibility rule.
+- Follow-up recipient email syntax is validated by the agent output schema,
+  but an email returned by the model is not an authorized identity. The current
+  mapper can place model-provided addresses into an unsent draft; it does not
+  verify account ownership, attendee identity, consent, or organization
+  membership. Follow-ups are drafts and must remain subject to owner review.
+  Automatic recipient resolution requires an explicit policy for internal vs.
+  external recipients and a trusted verification/consent source.
 - Insight categories use the shared `InsightCategory` enum. Typed schemas do
   not mathematically guarantee that claims are grounded in the transcript.
 - MeetingInsight rows are immutable snapshots with UUID `id`, `meeting_id`,
@@ -843,6 +867,11 @@ available, and the executor contains no provider/agent logic or persistence
 dependency. Agents, orchestrator, and model provider remain database-unaware
 and receive no authentication context.
 
+The owner-authorized Meeting Service transcript DTO also carries the nullable
+`timezone_name` persisted on its Meeting. The AI service does not read timezone
+from transcript text or generic job context; it uses this trusted field only
+for task date mapping.
+
 Gateway's trusted execution-context dependency is downstream of
 `get_current_user()`: it accepts the persisted `User` row returned after token
 validation and issues a frozen context containing only the authenticated user
@@ -863,7 +892,10 @@ Security invariant: **Background execution must preserve the authenticated
 principal established by the trusted application boundary; it must never
 derive authorization identity from arbitrary job payload data.** No access or
 refresh tokens, passwords, password hashes, or provider credentials are
-carried in the context/job. Results are not automatically persisted.
+carried in the context/job. The in-process AI service returns mapped DTOs;
+distributed Worker execution passes those outputs to Meeting Service's
+transactional result persister together with terminal job state and result
+JSON.
 
 `InProcessJobSubmissionPort` is a development/test FIFO queue backed by
 `asyncio.Queue`; submission returns a queued receipt and a caller explicitly
@@ -873,8 +905,10 @@ jobs are lost at process exit.
 This process-local adapter does not guarantee durable jobs, retries,
 at-least-once or exactly-once delivery, crash recovery, distributed locking,
 queue persistence, worker concurrency, or dead-letter handling. Pending jobs
-disappear on process exit. AI results remain return values and are not
-automatically persisted. Phases 9.1–9.3 implement Celery transport, trusted
+disappear on process exit. Its results are returned to the caller and are not
+persisted by that adapter. The distributed worker path persists completed
+operation outputs through Meeting Service's transaction-aware persister.
+Phases 9.1–9.3 implement Celery transport, trusted
 worker identity, and runtime composition; live broker validation requires an
 available Redis-compatible service.
 
@@ -1083,9 +1117,12 @@ Docker is intentionally deferred.
 
 PostgreSQL remains the source of truth for meetings, transcripts, users, and
 domain results. The Qdrant representation is a derived transcript-chunk index,
-not a duplicate domain database. The initial collection identity is
-`meeting_chunks`; its vector size comes from `EMBEDDING_DIMENSIONS` (default
-1536), and its distance metric is configured as `Cosine` by default.
+not a duplicate domain database. Existing `meeting_chunks` is the preserved
+1536-dimensional legacy collection. Search now defaults local
+`ollama/qwen3-embedding:0.6b` to `meeting_chunks_qwen3_v1`, 1024 dimensions,
+and `Cosine`. No migration or copy of legacy vectors occurs. Qwen settings
+reject the legacy collection name; the repository rejects incompatible
+collection configuration without recreation.
 
 Search consumes the shared `NormalizedTranscript` produced by
 `shared.transcripts.normalization.normalize_transcript()` from the Meeting
@@ -1123,20 +1160,25 @@ works.
 ## Phase 10.2 — Embedding Provider Abstraction
 
 The Search Service retains the provider-neutral `EmbeddingProvider` port and
-adds `EmbeddingService`, which accepts either text batches or Phase 10.1
-`TranscriptChunk` values. The configured factory currently selects the
-OpenAI adapter because the repository already declares and uses the OpenAI
-SDK. The adapter checks provider/model/dimension identity, orders provider
-responses by input index, and validates vector count, dimensions, and finite
-values through the existing typed response.
+`EmbeddingService`, which accepts text batches or Phase 10.1 `TranscriptChunk`
+values. The factory now defaults to a local Ollama adapter for
+`qwen3-embedding:0.6b` at 1024 dimensions. It calls `/api/embed` using the
+pinned `httpx` dependency, sets `truncate=false`, checks returned model/count/
+dimensions/numeric values, and maps network, timeout, HTTP, and malformed
+response failures to sanitized Search-owned errors. `OLLAMA_BASE_URL` and
+`EMBEDDING_TIMEOUT_SECONDS` configure the request. Explicit
+`EMBEDDING_PROVIDER=openai` still selects the legacy OpenAI adapter and its
+`OPENAI_API_KEY`/`EMBEDDING_BASE_URL` configuration; there is no fallback.
 
-`SearchSettings` uses the existing `OPENAI_API_KEY` secret, with optional
-`EMBEDDING_BASE_URL` and `EMBEDDING_TIMEOUT_SECONDS`. Credentials are held as
-`SecretStr`; they are excluded from embedding requests and responses, and
-provider exceptions are mapped to sanitized Search-owned failure categories.
-Tests inject deterministic clients/providers and do not call the network.
-No embedding call is wired to a Qdrant indexing job; Qdrant persistence,
-retrieval, authorization filters, and RAG remain deferred after Phase 10.2.
+Unit tests use mock HTTP/OpenAI clients and do not contact either provider. The
+local model/API smoke test is recorded separately in the engineering log.
+The configured verified manifest digest is recorded in Qwen point payload
+metadata alongside provider/model/dimension identity. The pinned Qdrant
+collection schema has no arbitrary collection metadata field. The configuration
+change does not modify an existing Qdrant collection; a versioned collection
+is initialized only by the indexing path, and provider use with an incompatible
+collection fails the existing Qdrant configuration check. Durable indexing
+and live retrieval integration remain later work.
 
 ## Phase 10.3 — Transcript Chunking & Indexing Preparation
 
