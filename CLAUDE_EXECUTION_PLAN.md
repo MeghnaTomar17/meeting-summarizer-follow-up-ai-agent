@@ -50,7 +50,7 @@ This plan is a dependency-ordered strategy, not a replacement roadmap or a compl
 
 ## 2. Sequential Claude execution phases
 
-Run phases in order. Begin each with git status, branch/HEAD/upstream, roadmap section and target files. Proceed independently only when this plan identifies no dependency and the owner authorizes it. Stop if unrelated or ambiguous changes exist.
+Run phases in order. Begin each with git status, branch/HEAD/upstream, roadmap section and target files. Do not begin the next phase until the owner explicitly approves it after reviewing the prior phase report, even if the next phase appears independent. Stop if unrelated or ambiguous changes exist.
 
 ### Phase 1 — Diagnose and establish the durable processing consumer
 
@@ -59,7 +59,19 @@ Run phases in order. Begin each with git status, branch/HEAD/upstream, roadmap s
 
 **Current state:** Meeting submission stores job/idempotency receipt/outbox atomically. The Meeting-owned dispatcher publishes signed envelopes. Worker Service HTTP health on 8004 is FastAPI/Uvicorn. scripts/run-service.ps1 worker launches that API, not a Celery consumer. Compose defines worker-service and outbox-dispatcher but no consumer. The consumer command is in docs/architecture/project-foundation.md. Task names: mannerai.process_ai_job, mannerai.index_transcript_job, mannerai.cleanup_transcript_index_job; imports are in backend/worker-service/worker_queue/celery_app.py.
 
-**Tasks:** trace submit→outbox commit→dispatcher claim→authenticated publish→Celery→consumer→lifecycle/result→owner status; confirm effective CELERY_BROKER_URL without printing credentials; verify host/port/logical DB; inspect effective queue config, task registry and active_queues; correct the DB0-versus-DB1 diagnostic; decide whether a distinct Celery process belongs in Compose; do not duplicate task/outbox logic.
+**Mandatory read-only stop/go boundary:** Begin Phase 1 without changing runtime state. Perform these steps in order:
+1. Inspect Git status, branch, HEAD and upstream; note user changes and do not overwrite them.
+2. Inspect effective Celery broker configuration without printing credentials or reading unrelated secrets. Confirm the exact intended environment.
+3. Confirm broker host, port and logical Redis DB for that environment. Do not assume DB 0 or use localhost/default Compose resources without confirming identity.
+4. Inspect Celery registered tasks, active workers and active queues using read-only inspection. Never infer queue names from Redis key names.
+5. Trace outbox publication and the PostgreSQL job lifecycle using read-only source/runtime inspection. Do not consume, retry, republish or modify the user's existing queued meeting/job.
+6. Identify the exact point where processing stops, supported by evidence; distinguish a persisted queued status from confirmed broker publication and consumer execution.
+7. Report findings and propose the smallest safe correction.
+8. Stop and obtain explicit owner approval before starting a Celery consumer, changing runtime configuration, publishing synthetic jobs, or running tests that mutate infrastructure.
+
+Do not print secrets, signed principals, task payloads or transcript contents. Preserve existing outbox acknowledgment, retry, idempotency and lease semantics.
+
+**Tasks after approval:** trace submit→outbox commit→dispatcher claim→authenticated publish→Celery→consumer→lifecycle/result→owner status; verify effective queue configuration and resolve the DB0-versus-DB1 diagnostic; decide whether a distinct Celery process belongs in Compose; do not duplicate task/outbox logic.
 
 **Relevant files:** backend/ai-service/app/celery_submission.py; backend/meeting-service/app/services/job_outbox_relay.py; job_outbox_dispatcher.py; app/outbox_dispatcher.py; backend/worker-service/worker_queue/celery_app.py; jobs/ai_processing_task.py; transcript_indexing_task.py; transcript_cleanup_task.py; jobs/runtime.py; docker-compose.yml; docs/architecture/project-foundation.md; docs/operations/deferred-live-verification.md; backend/tests/test_phase9_3_redis_celery.py.
 
@@ -151,14 +163,14 @@ Run phases in order. Begin each with git status, branch/HEAD/upstream, roadmap s
 **Commit:** feat(frontend): complete meeting workspace integration
 **Completion evidence:** outputs, viewport screenshots if captured, accessibility findings and contract gaps.
 
-### Phase 7 — Gmail integration (conditional)
+### Phase 7 — Gmail integration (conditional and deferred)
 
 **Priority:** Medium; High only if launch requires send | **Complexity:** Large | **Type:** Product decision, integration, security, tests
-**Blocking dependencies:** explicit OAuth scope/link/revoke/confirmation/secret-store approval.
+**Blocking dependencies:** Phase 10 verifies the core workflow; Phase 8 establishes the security/secret-management foundations; Phase 9 supplies isolated infrastructure; and the owner explicitly approves OAuth scope, account-linking, revocation, send-confirmation and secret-store policy. Do not implement Gmail before these are satisfied. Gmail may remain deferred if it is not required for the initial portfolio demonstration; do not remove Phase 16 from roadmap.md or imply that it is implemented.
 
 **Current state:** persisted follow-up drafts and review UI exist; OAuth/provider/token/send lifecycle is absent.
 
-**Tasks:** approve scope; implement OAuth state/CSRF, least privilege, refresh token storage/revocation, provider adapter and draft/approved/sent/failed lifecycle; require explicit confirmation; sanitize errors; never auto-send.
+**Tasks after all dependencies are approved:** approve scope; implement OAuth state/CSRF, least privilege, refresh token storage/revocation, provider adapter and draft/approved/sent/failed lifecycle; require explicit confirmation; sanitize errors; never auto-send.
 
 **Relevant files:** roadmap Phase 16; follow-up schemas/models/APIs; Gateway integrations if approved; new provider/tests only after design.
 
@@ -170,15 +182,17 @@ Run phases in order. Begin each with git status, branch/HEAD/upstream, roadmap s
 ### Phase 8 — Production quality, security and performance
 
 **Priority:** High | **Complexity:** Large | **Type:** Security, observability, performance, reliability
-**Blocking dependencies:** pipeline and target deployment established.
+**Blocking dependencies:** pipeline understood. Phase 8 is split into two parts so safe baseline work can begin before Phase 9, while deployment-dependent verification waits for Phase 9.
 
 **Current state:** structured logs/request IDs, health/readiness, owner checks, signed principals, leases and retries exist. Metrics, rate limiting, key lifecycle, adversarial review, load and deployed resilience remain.
 
-**Tasks:** threat-model transcript/prompt injection and tenant boundaries; verify production settings and provision/rotate keys through approved secrets; redaction tests; safe request/DB/AI/outbox/worker/index/Qdrant metrics; CORS/rate policy; profile SQL/Qdrant before tuning; test shutdown and prolonged DB/broker failures in isolation; reconcile Compose CELERY_RESULT_BACKEND with app backend=None/task_ignore_result.
+**Part 1 — Pre-deployment production-quality baseline (may begin before Phase 9):** threat-model transcript/prompt injection and tenant boundaries; review authorization and tenant isolation; improve structured logging, request IDs and safe redaction; define observability/metrics foundations; design rate-limiting and key lifecycle requirements; add unit and isolated failure tests that do not mutate shared infrastructure.
+
+**Part 2 — Deployment-dependent verification (blocked until Phase 9 establishes an isolated environment):** provision production secrets and keys through an approved secret store; apply deployment-specific security configuration; verify runtime metrics; test prolonged database/broker failures, shutdown/restart behavior, deployment-specific resilience and performance; profile SQL/Qdrant before tuning; reconcile Compose CELERY_RESULT_BACKEND with app backend=None/task_ignore_result. Do not use persistent/shared resources for these tests.
 
 **Relevant files:** backend/shared middleware/config/security/lifecycle/repositories; docker-compose.yml; infrastructure; tests; operations docs.
 
-**Acceptance/tests:** documented threat/key owners; no sensitive telemetry; bounded failures and metrics; isolated failure tests.
+**Acceptance/tests:** preserve the existing Phase 8 scope: documented threat/key owners; no sensitive telemetry; bounded failures and metrics; isolated failure tests; deployment-specific reliability/performance evidence after Phase 9. Part 1 acceptance can be reviewed before Phase 9, but Phase 8 is not complete until Part 2 is verified.
 **Risks:** telemetry leakage, key mismatch, alert noise, tuning without baseline.
 **Commit:** feat(ops): add production processing observability
 **Completion evidence:** threat model, settings, safe metrics and failure evidence.
@@ -186,7 +200,7 @@ Run phases in order. Begin each with git status, branch/HEAD/upstream, roadmap s
 ### Phase 9 — Reproducible local platform and deployment
 
 **Priority:** High for reproducibility | **Complexity:** Large | **Type:** Infrastructure, deployment, docs
-**Blocking dependencies:** Phases 1 and 8.
+**Blocking dependencies:** Phase 1 and Phase 8 Part 1. Phase 8 Part 2 depends on this phase, so do not require all of Phase 8 to be complete before establishing the isolated platform.
 
 **Current state:** Dockerfiles/Compose exist, but persistent named volumes/development defaults and no Celery consumer service. Phase 19 deferred; Phase 20 not started.
 
@@ -202,15 +216,15 @@ Run phases in order. Begin each with git status, branch/HEAD/upstream, roadmap s
 ### Phase 10 — Cross-service E2E and release test gate
 
 **Priority:** Critical | **Complexity:** Large | **Type:** Integration, E2E, testing, release
-**Blocking dependencies:** Phases 1–6; Phase 2 for real AI; approved disposable PG/Redis/Qdrant and keys.
+**Blocking dependencies:** Phases 1–6 and Phase 9; Phase 2 must meet its acceptance criteria before including real AI generation. Also require owner-approved disposable PostgreSQL, Redis and Qdrant targets, approved service keys and isolated synthetic test data. Do not begin live cross-service execution before these prerequisites pass.
 
 **Current state:** substantial unit/mock and guarded tests exist. Historical isolated PG/Qdrant evidence is recorded. No verified deployed signup→transcript→outbox→consumer→AI→persistence→index/search→frontend workflow. Managed backend discovery stalled before assertions, inconclusive.
 
-**Tasks:** safe harness with endpoint identity, unique resources and scoped cleanup; exercise duplicate submission, retry classes, ambiguity, worker restarts, expired leases, stale tokens/sources, deletion cleanup, current-revision search and tenant isolation; real AI only after Phase 2 acceptance; run each opt-in test independently; add browser E2E after isolated profile; Gmail only in approved sandbox.
+**Tasks:** First prepare mocked/offline E2E coverage and a harness design without contacting live services. Separately, after Phase 9 and all target approvals, execute live cross-service E2E using a harness with endpoint identity, unique resources and scoped cleanup; exercise duplicate submission, retry classes, ambiguity, worker restarts, expired leases, stale tokens/sources, deletion cleanup, current-revision search and tenant isolation. Include real AI only after Phase 2 acceptance and explicit owner approval. Run each opt-in test independently; browser E2E follows the isolated profile. Gmail remains conditional on Phase 7 approval.
 
 **Relevant files:** backend/tests integration modules and integration_target_safety.py; frontend tests; docs/operations/phase10-live-integration-safety.md; deferred-live-verification.md; roadmap.
 
-**Acceptance/tests:** no unexplained critical failure/skip; target identities recorded; boundary trace; duplicate/idempotency and isolation proven; no real user/production data. Offline unittest + frontend checks, guarded PG/Redis/Qdrant, browser E2E; report test layers separately.
+**Acceptance/tests:** Offline/mock preparation must not contact services and is not live E2E evidence. Live execution begins only after Phases 1–6 and 9, explicit target identities, approved keys and synthetic data are confirmed. Require no unexplained critical failure/skip; record target identities; trace every boundary; prove duplicate/idempotency and isolation; use no real user/production data. Run offline unittest/frontend checks separately from guarded PG/Redis/Qdrant and browser E2E; report each layer separately.
 **Risks:** destructive fixtures, hidden opt-ins, mock evidence overstated.
 **Commit:** test(e2e): verify isolated meeting intelligence workflow
 **Completion evidence:** exact commands/counts/skips, redacted target identities and remaining limits.
@@ -269,6 +283,23 @@ Do not declare finished while generation is blocked, consumer operation unknown,
 12. Update roadmap, engineering log and operations docs when status/behavior changes.
 13. Do not begin dependent work with unresolved critical failures.
 14. After every phase report files, exact results, limits, commit hash/message, remaining tasks and whether next phase can start.
+
+### Mandatory owner approval gate
+
+After completing each phase, Claude must stop and report all of the following before starting another phase:
+
+- Phase objective and outcome.
+- Files created or modified.
+- Implementation decisions.
+- Exact commands executed.
+- Test results, including failures and skipped tests.
+- Manual verification evidence, where applicable.
+- Git diff summary.
+- Commit hash and message, if committed.
+- Remaining issues, risks and limitations.
+- Whether the next phase is technically unblocked.
+
+Claude must wait for explicit owner approval before beginning the next phase, even if that phase appears independent. This plan is not blanket authorization to implement every phase, start services, mutate infrastructure, or push commits.
 
 ## 5. First actions
 
