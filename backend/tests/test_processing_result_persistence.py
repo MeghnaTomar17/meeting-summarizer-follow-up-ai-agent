@@ -37,6 +37,7 @@ class _Session:
         self.flush_count = 0
         self.commits = 0
         self.in_transaction = False
+        self.meeting_status = "pending"
 
     def add(self, value):
         self.added.append(value)
@@ -82,6 +83,18 @@ class _LifecycleRepository:
     async def update(self, record):
         self.session.record = record
         return record
+
+    async def synchronize_meeting_status_from_latest_job(
+        self, meeting_id, owner_id
+    ):
+        from shared.jobs.status_projection import meeting_status_for_job_status
+
+        record = getattr(self.session, "record", None)
+        if record is None or record.meeting_id != meeting_id or record.owner_id != owner_id:
+            return None
+        status = meeting_status_for_job_status(record.status)
+        self.session.meeting_status = status.value
+        return status
 
 
 def _result():
@@ -188,14 +201,17 @@ class ProcessingResultPersistenceTests(unittest.TestCase):
             job_id=JOB_ID, meeting_id=MEETING_ID, transcript_id=TRANSCRIPT_ID,
             owner_id=OWNER_ID, requested_operations=["summary"],
         ))
+        self.assertEqual(self.session.meeting_status, "pending")
         claim = _drive(lifecycle.claim(
             job_id=JOB_ID, meeting_id=MEETING_ID, transcript_id=TRANSCRIPT_ID,
             owner_id=OWNER_ID, requested_operations=["summary"],
         ))
+        self.assertEqual(self.session.meeting_status, "processing")
         result = {"meeting_id": str(MEETING_ID)}
         self.assertTrue(_drive(lifecycle.complete(
             JOB_ID, claim.lease_token, status=JobStatus.COMPLETED, result=result,
         )))
+        self.assertEqual(self.session.meeting_status, "ready")
         self.assertEqual(callbacks, [(True, JOB_ID, result)])
         self.assertEqual(self.session.record.status, JobStatus.COMPLETED.value)
         self.assertFalse(_drive(lifecycle.complete(

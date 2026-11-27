@@ -13,6 +13,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
+from backend.tests.integration_target_safety import validate_postgres_target
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1].parent
 BACKEND_ROOT = REPOSITORY_ROOT / "backend"
@@ -20,34 +21,45 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 
-def _validated_test_url(configured: str | None, normal: str | None) -> tuple[str, str]:
-    if not configured:
-        raise ValueError("TRANSCRIPT_REVISION_MIGRATION_TEST_DATABASE_URL is required; no fallback is permitted.")
-    try:
-        parsed = make_url(configured)
-    except Exception as error:
-        raise ValueError("The transcript migration test URL is invalid.") from error
-    database_name = parsed.database or ""
-    if parsed.get_backend_name() != "postgresql":
-        raise ValueError("The transcript migration test URL must use PostgreSQL.")
-    if not database_name.endswith("_disposable_test"):
-        raise ValueError("The transcript migration test database must end in _disposable_test.")
-    if normal:
-        try:
-            normal_database = make_url(normal).database
-        except Exception:
-            normal_database = None
-        if normal_database == database_name:
-            raise ValueError("The transcript migration database must differ from DATABASE_URL.")
-    return configured, database_name
+def _validated_test_url(
+    configured: str | None,
+    normal: str | None,
+    expected_host: str | None,
+    expected_port: str | None,
+    expected_database: str | None,
+) -> tuple[str, str]:
+    url, identity = validate_postgres_target(
+        test_url=configured,
+        application_url=normal,
+        expected_host=expected_host,
+        expected_port=expected_port,
+        expected_database=expected_database,
+    )
+    return url, identity.database
+
+
+def _assert_clean_database_state(table_names: list[str], version_rows: int) -> None:
+    unexpected = set(table_names) - {"alembic_version"}
+    if unexpected:
+        raise RuntimeError("Disposable migration database must contain no application tables.")
+    if "alembic_version" in table_names and version_rows != 0:
+        raise RuntimeError("Disposable migration database must have empty Alembic bookkeeping.")
 
 
 class TranscriptRevisionMigrationSafetyTestCase(unittest.TestCase):
     def test_requires_explicit_disposable_database_without_fallback(self) -> None:
-        with self.assertRaisesRegex(ValueError, "no fallback"):
-            _validated_test_url(None, "postgresql://host/ordinary")
+        with self.assertRaisesRegex(ValueError, "required"):
+            _validated_test_url(None, "postgresql://app/ordinary", "test", "5432", "x_disposable_test")
         with self.assertRaisesRegex(ValueError, "end in _disposable_test"):
-            _validated_test_url("postgresql://host/ordinary", None)
+            _validated_test_url("postgresql://test:5432/ordinary", "postgresql://app/ordinary", "test", "5432", "ordinary")
+
+    def test_empty_alembic_bookkeeping_allows_safe_repeat_run(self) -> None:
+        _assert_clean_database_state(["alembic_version"], 0)
+        _assert_clean_database_state([], 0)
+        with self.assertRaisesRegex(RuntimeError, "application tables"):
+            _assert_clean_database_state(["alembic_version", "users"], 0)
+        with self.assertRaisesRegex(RuntimeError, "empty Alembic"):
+            _assert_clean_database_state(["alembic_version"], 1)
 
 
 @unittest.skipUnless(
@@ -60,6 +72,9 @@ class TranscriptRevisionMigrationIntegrationTestCase(unittest.IsolatedAsyncioTes
             self.database_url, database_name = _validated_test_url(
                 os.environ.get("TRANSCRIPT_REVISION_MIGRATION_TEST_DATABASE_URL"),
                 os.environ.get("DATABASE_URL"),
+                os.environ.get("POSTGRES_TEST_EXPECTED_HOST"),
+                os.environ.get("POSTGRES_TEST_EXPECTED_PORT"),
+                os.environ.get("POSTGRES_TEST_EXPECTED_DATABASE"),
             )
         except ValueError as error:
             self.fail(str(error))
@@ -71,13 +86,15 @@ class TranscriptRevisionMigrationIntegrationTestCase(unittest.IsolatedAsyncioTes
                 table_names = await connection.run_sync(
                     lambda sync_connection: inspect(sync_connection).get_table_names()
                 )
+                version_rows = 0
+                if "alembic_version" in table_names:
+                    version_rows = await connection.scalar(text("SELECT count(*) FROM alembic_version"))
             if actual_name != database_name:
                 self.fail("Connected database does not match the validated disposable name.")
-            if table_names:
-                self.fail("Disposable migration database must be empty before the test.")
+            _assert_clean_database_state(table_names, int(version_rows or 0))
 
-            self._alembic("upgrade", "0006_processing_jobs")
             self.migration_started = True
+            self._alembic("upgrade", "0006_processing_jobs")
             self.user_id = uuid.uuid4()
             self.meeting_id = uuid.uuid4()
             self.transcript_id = uuid.uuid4()
@@ -102,16 +119,46 @@ class TranscriptRevisionMigrationIntegrationTestCase(unittest.IsolatedAsyncioTes
                     {"id": self.transcript_id, "meeting": self.meeting_id},
                 )
             self._alembic("upgrade", "head")
-        except BaseException:
+        except BaseException as setup_error:
+            cleanup_error = None
             if self.migration_started:
-                self._try_alembic("downgrade", "base")
+                cleanup = self._try_alembic("downgrade", "base")
+                if cleanup.returncode != 0:
+                    cleanup_error = RuntimeError("Alembic downgrade base failed during setup cleanup.")
+                else:
+                    try:
+                        async with self.engine.connect() as connection:
+                            tables = await connection.run_sync(
+                                lambda sync_connection: inspect(sync_connection).get_table_names()
+                            )
+                            version_rows = 0
+                            if "alembic_version" in tables:
+                                version_rows = await connection.scalar(
+                                    text("SELECT count(*) FROM alembic_version")
+                                )
+                            _assert_clean_database_state(tables, int(version_rows or 0))
+                    except Exception as error:
+                        cleanup_error = error
             await self.engine.dispose()
+            if cleanup_error is not None:
+                raise RuntimeError(
+                    f"Migration setup failed ({type(setup_error).__name__}); "
+                    f"cleanup failed ({type(cleanup_error).__name__})."
+                ) from None
             raise
 
     async def asyncTearDown(self) -> None:
         try:
             if self.migration_started:
                 self._alembic("downgrade", "base")
+                async with self.engine.connect() as connection:
+                    table_names = await connection.run_sync(
+                        lambda sync_connection: inspect(sync_connection).get_table_names()
+                    )
+                    version_rows = 0
+                    if "alembic_version" in table_names:
+                        version_rows = await connection.scalar(text("SELECT count(*) FROM alembic_version"))
+                    _assert_clean_database_state(table_names, int(version_rows or 0))
         finally:
             await self.engine.dispose()
 

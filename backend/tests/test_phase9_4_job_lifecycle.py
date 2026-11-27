@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -48,6 +49,9 @@ class _Session:
     def __init__(self, records):
         self.records = records
         self.lock = asyncio.Lock()
+        self.meeting_statuses = {}
+        self.created_at = datetime(2026, 10, 3, tzinfo=timezone.utc)
+        self.created_count = 0
 
     def begin(self):
         return _Transaction(self)
@@ -58,6 +62,13 @@ class _Repository:
         self.session = session
 
     async def create_if_absent(self, record):
+        if record.created_at is None:
+            from datetime import timedelta
+
+            record.created_at = self.session.created_at + timedelta(
+                microseconds=self.session.created_count
+            )
+            self.session.created_count += 1
         self.session.records.setdefault(record.job_id, record)
         return self.session.records[record.job_id]
 
@@ -68,8 +79,34 @@ class _Repository:
         self.session.records[record.job_id] = record
         return record
 
+    async def synchronize_meeting_status_from_latest_job(
+        self, meeting_id, owner_id
+    ):
+        from shared.jobs.status_projection import meeting_status_for_job_status
 
-def service_for(session, *, max_attempts=3, base=2, maximum=5):
+        if meeting_id not in self.session.meeting_statuses:
+            return None
+        jobs = [
+            record
+            for record in self.session.records.values()
+            if record.meeting_id == meeting_id and record.owner_id == owner_id
+        ]
+        if not jobs:
+            return None
+        latest = max(jobs, key=lambda record: (record.created_at, record.job_id))
+        status = meeting_status_for_job_status(latest.status)
+        self.session.meeting_statuses[meeting_id] = status.value
+        return status
+
+
+def service_for(
+    session,
+    *,
+    max_attempts=3,
+    base=2,
+    maximum=5,
+    completed_result_persister=None,
+):
     return ProcessingJobService(
         session,
         _Repository(session),
@@ -77,6 +114,7 @@ def service_for(session, *, max_attempts=3, base=2, maximum=5):
         retry_base_seconds=base,
         retry_max_seconds=maximum,
         lease_seconds=60,
+        completed_result_persister=completed_result_persister,
     )
 
 
@@ -86,6 +124,7 @@ class Phase9_4JobLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.session = _Session(self.records)
         self.service = service_for(self.session)
         self.now = datetime(2026, 10, 3, tzinfo=timezone.utc)
+        self.session.meeting_statuses[MEETING_ID] = "pending"
         await self.service.register(
             job_id=JOB_ID,
             meeting_id=MEETING_ID,
@@ -182,7 +221,7 @@ class Phase9_4JobLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_terminal_states_cannot_be_claimed_again(self):
         claim = await self.claim()
         partial_payload = {"results": [{"operation": "summary", "status": "completed", "output": {"content": "safe mapped result"}}, {"operation": "tasks", "status": "failed", "error": {"code": "provider_timeout", "message": "The model provider timed out."}}]}
-        self.assertTrue(await self.service.complete(JOB_ID, claim.lease_token, status=JobStatus.PARTIAL, result=partial_payload))
+        self.assertTrue(await self.service.complete(JOB_ID, claim.lease_token, status=JobStatus.PARTIAL, result=partial_payload, now=self.now))
         terminal = await self.claim()
         self.assertEqual(terminal.outcome, "terminal")
         self.assertEqual(terminal.status, JobStatus.PARTIAL)
@@ -191,11 +230,171 @@ class Phase9_4JobLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_expired_lease_can_be_reclaimed_but_stale_worker_cannot_complete(self):
         first = await self.claim()
-        second = await self.claim(now=self.now.replace(minute=16))
+        reclaimed_at = self.now.replace(minute=16)
+        second = await self.claim(now=reclaimed_at)
         self.assertEqual(second.outcome, "claimed")
         self.assertEqual(second.attempt, 2)
-        self.assertFalse(await self.service.complete(JOB_ID, first.lease_token, status=JobStatus.COMPLETED, result={}))
-        self.assertTrue(await self.service.complete(JOB_ID, second.lease_token, status=JobStatus.COMPLETED, result={"results": []}))
+        self.assertFalse(await self.service.complete(JOB_ID, first.lease_token, status=JobStatus.COMPLETED, result={}, now=reclaimed_at))
+        self.assertTrue(await self.service.complete(JOB_ID, second.lease_token, status=JobStatus.COMPLETED, result={"results": []}, now=reclaimed_at))
+
+    async def test_expired_unreclaimed_lease_rejects_completion_without_persisting(self):
+        persist_calls = []
+
+        async def persist(*args):
+            persist_calls.append(args)
+
+        service = service_for(
+            self.session, completed_result_persister=persist
+        )
+        claim = await self.claim(service)
+        record = self.records[JOB_ID]
+        lease_expiry = record.lease_expires_at
+
+        completed = await service.complete(
+            JOB_ID,
+            claim.lease_token,
+            status=JobStatus.COMPLETED,
+            result={"results": []},
+            now=lease_expiry,
+        )
+
+        self.assertFalse(completed)
+        self.assertEqual(persist_calls, [])
+        self.assertEqual(record.status, JobStatus.RUNNING.value)
+        self.assertEqual(record.lease_token, claim.lease_token)
+        self.assertEqual(record.lease_expires_at, lease_expiry)
+        self.assertIsNone(record.result)
+        self.assertIsNone(record.completed_at)
+
+    async def test_expired_unreclaimed_lease_rejects_failure_without_mutating(self):
+        claim = await self.claim()
+        record = self.records[JOB_ID]
+        lease_expiry = record.lease_expires_at
+
+        failed = await self.service.fail(
+            JOB_ID,
+            claim.lease_token,
+            category=FailureCategory.TRANSIENT_INFRASTRUCTURE,
+            retryable=True,
+            now=lease_expiry,
+        )
+
+        self.assertFalse(failed.retry)
+        self.assertEqual(record.status, JobStatus.RUNNING.value)
+        self.assertEqual(record.attempt_count, 1)
+        self.assertEqual(record.lease_token, claim.lease_token)
+        self.assertEqual(record.lease_expires_at, lease_expiry)
+        self.assertIsNone(record.failure_category)
+        self.assertIsNone(record.next_attempt_at)
+
+    async def test_expired_running_lease_cannot_be_rejected_before_claim(self):
+        claim = await self.claim()
+        record = self.records[JOB_ID]
+        lease_expiry = record.lease_expires_at
+
+        rejected = await self.service.reject_before_claim(
+            job_id=JOB_ID,
+            meeting_id=MEETING_ID,
+            transcript_id=TRANSCRIPT_ID,
+            owner_id=OWNER_ID,
+            requested_operations=["summary", "tasks"],
+            expected_status=JobStatus.RUNNING,
+            expected_lease_token=claim.lease_token,
+            category=FailureCategory.SECURITY,
+            now=lease_expiry,
+        )
+
+        self.assertFalse(rejected)
+        self.assertEqual(record.status, JobStatus.RUNNING.value)
+        self.assertEqual(record.lease_token, claim.lease_token)
+        self.assertEqual(record.lease_expires_at, lease_expiry)
+        self.assertIsNone(record.failure_category)
+
+    async def test_meeting_status_tracks_retry_partial_success_and_duplicate_completion(self):
+        self.assertEqual(self.session.meeting_statuses[MEETING_ID], "pending")
+
+        first = await self.claim()
+        self.assertEqual(self.session.meeting_statuses[MEETING_ID], "processing")
+        retry = await self.service.fail(
+            JOB_ID,
+            first.lease_token,
+            category=FailureCategory.TRANSIENT_INFRASTRUCTURE,
+            retryable=True,
+            now=self.now,
+        )
+        self.assertTrue(retry.retry)
+        self.assertEqual(self.session.meeting_statuses[MEETING_ID], "pending")
+
+        second = await self.claim(now=self.now.replace(second=2))
+        self.assertEqual(self.session.meeting_statuses[MEETING_ID], "processing")
+        result = {"results": [{"operation": "summary", "status": "completed"}]}
+        self.assertTrue(
+            await self.service.complete(
+                JOB_ID,
+                second.lease_token,
+                status=JobStatus.PARTIAL,
+                result=result,
+                now=self.now.replace(second=2),
+            )
+        )
+        self.assertEqual(self.records[JOB_ID].status, JobStatus.PARTIAL.value)
+        self.assertEqual(self.session.meeting_statuses[MEETING_ID], "ready")
+        self.assertFalse(
+            await self.service.complete(
+                JOB_ID,
+                second.lease_token,
+                status=JobStatus.COMPLETED,
+                result={"results": []},
+                now=self.now.replace(second=3),
+            )
+        )
+        self.assertEqual(self.session.meeting_statuses[MEETING_ID], "ready")
+
+    async def test_terminal_job_failure_projects_meeting_failed(self):
+        claim = await self.claim()
+        failed = await self.service.fail(
+            JOB_ID,
+            claim.lease_token,
+            category=FailureCategory.APPLICATION_PROCESSING,
+            retryable=False,
+            now=self.now,
+        )
+        self.assertEqual(failed.status, JobStatus.FAILED)
+        self.assertEqual(self.session.meeting_statuses[MEETING_ID], "failed")
+
+    async def test_older_job_transition_does_not_override_latest_job_status(self):
+        newer_job_id = uuid4()
+        newer_transcript_id = uuid4()
+        await self.service.register(
+            job_id=newer_job_id,
+            meeting_id=MEETING_ID,
+            transcript_id=newer_transcript_id,
+            owner_id=OWNER_ID,
+            requested_operations=["summary"],
+        )
+        older_claim = await self.claim()
+        self.assertEqual(self.session.meeting_statuses[MEETING_ID], "pending")
+        self.assertTrue(
+            await self.service.complete(
+                JOB_ID,
+                older_claim.lease_token,
+                status=JobStatus.COMPLETED,
+                result={"results": []},
+                now=self.now,
+            )
+        )
+        self.assertEqual(self.session.meeting_statuses[MEETING_ID], "pending")
+
+        newer_claim = await self.service.claim(
+            job_id=newer_job_id,
+            meeting_id=MEETING_ID,
+            transcript_id=newer_transcript_id,
+            owner_id=OWNER_ID,
+            requested_operations=["summary"],
+            now=self.now,
+        )
+        self.assertEqual(newer_claim.status, JobStatus.RUNNING)
+        self.assertEqual(self.session.meeting_statuses[MEETING_ID], "processing")
 
 
 class Phase9_4SchemaTests(unittest.TestCase):
@@ -205,6 +404,64 @@ class Phase9_4SchemaTests(unittest.TestCase):
         migration = (BACKEND_ROOT / "migrations" / "versions" / "0006_processing_jobs.py").read_text(encoding="utf-8")
         self.assertIn('down_revision: Union[str, None] = "0005_meeting_insights"', migration)
         self.assertIn("lease_token", migration)
+
+    def test_meeting_status_projection_is_coarse_and_preserves_partial_in_job_state(self):
+        from shared.database.models.meeting import MeetingStatus
+        from shared.jobs.status_projection import meeting_status_for_job_status
+
+        expected = {
+            "queued": MeetingStatus.PENDING,
+            "running": MeetingStatus.PROCESSING,
+            "completed": MeetingStatus.READY,
+            "partial": MeetingStatus.READY,
+            "failed": MeetingStatus.FAILED,
+        }
+        self.assertEqual(
+            {status: meeting_status_for_job_status(status) for status in expected},
+            expected,
+        )
+        with self.assertRaisesRegex(ValueError, "cannot be projected"):
+            meeting_status_for_job_status("unknown")
+
+
+class Phase9_4MeetingStatusRepositoryTests(unittest.TestCase):
+    def test_projection_locks_owned_meeting_and_reads_latest_owner_job(self):
+        from shared.database.models.meeting import Meeting, MeetingStatus
+        from shared.jobs.repository import ProcessingJobRepository
+
+        owner_id = uuid4()
+        meeting = Meeting(
+            id=MEETING_ID,
+            organization_id=uuid4(),
+            created_by=owner_id,
+            title="Status projection",
+            participants=[],
+        )
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = meeting
+        session = MagicMock()
+        session.execute = AsyncMock(return_value=result)
+        session.scalar = AsyncMock(return_value="partial")
+        session.flush = AsyncMock()
+
+        projected = asyncio.run(
+            ProcessingJobRepository(session).synchronize_meeting_status_from_latest_job(
+                MEETING_ID, owner_id
+            )
+        )
+
+        self.assertEqual(projected, MeetingStatus.READY)
+        self.assertEqual(meeting.status, MeetingStatus.READY)
+        self.assertEqual(session.execute.await_count, 1)
+        meeting_lock_statement = session.execute.await_args.args[0]
+        self.assertIn("FOR UPDATE", str(meeting_lock_statement).upper())
+        self.assertIn("meetings.created_by", str(meeting_lock_statement))
+        latest_job_statement = session.scalar.await_args.args[0]
+        latest_job_sql = latest_job_statement.compile().string.lower()
+        self.assertIn("processing_jobs.owner_id", latest_job_sql)
+        self.assertIn("processing_jobs.meeting_id", latest_job_sql)
+        self.assertIn("order by processing_jobs.created_at desc, processing_jobs.job_id desc", latest_job_sql)
+        session.flush.assert_awaited_once()
 
 
 class Phase9_4WorkerBoundaryTests(unittest.TestCase):

@@ -36,9 +36,10 @@ describe("SearchPage", () => {
     submitQuery("  hiring plan  ");
     expect(await screen.findByText("The team approved the hiring plan.")).toBeInTheDocument();
     expect(screen.getByText("Similarity score: 0.87")).toHaveAttribute("title", "Raw Qdrant score; higher is more similar");
+    fireEvent.click(screen.getByText("Source references"));
     expect(screen.getByText(/00000000-0000-4000-8000-000000000001/)).toBeInTheDocument();
-    expect(screen.getByText("Transcript time: 1:02–1:07")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open meeting details" })).toHaveAttribute("href", "/meetings/00000000-0000-4000-8000-000000000001");
+    expect(screen.getByText("Transcript time · 1:02–1:07")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open source meeting/ })).toHaveAttribute("href", "/meetings/00000000-0000-4000-8000-000000000001");
     expect(searchApi.search).toHaveBeenCalledWith("hiring plan");
   });
 
@@ -46,7 +47,7 @@ describe("SearchPage", () => {
     vi.mocked(searchApi.search).mockResolvedValue({ results: [] });
     renderPage();
     submitQuery("unmentioned topic");
-    expect(await screen.findByText("No matching transcript excerpts found.")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "No matching excerpts" })).toBeInTheDocument();
   });
 
   it("shows loading and allows retry after an API error", async () => {

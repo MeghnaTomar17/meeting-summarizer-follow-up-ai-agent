@@ -10,6 +10,10 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from pydantic import SecretStr
+from backend.tests.integration_target_safety import (
+    assert_qdrant_collection_isolated,
+    validate_qdrant_target,
+)
 
 
 class _LazyModels:
@@ -48,7 +52,12 @@ class QdrantLiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
         settings_module = importlib.import_module("app.config.settings")
         self.settings = settings_module.SearchSettings(
             _env_file=None,
-            qdrant_url=os.getenv("QDRANT_INTEGRATION_URL", "http://localhost:6333"),
+            qdrant_url=validate_qdrant_target(
+                test_url=os.getenv("QDRANT_INTEGRATION_URL"),
+                application_url=os.getenv("QDRANT_URL"),
+                expected_host=os.getenv("QDRANT_INTEGRATION_EXPECTED_HOST"),
+                expected_port=os.getenv("QDRANT_INTEGRATION_EXPECTED_PORT"),
+            )[0],
             qdrant_api_key=(
                 SecretStr(os.environ["QDRANT_API_KEY"])
                 if os.getenv("QDRANT_API_KEY") else None
@@ -58,8 +67,14 @@ class QdrantLiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
             embedding_model="phase104-test-model",
             embedding_dimensions=3,
         )
+        assert_qdrant_collection_isolated(
+            self.settings.qdrant_collection_name,
+            os.getenv("QDRANT_COLLECTION_NAME"),
+        )
         self.repository_module = importlib.import_module("vectorstore.qdrant_store")
         self.repository = self.repository_module.QdrantVectorRepository(self.settings)
+        self._owns_temporary_collection = False
+        self.owner_id = uuid4()
         self.meeting_id = uuid4()
         self.transcript_id = uuid4()
 
@@ -68,7 +83,9 @@ class QdrantLiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
             try:
                 # Each test gets a unique collection name; cleanup is limited
                 # to resources owned by this test, never the app collection.
-                if self.repository._initialized:
+                if self._owns_temporary_collection and await self.repository._client.collection_exists(
+                    self.settings.qdrant_collection_name
+                ):
                     await self.repository._client.delete_collection(
                         self.settings.qdrant_collection_name
                     )
@@ -86,7 +103,7 @@ class QdrantLiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
             chunk_id=chunk_id,
             meeting_id=self.meeting_id,
             transcript_id=self.transcript_id,
-            owner_id=uuid4(),
+            owner_id=self.owner_id,
             organization_id=uuid4(),
             chunk_index=0,
             source_segments=[{"index": 0}],
@@ -104,7 +121,7 @@ class QdrantLiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )],
         )
 
-        await self.repository.initialize_collection()
+        await self._initialize_owned_collection()
         await self.repository.upsert_transcript_batch(batch)
         count = await self.repository._client.count(
             collection_name=self.settings.qdrant_collection_name,
@@ -115,7 +132,11 @@ class QdrantLiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(count.count, 1)
 
-        await self.repository.delete_transcript(self.transcript_id)
+        await self.repository.delete_transcript(
+            owner_id=self.owner_id,
+            meeting_id=self.meeting_id,
+            transcript_id=self.transcript_id,
+        )
         count = await self.repository._client.count(
             collection_name=self.settings.qdrant_collection_name,
             count_filter=models.Filter(must=[models.FieldCondition(
@@ -181,7 +202,7 @@ class QdrantLiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
             owner_b, [0.8, 0.6, 0.0], "Owner B fixture"
         )
 
-        await self.repository.initialize_collection()
+        await self._initialize_owned_collection()
         for batch in (batch_a_nearest, batch_a_other, batch_b):
             await self.repository.upsert_transcript_batch(batch)
 
@@ -219,6 +240,20 @@ class QdrantLiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
             top_k=10,
         )
         self.assertEqual(results_without_points, [])
+
+    async def _initialize_owned_collection(self) -> None:
+        if await self.repository._client.collection_exists(self.settings.qdrant_collection_name):
+            self.fail("Generated Qdrant test collection already exists; refusing to use or delete it.")
+        client = self.repository._client
+        create_collection = client.create_collection
+
+        async def create_owned_collection(*args, **kwargs):
+            result = await create_collection(*args, **kwargs)
+            self._owns_temporary_collection = True
+            return result
+
+        client.create_collection = create_owned_collection
+        await self.repository.initialize_collection()
 
 
 if __name__ == "__main__":

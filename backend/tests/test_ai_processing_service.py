@@ -63,7 +63,10 @@ class AIProcessingServiceTests(unittest.TestCase):
             context=context,
         )
 
-    def _transcript(self, *, meeting_id=MEETING_ID, transcript_id=TRANSCRIPT_ID):
+    def _transcript(
+        self, *, meeting_id=MEETING_ID, transcript_id=TRANSCRIPT_ID,
+        timezone_name=None,
+    ):
         now = datetime(2026, 10, 2, tzinfo=timezone.utc)
         return self.transcript_schema.TranscriptInDB(
             id=str(transcript_id),
@@ -76,6 +79,7 @@ class AIProcessingServiceTests(unittest.TestCase):
             ],
             created_at=now,
             updated_at=now,
+            timezone_name=timezone_name,
         )
 
     def _output(self, operation):
@@ -284,6 +288,135 @@ class AIProcessingServiceTests(unittest.TestCase):
             self.results.ProcessingErrorCode.DOMAIN_MAPPING_FAILED,
         )
         self.assertNotIn("2026-10-08", result.results[1].error.message)
+
+    def _mapped_task(self, due_date, timezone_name, *, assignee_name="Ravi"):
+        O = self.contracts.ProcessingOperation
+        request = self._request([O.TASKS])
+        task_output = self.task_agent.TaskAgentOutput(
+            tasks=[self.task_agent.TaskCandidate(
+                title="Send launch plan", assignee_name=assignee_name,
+                due_date=due_date,
+            )]
+        )
+        self.orchestrator.process.return_value = self._orchestrated_result(
+            request, outputs={O.TASKS: task_output}
+        )
+        return asyncio.run(
+            self.service.process(request, self._transcript(timezone_name=timezone_name))
+        )
+
+    def test_task_due_date_maps_to_kolkata_end_of_day_in_utc(self) -> None:
+        result = self._mapped_task(date(2026, 10, 8), "Asia/Kolkata")
+        task = result.results[0].output.items[0]
+        self.assertEqual(
+            task.due_at,
+            datetime(2026, 10, 8, 18, 29, 59, 999999, tzinfo=timezone.utc),
+        )
+        self.assertIsNone(task.assignee_id)
+
+    def test_task_due_date_uses_non_hour_timezone_offset(self) -> None:
+        result = self._mapped_task(date(2026, 10, 8), "Asia/Kathmandu")
+        self.assertEqual(
+            result.results[0].output.items[0].due_at,
+            datetime(2026, 10, 8, 18, 14, 59, 999999, tzinfo=timezone.utc),
+        )
+
+    def test_task_due_date_uses_offset_at_daylight_saving_boundary(self) -> None:
+        result = self._mapped_task(date(2026, 3, 8), "America/New_York")
+        self.assertEqual(
+            result.results[0].output.items[0].due_at,
+            datetime(2026, 3, 9, 3, 59, 59, 999999, tzinfo=timezone.utc),
+        )
+
+    def test_skipped_local_calendar_date_fails_safely(self) -> None:
+        # Apia skipped 2011-12-30 when its civil timezone moved across the date line.
+        result = self._mapped_task(date(2011, 12, 30), "Pacific/Apia")
+        self.assertEqual(
+            result.results[0].error.code,
+            self.results.ProcessingErrorCode.DOMAIN_MAPPING_FAILED,
+        )
+
+    def test_task_due_date_without_configured_timezone_fails_safely(self) -> None:
+        result = self._mapped_task(date(2026, 10, 8), None)
+        self.assertEqual(
+            result.results[0].error.code,
+            self.results.ProcessingErrorCode.DOMAIN_MAPPING_FAILED,
+        )
+        self.assertNotIn("timezone", result.results[0].error.message.lower())
+
+    def test_invalid_persisted_timezone_fails_safely(self) -> None:
+        O = self.contracts.ProcessingOperation
+        request = self._request([O.TASKS])
+        output = self.task_agent.TaskAgentOutput(
+            tasks=[self.task_agent.TaskCandidate(
+                title="Send plan", due_date=date(2026, 10, 8)
+            )]
+        )
+        self.orchestrator.process.return_value = self._orchestrated_result(
+            request, outputs={O.TASKS: output}
+        )
+        transcript = self._transcript().model_copy(
+            update={"timezone_name": "Invalid/Timezone"}
+        )
+        result = asyncio.run(self.service.process(request, transcript))
+        self.assertEqual(
+            result.results[0].error.code,
+            self.results.ProcessingErrorCode.DOMAIN_MAPPING_FAILED,
+        )
+        self.assertNotIn("Invalid/Timezone", result.results[0].error.message)
+
+    def test_none_due_date_and_null_timezone_remain_valid(self) -> None:
+        result = self._mapped_task(None, None)
+        task = result.results[0].output.items[0]
+        self.assertIsNone(task.due_at)
+        self.assertIsNone(task.assignee_id)
+
+    def test_invalid_due_date_fails_mapping_without_exposing_value(self) -> None:
+        O = self.contracts.ProcessingOperation
+        request = self._request([O.TASKS])
+        candidate = self.task_agent.TaskCandidate.model_construct(
+            title="Send plan", description=None, assignee_name=None,
+            due_date="not-a-date",
+        )
+        output = self.task_agent.TaskAgentOutput.model_construct(tasks=[candidate])
+        self.orchestrator.process.return_value = self._orchestrated_result(
+            request, outputs={O.TASKS: output}
+        )
+        result = asyncio.run(
+            self.service.process(
+                request, self._transcript(timezone_name="Asia/Kolkata")
+            )
+        )
+        self.assertEqual(
+            result.results[0].error.code,
+            self.results.ProcessingErrorCode.DOMAIN_MAPPING_FAILED,
+        )
+        self.assertNotIn("not-a-date", result.results[0].error.message)
+
+    def test_task_date_mapping_failure_preserves_other_operation_success(self) -> None:
+        O = self.contracts.ProcessingOperation
+        request = self._request([O.SUMMARY, O.TASKS])
+        task_output = self.task_agent.TaskAgentOutput(
+            tasks=[self.task_agent.TaskCandidate(
+                title="Send plan", due_date=date(2026, 10, 8)
+            )]
+        )
+        self.orchestrator.process.return_value = self._orchestrated_result(
+            request, outputs={O.TASKS: task_output}
+        )
+        result = asyncio.run(self.service.process(request, self._transcript()))
+        self.assertEqual(result.status, self.contracts.ProcessingStatus.PARTIALLY_FAILED)
+        self.assertEqual(result.results[0].status, self.results.OperationStatus.COMPLETED)
+        self.assertEqual(result.results[1].status, self.results.OperationStatus.FAILED)
+
+    def test_null_timezone_does_not_block_operations_without_task_date(self) -> None:
+        O = self.contracts.ProcessingOperation
+        request = self._request([O.SUMMARY, O.TASKS])
+        self.orchestrator.process.return_value = self._orchestrated_result(request)
+        result = asyncio.run(self.service.process(request, self._transcript()))
+        self.assertEqual(result.status, self.contracts.ProcessingStatus.COMPLETED)
+        self.assertIsNone(result.results[1].output.items[0].due_at)
+        self.assertIsNone(result.results[1].output.items[0].assignee_id)
 
     def test_mapper_exception_is_sanitized_and_distinct(self) -> None:
         O = self.contracts.ProcessingOperation

@@ -14,45 +14,39 @@ from typing import Any
 from sqlalchemy import func, inspect, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from backend.tests.integration_target_safety import validate_postgres_target
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1].parent
 BACKEND_ROOT = REPOSITORY_ROOT / "backend"
 MEETING_ROOT = BACKEND_ROOT / "meeting-service"
+TESTS_ROOT = Path(__file__).resolve().parent
+if str(TESTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(TESTS_ROOT))
+from meeting_service_test_support import prepare_meeting_service_imports
+
+prepare_meeting_service_imports()
+
 for _root in (BACKEND_ROOT, MEETING_ROOT):
     if str(_root) not in sys.path:
         sys.path.insert(0, str(_root))
 
 
 def _validate_disposable_database_url(
-    configured: str | None, normal_database_url: str | None
+    configured: str | None,
+    normal_database_url: str | None,
+    expected_host: str | None,
+    expected_port: str | None,
+    expected_database: str | None,
 ) -> tuple[str, str]:
     """Require the dedicated disposable target; never use DATABASE_URL as target."""
-    if not configured:
-        raise ValueError(
-            "PROCESSING_RESULT_PERSISTENCE_TEST_DATABASE_URL is required; "
-            "no fallback is permitted."
-        )
-    try:
-        parsed = make_url(configured)
-    except Exception:
-        raise ValueError("The processing-result test database URL is invalid.") from None
-    database_name = parsed.database or ""
-    if parsed.get_backend_name() != "postgresql":
-        raise ValueError("The processing-result test database must use PostgreSQL.")
-    if not database_name.endswith("_disposable_test"):
-        raise ValueError(
-            "The processing-result test database name must end in _disposable_test."
-        )
-    if normal_database_url:
-        try:
-            normal_name = make_url(normal_database_url).database
-        except Exception:
-            raise ValueError("DATABASE_URL is invalid for the safety comparison.") from None
-        if normal_name == database_name:
-            raise ValueError(
-                "The processing-result test database must differ from DATABASE_URL."
-            )
-    return configured, database_name
+    url, identity = validate_postgres_target(
+        test_url=configured,
+        application_url=normal_database_url,
+        expected_host=expected_host,
+        expected_port=expected_port,
+        expected_database=expected_database,
+    )
+    return url, identity.database
 
 
 def _safe_alembic_error(
@@ -91,20 +85,21 @@ def _assert_clean_database_state(table_names: list[str], version_rows: int) -> N
 
 class ProcessingResultPersistenceSafetyTests(unittest.TestCase):
     def test_requires_explicit_disposable_target_without_fallback(self) -> None:
-        with self.assertRaisesRegex(ValueError, "no fallback"):
-            _validate_disposable_database_url(None, "postgresql://host/ordinary")
+        with self.assertRaisesRegex(ValueError, "required"):
+            _validate_disposable_database_url(None, "postgresql://host/ordinary", "test", "5432", "x_disposable_test")
 
     def test_rejects_non_postgresql_or_non_disposable_database(self) -> None:
         with self.assertRaisesRegex(ValueError, "PostgreSQL"):
-            _validate_disposable_database_url("sqlite:///safe_disposable_test", None)
+            _validate_disposable_database_url("sqlite:///safe_disposable_test", "postgresql://app/ordinary", "test", "5432", "safe_disposable_test")
         with self.assertRaisesRegex(ValueError, "end in _disposable_test"):
-            _validate_disposable_database_url("postgresql://host/ordinary", None)
+            _validate_disposable_database_url("postgresql://test:5432/ordinary", "postgresql://app/ordinary", "test", "5432", "ordinary")
 
     def test_rejects_database_name_matching_normal_database_url(self) -> None:
         with self.assertRaisesRegex(ValueError, "differ from DATABASE_URL"):
             _validate_disposable_database_url(
-                "postgresql://test:secret@localhost/app_disposable_test",
-                "postgresql://dev:secret@otherhost/app_disposable_test",
+                "postgresql://test:secret@localhost:5432/app_disposable_test",
+                "postgresql://dev:secret@localhost:5432/app_disposable_test",
+                "localhost", "5432", "app_disposable_test",
             )
 
     def test_clean_state_allows_only_empty_alembic_bookkeeping(self) -> None:
@@ -125,6 +120,9 @@ class ProcessingResultPersistencePostgresIntegrationTests(unittest.IsolatedAsync
         self.database_url, self.database_name = _validate_disposable_database_url(
             os.environ.get("PROCESSING_RESULT_PERSISTENCE_TEST_DATABASE_URL"),
             os.environ.get("DATABASE_URL"),
+            os.environ.get("POSTGRES_TEST_EXPECTED_HOST"),
+            os.environ.get("POSTGRES_TEST_EXPECTED_PORT"),
+            os.environ.get("POSTGRES_TEST_EXPECTED_DATABASE"),
         )
         self.engine = create_async_engine(self.database_url, pool_pre_ping=True)
         self.migrations_attempted = False
@@ -344,17 +342,26 @@ class ProcessingResultPersistencePostgresIntegrationTests(unittest.IsolatedAsync
             }
             return record, {name: int(value or 0) for name, value in counts.items()}
 
+    async def _meeting_status(self):
+        from shared.database.models.meeting import Meeting
+
+        async with self.sessions() as session:
+            meeting = await session.get(Meeting, self.meeting_id)
+            return meeting.status.value
+
     async def test_terminal_job_json_and_all_domain_rows_commit_atomically(self) -> None:
         from shared.jobs.lifecycle import JobStatus
 
         operations = ["summary", "tasks", "decisions", "follow_ups", "insights"]
         job_id, lease = await self._register_and_claim(operations)
+        self.assertEqual(await self._meeting_status(), "processing")
         result = _processing_result(self.meeting_id, self.transcript_id, operations)
         self.assertTrue(
             await self._complete(job_id, lease, result, JobStatus.COMPLETED)
         )
         record, counts = await self._counts(job_id)
         self.assertEqual(record.status, JobStatus.COMPLETED.value)
+        self.assertEqual(await self._meeting_status(), "ready")
         self.assertEqual(record.result, result)
         self.assertEqual(
             counts,
@@ -368,6 +375,7 @@ class ProcessingResultPersistencePostgresIntegrationTests(unittest.IsolatedAsync
 
         operations = ["summary", "tasks"]
         job_id, lease = await self._register_and_claim(operations)
+        self.assertEqual(await self._meeting_status(), "processing")
         result = _processing_result(self.meeting_id, self.transcript_id, operations)
 
         async def persist_then_fail(session, record, payload):
@@ -386,6 +394,7 @@ class ProcessingResultPersistencePostgresIntegrationTests(unittest.IsolatedAsync
 
         record, counts = await self._counts(job_id)
         self.assertEqual(record.status, JobStatus.RUNNING.value)
+        self.assertEqual(await self._meeting_status(), "processing")
         self.assertIsNone(record.result)
         self.assertEqual(sum(counts.values()), 0)
 
@@ -403,6 +412,7 @@ class ProcessingResultPersistencePostgresIntegrationTests(unittest.IsolatedAsync
         )
         record, counts = await self._counts(job_id)
         self.assertEqual(record.status, JobStatus.COMPLETED.value)
+        self.assertEqual(await self._meeting_status(), "ready")
         self.assertEqual(counts["summaries"], 1)
         self.assertEqual(counts["tasks"], 1)
 
@@ -424,6 +434,7 @@ class ProcessingResultPersistencePostgresIntegrationTests(unittest.IsolatedAsync
         )
         record, counts = await self._counts(job_id)
         self.assertEqual(record.status, JobStatus.PARTIAL.value)
+        self.assertEqual(await self._meeting_status(), "ready")
         self.assertEqual(record.result, result)
         self.assertEqual(counts["summaries"], 1)
         self.assertEqual(counts["tasks"], 0)

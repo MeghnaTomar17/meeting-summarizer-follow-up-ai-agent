@@ -91,7 +91,10 @@ class CrossMeetingEvidenceServiceTests(unittest.IsolatedAsyncioTestCase):
         self.request_id = "evidence-request-1"
         self.structured, self.semantic, self.ids = _bundle_fixtures()
         self.meeting_client = SimpleNamespace(
-            query_cross_meeting_data=AsyncMock(return_value=self.structured)
+            query_cross_meeting_data=AsyncMock(return_value=self.structured),
+            validate_current_transcript_sources=AsyncMock(
+                side_effect=lambda references, **_: SimpleNamespace(current=references)
+            ),
         )
         self.search_client = SimpleNamespace(search=AsyncMock(return_value=self.semantic))
         self.service = self.Service(self.meeting_client, self.search_client)
@@ -159,6 +162,18 @@ class CrossMeetingEvidenceServiceTests(unittest.IsolatedAsyncioTestCase):
             await self.service.retrieve(self.request, user_id=self.owner_id, request_id=None)
         self.assertNotIn("qdrant-key", str(raised.exception))
         self.meeting_client.query_cross_meeting_data.assert_awaited_once()
+
+    async def test_stale_transcript_revision_is_removed_before_evidence_is_returned(self):
+        from shared.schemas.semantic_search import SemanticSearchResponse
+
+        self.meeting_client.validate_current_transcript_sources.side_effect = None
+        self.meeting_client.validate_current_transcript_sources.return_value = SimpleNamespace(
+            current=[]
+        )
+        result = await self.service.retrieve(
+            self.request, user_id=self.owner_id, request_id=self.request_id
+        )
+        self.assertEqual(result.semantic, SemanticSearchResponse(results=[]))
 
     async def test_malformed_downstream_contracts_are_rejected(self):
         from shared.exceptions.common import ServiceUnavailableError

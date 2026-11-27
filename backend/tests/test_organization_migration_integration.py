@@ -13,6 +13,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
+from backend.tests.integration_target_safety import validate_postgres_target
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1].parent
 BACKEND_ROOT = REPOSITORY_ROOT / "backend"
@@ -23,52 +24,45 @@ if str(BACKEND_ROOT) not in sys.path:
 def _validate_disposable_database_url(
     configured_test_url: str | None,
     configured_database_url: str | None,
+    expected_host: str | None,
+    expected_port: str | None,
+    expected_database: str | None,
 ) -> tuple[str, str]:
     """Return the explicit disposable URL and DB name without exposing credentials."""
-    if not configured_test_url:
-        raise ValueError("ORGANIZATION_MIGRATION_TEST_DATABASE_URL is required; no fallback is permitted.")
-    try:
-        parsed_url = make_url(configured_test_url)
-    except Exception as error:
-        raise ValueError("The dedicated migration test URL is invalid.") from error
-    database_name = parsed_url.database or ""
-    if parsed_url.get_backend_name() != "postgresql":
-        raise ValueError("The migration test URL must use PostgreSQL.")
-    if not database_name.endswith("_disposable_test"):
-        raise ValueError("The migration test database name must end in _disposable_test.")
-    if configured_database_url:
-        try:
-            configured_database_name = make_url(configured_database_url).database
-        except Exception:
-            configured_database_name = None
-        if configured_database_name == database_name:
-            raise ValueError("The migration test database must differ from DATABASE_URL.")
-    return configured_test_url, database_name
+    url, identity = validate_postgres_target(
+        test_url=configured_test_url,
+        application_url=configured_database_url,
+        expected_host=expected_host,
+        expected_port=expected_port,
+        expected_database=expected_database,
+    )
+    return url, identity.database
 
 
 class OrganizationMigrationSafetyTestCase(unittest.TestCase):
     def test_database_url_is_required_and_never_falls_back(self) -> None:
-        with self.assertRaisesRegex(ValueError, "no fallback"):
-            _validate_disposable_database_url(None, "postgresql://dev/db")
+        with self.assertRaisesRegex(ValueError, "required"):
+            _validate_disposable_database_url(None, "postgresql://dev/db", "test", "5432", "x_disposable_test")
 
     def test_database_name_must_be_disposable_and_backend_postgresql(self) -> None:
         with self.assertRaisesRegex(ValueError, "end in _disposable_test"):
-            _validate_disposable_database_url("postgresql://host/ordinary", None)
+            _validate_disposable_database_url("postgresql://test:5432/ordinary", "postgresql://dev/db", "test", "5432", "ordinary")
         with self.assertRaisesRegex(ValueError, "must use PostgreSQL"):
-            _validate_disposable_database_url("sqlite:///project_disposable_test", None)
+            _validate_disposable_database_url("sqlite:///project_disposable_test", "postgresql://dev/db", "test", "5432", "project_disposable_test")
 
     def test_test_database_cannot_match_the_normal_database_name(self) -> None:
         with self.assertRaisesRegex(ValueError, "must differ from DATABASE_URL"):
             _validate_disposable_database_url(
-                "postgresql://user:secret@host/project_disposable_test",
-                "postgresql://other:secret@other-host/project_disposable_test",
+                "postgresql://user:secret@test:5432/project_disposable_test",
+                "postgresql://other:secret@test:5432/project_disposable_test",
+                "test", "5432", "project_disposable_test",
             )
 
     def test_credentials_are_not_in_validation_errors(self) -> None:
         with self.assertRaises(ValueError) as context:
             _validate_disposable_database_url(
                 "postgresql://sensitive-user:sensitive-password@host/ordinary",
-                None,
+                "postgresql://dev/db", "test", "5432", "ordinary",
             )
         self.assertNotIn("sensitive-user", str(context.exception))
         self.assertNotIn("sensitive-password", str(context.exception))
@@ -85,6 +79,9 @@ class OrganizationMigrationIntegrationTestCase(unittest.IsolatedAsyncioTestCase)
             self.database_url, database_name = _validate_disposable_database_url(
                 configured_test_url,
                 os.environ.get("DATABASE_URL"),
+                os.environ.get("POSTGRES_TEST_EXPECTED_HOST"),
+                os.environ.get("POSTGRES_TEST_EXPECTED_PORT"),
+                os.environ.get("POSTGRES_TEST_EXPECTED_DATABASE"),
             )
         except ValueError as error:
             self.fail(str(error))

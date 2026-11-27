@@ -196,6 +196,57 @@ class GatewaySearchTests(unittest.TestCase):
             user_id,
         )
 
+    def test_meeting_client_forwards_bounded_source_validation_with_signed_owner(self):
+        _app, _route, _auth, _search_client_module = _load_gateway_app()
+        meeting_client_module = importlib.import_module("app.services.meeting_client")
+        from shared.schemas.transcript_indexing import TranscriptSourceReference
+        from shared.security.internal_principal import verify_internal_principal
+
+        settings = importlib.import_module("app.config.settings").GatewaySettings(
+            _env_file=None,
+            internal_principal_private_key=SecretStr(self.private_pem),
+        )
+        client = meeting_client_module.MeetingServiceClient(settings)
+        owner_id, meeting_id, transcript_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        reference = TranscriptSourceReference(
+            meeting_id=meeting_id, transcript_id=transcript_id
+        )
+        response = SimpleNamespace(status_code=200, json=lambda: {
+            "current": [reference.model_dump(mode="json")]
+        })
+        downstream = MagicMock()
+        downstream.request = AsyncMock(return_value=response)
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=downstream)
+        context.__aexit__ = AsyncMock(return_value=False)
+
+        async def run():
+            with patch("httpx.AsyncClient", return_value=context):
+                result = await client.validate_current_transcript_sources(
+                    [reference], user_id=owner_id, request_id="source-check-1"
+                )
+            return result
+
+        import asyncio
+        result = asyncio.run(run())
+        self.assertEqual(result.current, [reference])
+        kwargs = downstream.request.await_args.kwargs
+        self.assertEqual(downstream.request.await_args.args[:2], (
+            "POST", "/meetings/search-source-validation"
+        ))
+        self.assertEqual(kwargs["json"], {
+            "references": [reference.model_dump(mode="json")]
+        })
+        token = kwargs["headers"]["Authorization"].removeprefix("Bearer ")
+        self.assertEqual(
+            verify_internal_principal(
+                token, public_key=self.public_pem, algorithm="RS256",
+                issuer="gateway-service", audience="meeting-service",
+            ),
+            owner_id,
+        )
+        self.assertEqual(kwargs["headers"]["X-Request-ID"], "source-check-1")
+
     def test_public_gateway_route_uses_authenticated_user_not_client_identity_headers(self):
         app, route, auth, _client_module = _load_gateway_app()
         from shared.database.models.user import User
@@ -239,6 +290,70 @@ class GatewaySearchTests(unittest.TestCase):
             )
             self.assertEqual(rejected.status_code, 422)
             self.assertEqual(len(fake_client.calls), 1)
+        finally:
+            client.close()
+            app.dependency_overrides.clear()
+
+    def test_public_search_filters_stale_and_deleted_transcript_references(self):
+        app, route, auth, _client_module = _load_gateway_app()
+        meeting_routes = importlib.import_module("app.routes.meetings")
+        from shared.database.models.user import User
+        from shared.schemas.semantic_search import (
+            SearchSourceSegment,
+            SemanticSearchResponse,
+            SemanticSearchResult,
+        )
+        from shared.schemas.transcript_indexing import (
+            TranscriptSourceReference,
+            TranscriptSourceValidationResponse,
+        )
+
+        now = datetime.now(timezone.utc)
+        user = User(
+            id=uuid.uuid4(), email="source-owner@example.com", password_hash="hash",
+            created_at=now, updated_at=now,
+        )
+        meeting_id = uuid.uuid4()
+        current_id, stale_id = uuid.uuid4(), uuid.uuid4()
+        common = dict(
+            meeting_id=meeting_id, chunk_index=0, text="Grounded source excerpt.",
+            source_segments=[SearchSourceSegment(index=0)], score=0.8,
+        )
+        results = SemanticSearchResponse(results=[
+            SemanticSearchResult(transcript_id=current_id, chunk_id=uuid.uuid4(), **common),
+            SemanticSearchResult(transcript_id=current_id, chunk_id=uuid.uuid4(), **common),
+            SemanticSearchResult(transcript_id=stale_id, chunk_id=uuid.uuid4(), **common),
+        ])
+
+        class FakeSearchClient:
+            async def search(self, *_args, **_kwargs):
+                return results
+
+        class FakeMeetingClient:
+            calls = []
+            async def validate_current_transcript_sources(self, references, *, user_id, request_id):
+                self.calls.append((references, user_id, request_id))
+                return TranscriptSourceValidationResponse(current=[
+                    TranscriptSourceReference(meeting_id=meeting_id, transcript_id=current_id)
+                ])
+
+        meeting_client = FakeMeetingClient()
+        app.dependency_overrides[auth.get_current_user] = lambda: user
+        app.dependency_overrides[route.get_search_client] = FakeSearchClient
+        app.dependency_overrides[meeting_routes.get_meeting_client] = lambda: meeting_client
+        client = TestClient(app, raise_server_exceptions=False)
+        try:
+            response = client.post("/api/v1/search", json={"query": "release"})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(
+                [item["transcript_id"] for item in response.json()["results"]],
+                [str(current_id), str(current_id)],
+            )
+            refs, owner_id, request_id = meeting_client.calls[0]
+            self.assertEqual(owner_id, user.id)
+            self.assertIsInstance(request_id, str)
+            self.assertEqual({item.transcript_id for item in refs}, {current_id, stale_id})
+            self.assertEqual(len(refs), 2)
         finally:
             client.close()
             app.dependency_overrides.clear()

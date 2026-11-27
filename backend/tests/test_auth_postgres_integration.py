@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from sqlalchemy import delete, select
+from backend.tests.integration_target_safety import validate_postgres_target
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 GATEWAY_ROOT = BACKEND_ROOT / "gateway-service"
@@ -41,8 +42,15 @@ class RefreshSessionPostgresIntegrationTestCase(unittest.IsolatedAsyncioTestCase
         from shared.schemas.user import UserCreate
 
         settings = get_base_settings()
+        test_database_url, _ = validate_postgres_target(
+            test_url=os.environ.get("POSTGRES_INTEGRATION_TEST_DATABASE_URL"),
+            application_url=os.environ.get("DATABASE_URL"),
+            expected_host=os.environ.get("POSTGRES_TEST_EXPECTED_HOST"),
+            expected_port=os.environ.get("POSTGRES_TEST_EXPECTED_PORT"),
+            expected_database=os.environ.get("POSTGRES_TEST_EXPECTED_DATABASE"),
+        )
         await init_database(
-            settings.database_url,
+            test_database_url,
             pool_size=settings.database_pool_size,
             max_overflow=settings.database_max_overflow,
             pool_timeout=settings.database_pool_timeout,

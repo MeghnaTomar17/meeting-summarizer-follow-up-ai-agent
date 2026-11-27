@@ -193,6 +193,75 @@ class OutboxPublicationBoundaryTests(unittest.TestCase):
 
         self.sender.send_task.assert_not_called()
 
+    def _verify_service_claims(self, claims: dict[str, object]) -> str:
+        from shared.security.service_principal import verify_service_principal
+
+        token = jwt.encode(claims, self.meeting_private, algorithm="RS256")
+        return verify_service_principal(
+            token,
+            public_key=self.meeting_public,
+            issuer="meeting-service",
+            audience="ai-service:outbox-publication",
+            subject="meeting-service",
+        )
+
+    def test_service_principal_requires_exp_claim(self) -> None:
+        from jose.exceptions import JWTError
+
+        now = datetime.now(timezone.utc)
+        claims = {
+            "sub": "meeting-service",
+            "type": "service_principal",
+            "iss": "meeting-service",
+            "aud": "ai-service:outbox-publication",
+            "iat": now,
+        }
+        with self.assertRaises(JWTError):
+            self._verify_service_claims(claims)
+
+    def test_service_principal_requires_iat_claim(self) -> None:
+        from jose.exceptions import JWTError
+
+        now = datetime.now(timezone.utc)
+        claims = {
+            "sub": "meeting-service",
+            "type": "service_principal",
+            "iss": "meeting-service",
+            "aud": "ai-service:outbox-publication",
+            "exp": now + timedelta(seconds=30),
+        }
+        with self.assertRaises(JWTError):
+            self._verify_service_claims(claims)
+
+    def test_service_principal_rejects_lifetime_over_60_seconds(self) -> None:
+        from jose.exceptions import JWTError
+
+        issued_at = int(datetime.now(timezone.utc).timestamp()) - 1
+        claims = {
+            "sub": "meeting-service",
+            "type": "service_principal",
+            "iss": "meeting-service",
+            "aud": "ai-service:outbox-publication",
+            "iat": issued_at,
+            "exp": issued_at + 61,
+        }
+        with self.assertRaises(JWTError):
+            self._verify_service_claims(claims)
+
+    def test_service_principal_accepts_exact_60_second_lifetime(self) -> None:
+        from shared.security.service_principal import MAX_SERVICE_PRINCIPAL_TTL_SECONDS
+
+        issued_at = int(datetime.now(timezone.utc).timestamp()) - 1
+        claims = {
+            "sub": "meeting-service",
+            "type": "service_principal",
+            "iss": "meeting-service",
+            "aud": "ai-service:outbox-publication",
+            "iat": issued_at,
+            "exp": issued_at + MAX_SERVICE_PRINCIPAL_TTL_SECONDS,
+        }
+        self.assertEqual(self._verify_service_claims(claims), "meeting-service")
+
     def test_ai_service_rejects_reused_gateway_or_job_signing_public_keys(self) -> None:
         from pydantic import ValidationError
 

@@ -323,6 +323,49 @@ class JobOutboxRelayTests(unittest.TestCase):
             ))
         self.assertEqual(raised.exception.category, OutboxFailureCategory.EVENT_INVALID)
 
+    def test_invalid_persisted_cleanup_identity_is_permanent_not_ambiguous(self):
+        from app.repositories.transcript_index_cleanup_job_repository import (
+            TranscriptIndexCleanupIdentityError,
+        )
+        from shared.jobs.outbox_policy import OutboxFailureCategory, OutboxPublicationError
+        from shared.schemas.transcript_index_cleanup_job import (
+            TRANSCRIPT_CLEANUP_GENERATION,
+            TranscriptIndexCleanupEnvelope,
+        )
+
+        envelope = TranscriptIndexCleanupEnvelope.for_meeting(
+            owner_id=OWNER_ID,
+            meeting_id=MEETING_ID,
+            cleanup_generation=TRANSCRIPT_CLEANUP_GENERATION,
+        )
+        event = self._event()
+        event.id = envelope.event_id
+        event.job_id = envelope.job_id
+        event.event_type = "transcript.index.cleanup.requested.v1"
+        event.payload = envelope.model_dump(mode="json")
+        publisher = SimpleNamespace(
+            publish_transcript_cleanup_outbox_event=AsyncMock(),
+            publish_outbox_event=AsyncMock(),
+        )
+        service, _repository, _publisher, _events = self._service(publisher=publisher)
+        with patch(
+            "app.repositories.transcript_index_cleanup_job_repository.TranscriptIndexCleanupJobRepository.resolve_publication_identity",
+            new=AsyncMock(side_effect=TranscriptIndexCleanupIdentityError(
+                "persisted cleanup source is not eligible"
+            )),
+        ):
+            with self.assertRaises(OutboxPublicationError) as raised:
+                self._drive(service.publish_claimed(event))
+
+        self.assertEqual(raised.exception.category, OutboxFailureCategory.EVENT_INVALID)
+        publisher.publish_transcript_cleanup_outbox_event.assert_not_awaited()
+        failure = next(
+            item for item in _repository.session.events
+            if isinstance(item, tuple) and item[0] == "failure"
+        )
+        self.assertEqual(failure[3], OutboxFailureCategory.EVENT_INVALID.value)
+        self.assertFalse(any(item[0] == "ambiguous_failure" for item in _repository.session.events if isinstance(item, tuple)))
+
     def test_transport_error_and_invalid_success_receipt_are_ambiguous(self):
         from httpx import ConnectTimeout, Response
         from shared.config.base import AppEnv

@@ -151,6 +151,21 @@ class OllamaProviderTestCase(unittest.IsolatedAsyncioTestCase):
             client=client,
         )
 
+        assessment = provider._budget_service.assess(
+            provider.model_metadata, self.request
+        )
+        self.assertEqual(assessment.status, self.budget.BudgetStatus.UNVERIFIED)
+        self.assertIsNone(assessment.input_tokens)
+        for reason in (
+            "effective_runtime_context_unverified",
+            "model_output_limit_unverified",
+            "complete_request_token_counter_unavailable",
+            "agent_output_reserve_unconfigured",
+            "agent_safety_margin_unconfigured",
+        ):
+            with self.subTest(reason=reason):
+                self.assertIn(reason, assessment.reasons)
+
         with self.assertRaises(self.errors.ModelBudgetUnverifiedError):
             await provider.generate(self.request)
 
@@ -333,6 +348,12 @@ class OllamaProviderTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(over_limit.status, self.budget.BudgetStatus.EXCEEDS_BUDGET)
         self.assertEqual(over_limit.budget_scope, "task")
         self.assertEqual(len(counter.requests), 2)
+        # This fake receives the complete typed request, including the system
+        # instructions and schema. It validates plumbing only, not tokenizer
+        # parity or Ollama's actual rendered prompt accounting.
+        self.assertIs(counter.requests[0][1], request_70)
+        self.assertEqual(counter.requests[0][1].instructions, "System instructions")
+        self.assertEqual(counter.requests[0][1].response_schema, self.schema)
 
     def test_approximate_count_and_unconfigured_scope_never_report_fit(self) -> None:
         metadata = self.registry.ModelMetadata(
@@ -392,6 +413,28 @@ class OllamaProviderTestCase(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(assessment.status, self.budget.BudgetStatus.UNVERIFIED)
         self.assertIn("published_model_context_unverified", assessment.reasons)
+
+    def test_invalid_runtime_context_and_output_limit_never_report_fit(self) -> None:
+        metadata = self.registry.ModelMetadata(
+            provider="ollama",
+            model_id="llama3.2:3b",
+            published_context_limit_tokens=131072,
+            effective_context_limit_tokens=0,
+            maximum_output_tokens=None,
+            tokenizer_id=None,
+            metadata_source="unit-test fixture",
+        )
+        counter = FakeCounter({self.request.input_text: (5, True)})
+        assessment = self.budget.TokenBudgetService(
+            counter=counter,
+            policies={"summary": self.budget.AgentBudgetPolicy(20, 10)},
+        ).assess(metadata, self.request)
+
+        self.assertEqual(assessment.status, self.budget.BudgetStatus.UNVERIFIED)
+        self.assertIn("model_runtime_limits_invalid", assessment.reasons)
+        self.assertIn("model_output_limit_unverified", assessment.reasons)
+        self.assertIn("complete_request_token_counter_unavailable", assessment.reasons)
+        self.assertEqual(counter.requests, [])
 
     def test_counter_errors_or_invalid_results_never_report_fit(self) -> None:
         metadata = self.registry.ModelMetadata(

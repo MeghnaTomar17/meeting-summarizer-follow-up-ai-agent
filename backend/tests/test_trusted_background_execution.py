@@ -84,12 +84,13 @@ class TrustedBackgroundExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         return job, result
 
-    def _service(self, owner_id: UUID):
+    def _service(self, owner_id: UUID, *, timezone_name=None):
         meeting = self.models.Meeting(
             id=MEETING_ID,
             organization_id=UUID(int=55),
             created_by=owner_id,
             title="Planning",
+            timezone_name=timezone_name,
             status=self.models.MeetingStatus.PENDING,
         )
         transcript = self.transcript_model.Transcript(
@@ -116,7 +117,9 @@ class TrustedBackgroundExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_owned_transcript_uses_existing_meeting_service_authorization(self):
         job, result = self._job_and_result(USER_A)
-        service, meetings, transcripts = self._service(USER_A)
+        service, meetings, transcripts = self._service(
+            USER_A, timezone_name="Asia/Kolkata"
+        )
         provider = self.provider_module.MeetingServiceTranscriptInputProvider(service)
         ai_service = AsyncMock()
         ai_service.process.return_value = result
@@ -128,6 +131,8 @@ class TrustedBackgroundExecutionTests(unittest.IsolatedAsyncioTestCase):
         meetings.get_by_id.assert_awaited_once_with(MEETING_ID)
         transcripts.get_revision.assert_awaited_once_with(MEETING_ID, TRANSCRIPT_ID)
         ai_service.process.assert_awaited_once()
+        trusted_transcript = ai_service.process.await_args.args[1]
+        self.assertEqual(trusted_transcript.timezone_name, "Asia/Kolkata")
 
     async def test_wrong_user_is_rejected_by_existing_ownership_check(self):
         job, _ = self._job_and_result(USER_B)

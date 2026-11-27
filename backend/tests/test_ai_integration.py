@@ -137,7 +137,7 @@ class AIApplicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
         orchestrator = self.orchestrator_module.AIProcessingOrchestrator(provider)
         return self.service_module.AIProcessingService(orchestrator)
 
-    def _background_application(self, provider):
+    def _background_application(self, provider, *, timezone_name=None):
         """Connect the real AI path to MeetingService without service-package collisions."""
         provider.response_type = self.contracts.ModelResponse
         ai_service = self._service(provider)
@@ -165,6 +165,7 @@ class AIApplicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
             organization_id=UUID(int=55),
             created_by=UUID("10000000-0000-0000-0000-000000000001"),
             title="Launch planning",
+            timezone_name=timezone_name,
             status=models.MeetingStatus.PENDING,
         )
         meeting.created_at = now
@@ -242,6 +243,32 @@ class AIApplicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(submission.pending_count, 0)
         with self.assertRaises(self.jobs.NoQueuedJobError):
             await submission.run_next()
+
+    async def test_trusted_meeting_timezone_reaches_task_due_date_mapping(self):
+        provider = self._provider(responses={
+            "TaskAgentOutput": json.dumps({"tasks": [{
+                "title": "Send the revised plan",
+                "description": None,
+                "assignee_name": "Ravi",
+                "due_date": "2026-10-08",
+            }]})
+        })
+        ai_service, _, transcript_provider, _, meetings, _ = self._background_application(
+            provider, timezone_name="Asia/Kolkata"
+        )
+        job = self._background_job(["tasks"], self._trusted_context())
+        executor = self.jobs.AIProcessingJobExecutorService(ai_service, transcript_provider)
+
+        finished = await executor.execute(job)
+
+        self.assertEqual(finished.status, self.jobs.AIProcessingJobStatus.COMPLETED)
+        task = finished.processing_result.results[0].output.items[0]
+        self.assertEqual(
+            task.due_at,
+            datetime(2026, 10, 8, 18, 29, 59, 999999, tzinfo=timezone.utc),
+        )
+        self.assertIsNone(task.assignee_id)
+        meetings.get_by_id.assert_awaited_once_with(MEETING_ID)
 
     async def test_phase8_real_ai_partial_failure_keeps_success_and_job_status(self):
         provider_errors = importlib.import_module("llm.errors")

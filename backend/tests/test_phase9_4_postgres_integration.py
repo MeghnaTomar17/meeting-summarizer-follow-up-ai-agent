@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy import delete, select
+from backend.tests.integration_target_safety import validate_postgres_target
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 WORKER_ROOT = BACKEND_ROOT / "worker-service"
@@ -28,8 +29,15 @@ class Phase9_4PostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         self.close_database = close_database
         settings = get_base_settings()
+        test_database_url, _ = validate_postgres_target(
+            test_url=os.environ.get("POSTGRES_INTEGRATION_TEST_DATABASE_URL"),
+            application_url=os.environ.get("DATABASE_URL"),
+            expected_host=os.environ.get("POSTGRES_TEST_EXPECTED_HOST"),
+            expected_port=os.environ.get("POSTGRES_TEST_EXPECTED_PORT"),
+            expected_database=os.environ.get("POSTGRES_TEST_EXPECTED_DATABASE"),
+        )
         await init_database(
-            settings.database_url,
+            test_database_url,
             pool_size=2,
             max_overflow=0,
             pool_timeout=10,

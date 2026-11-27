@@ -4,10 +4,11 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import MeetingDetailsPage from "./index";
 import { meetingApi } from "../../services/meetingApi";
 import { ApiError } from "../../utils/apiClient";
+import MeetingsPage from "../Meetings";
 
 vi.mock("../../services/meetingApi", () => ({
   meetingApi: {
-    getById: vi.fn(), getTranscript: vi.fn(), getSummary: vi.fn(), listTasks: vi.fn(),
+    list: vi.fn(), getById: vi.fn(), getTranscript: vi.fn(), getSummary: vi.fn(), listTasks: vi.fn(),
     listDecisions: vi.fn(), listInsights: vi.fn(), listFollowups: vi.fn(), getProcessingStatus: vi.fn(),
   },
 }));
@@ -21,7 +22,7 @@ describe("MeetingDetailsPage", () => {
     vi.resetAllMocks();
     vi.mocked(meetingApi.getById).mockResolvedValue(meeting);
     vi.mocked(meetingApi.getTranscript).mockResolvedValue({ id: "t1", meeting_id: "meeting-1", segments: [{ index: 0, speaker: "Sam", text: "Launch is next week.", start_ms: 1000, end_ms: 2000 }], language: "en", created_at: "2026-10-20T10:00:00Z", updated_at: "2026-10-20T10:00:00Z" });
-    vi.mocked(meetingApi.getProcessingStatus).mockResolvedValue({ meeting_id: "meeting-1", status: null, updated_at: null, completed_at: null });
+    vi.mocked(meetingApi.getProcessingStatus).mockResolvedValue({ meeting_id: "meeting-1", status: null, updated_at: null, completed_at: null, indexing_status: null, indexing_updated_at: null, indexing_completed_at: null });
     vi.mocked(meetingApi.getSummary).mockRejectedValue(new ApiError("not found", 404));
     vi.mocked(meetingApi.listTasks).mockResolvedValue(page);
     vi.mocked(meetingApi.listDecisions).mockResolvedValue(page);
@@ -29,13 +30,71 @@ describe("MeetingDetailsPage", () => {
     vi.mocked(meetingApi.listFollowups).mockResolvedValue(page);
   });
 
-  it("renders meeting metadata and transcript, and navigates between sections", async () => {
+  it("opens on the AI summary, renders meeting metadata, and navigates between sections", async () => {
     renderPage();
     expect(await screen.findByRole("heading", { name: "Planning" })).toBeInTheDocument();
+    expect(await screen.findByText("No summary available.")).toBeInTheDocument();
+    expect(screen.getByText("AI processing")).toBeInTheDocument();
+    expect(screen.getByText("Transcript indexing")).toBeInTheDocument();
+    expect(screen.getByText("Participants").parentElement).toHaveTextContent("None listed");
+    expect(screen.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-controls", "meeting-tabpanel");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "meeting-tab-summary");
+    fireEvent.click(screen.getByRole("tab", { name: "Transcript" }));
     expect(await screen.findByText("Launch is next week.")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("tab", { name: "Tasks" }));
     expect(await screen.findByText("No tasks available.")).toBeInTheDocument();
     expect(meetingApi.listTasks).toHaveBeenCalledWith("meeting-1");
+  });
+
+  it("supports arrow and Home/End keyboard behavior for the section tabs", async () => {
+    renderPage();
+    const summaryTab = await screen.findByRole("tab", { name: "Summary" });
+    fireEvent.keyDown(summaryTab, { key: "ArrowRight" });
+    const tasksTab = screen.getByRole("tab", { name: "Tasks" });
+    expect(tasksTab).toHaveFocus();
+    expect(tasksTab).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(tasksTab, { key: "End" });
+    const followupTab = screen.getByRole("tab", { name: "Follow-up" });
+    expect(followupTab).toHaveFocus();
+    expect(followupTab).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(followupTab, { key: "Home" });
+    expect(summaryTab).toHaveFocus();
+    expect(summaryTab).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("returns to the meeting-library page the user came from", async () => {
+    vi.mocked(meetingApi.list).mockResolvedValue({ items: [{
+      id: "m2", title: "Planning follow-up", scheduled_at: null, status: "ready", processing_status: "running",
+      created_at: "2026-10-20T10:00:00Z", updated_at: "2026-10-20T10:00:00Z",
+    }], pagination: { page: 2, page_size: 20, total: 21, total_pages: 2 } });
+    render(<MemoryRouter initialEntries={[{ pathname: "/meetings/meeting-1", state: { fromMeetingLibrary: { page: 2, query: "planning", processingFilter: "running" } } }]}>
+      <Routes>
+        <Route path="/meetings/:meetingId" element={<MeetingDetailsPage />} />
+        <Route path="/meetings" element={<MeetingsPage />} />
+      </Routes>
+    </MemoryRouter>);
+    expect(await screen.findByRole("heading", { name: "Planning" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: "Meeting library" }));
+    expect(await screen.findByText("Planning follow-up")).toBeInTheDocument();
+    expect(screen.getByRole("searchbox", { name: "Search meeting titles on this page" })).toHaveValue("planning");
+    expect(screen.getByLabelText("Processing")).toHaveValue("running");
+    expect(meetingApi.list).toHaveBeenCalledWith(2, 20);
+  });
+
+  it("preserves transcript segment text while improving speaker and timestamp hierarchy", async () => {
+    const exactText = "First line, unchanged.\n  Continuation & punctuation!";
+    vi.mocked(meetingApi.getTranscript).mockResolvedValue({
+      id: "t1", meeting_id: "meeting-1", segments: [{ index: 0, speaker: "Sam", text: exactText, start_ms: 3_661_000, end_ms: 3_665_000 }],
+      language: "en", created_at: "2026-10-20T10:00:00Z", updated_at: "2026-10-20T10:00:00Z",
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("tab", { name: "Transcript" }));
+    const transcriptText = await screen.findByText((_, element) => element?.classList.contains("transcript-text") ?? false);
+    expect(transcriptText.textContent).toBe(exactText);
+    expect(screen.getByText("Sam")).toBeInTheDocument();
+    expect(screen.getByText("1:01:01–1:01:05")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Transcript segments" })).toBeInTheDocument();
   });
 
   it("shows a graceful empty state for a missing optional summary", async () => {
@@ -44,12 +103,35 @@ describe("MeetingDetailsPage", () => {
     expect(await screen.findByText("No summary available.")).toBeInTheDocument();
   });
 
+  it("shows follow-up draft text safely and requires recipient confirmation", async () => {
+    vi.mocked(meetingApi.listFollowups).mockResolvedValue({
+      items: [{
+        id: "followup-1", meeting_id: "meeting-1", subject: "Launch follow-up",
+        body_html: "<p>Hello <strong>team</strong> &amp; partners.</p><script>doNotRun()</script><img src=x onerror=alert(1)>",
+        recipients: ["suggested@example.test"], status: "draft", scheduled_at: null,
+        sent_at: null, created_at: "2026-10-20T10:00:00Z",
+      }],
+      pagination: { page: 1, page_size: 20, total: 1, total_pages: 1 },
+    });
+
+    const { container } = renderPage();
+    fireEvent.click(await screen.findByRole("tab", { name: "Follow-up" }));
+
+    expect(await screen.findByText("Launch follow-up")).toBeInTheDocument();
+    expect(screen.getByRole("note", { name: "Draft message" })).toHaveTextContent("Hello team & partners.");
+    expect(screen.getByText("Suggested recipients — confirm before sending:")).toBeInTheDocument();
+    expect(screen.getByText("suggested@example.test")).toBeInTheDocument();
+    expect(container.querySelector("script, img")).toBeNull();
+    expect(screen.getByRole("note", { name: "Draft message" })).not.toHaveTextContent("doNotRun");
+    expect(screen.getByText("Draft message")).toBeInTheDocument();
+  });
+
   it("shows loading and retries section failures", async () => {
     vi.mocked(meetingApi.listTasks).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(page);
     renderPage();
     fireEvent.click(await screen.findByRole("tab", { name: "Tasks" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Unable to load this section");
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("No tasks available.")).toBeInTheDocument();
   });
 
@@ -62,13 +144,58 @@ describe("MeetingDetailsPage", () => {
 
   it("shows and conservatively polls an actual running job status", async () => {
     vi.useFakeTimers();
-    vi.mocked(meetingApi.getProcessingStatus).mockResolvedValue({ meeting_id: "meeting-1", status: "running", updated_at: "2026-10-20T10:00:00Z", completed_at: null });
+    vi.mocked(meetingApi.getProcessingStatus).mockResolvedValue({ meeting_id: "meeting-1", status: "running", updated_at: "2026-10-20T10:00:00Z", completed_at: null, indexing_status: null, indexing_updated_at: null, indexing_completed_at: null });
     renderPage();
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(screen.getByText("running")).toBeInTheDocument();
     expect(meetingApi.getProcessingStatus).toHaveBeenCalledTimes(1);
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(meetingApi.getProcessingStatus).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it("shows the persisted current-transcript indexing state and polls while it is running", async () => {
+    vi.useFakeTimers();
+    vi.mocked(meetingApi.getProcessingStatus).mockResolvedValue({
+      meeting_id: "meeting-1", status: "completed", updated_at: null, completed_at: null,
+      indexing_status: "running", indexing_updated_at: "2026-10-20T10:01:00Z", indexing_completed_at: null,
+    });
+    renderPage();
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(screen.getByText("running")).toBeInTheDocument();
+    expect(screen.getAllByText("Transcript indexing")[0].closest(".processing-indicator")).toHaveTextContent("running");
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(meetingApi.getProcessingStatus).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it.each(["failed", "superseded"] as const)("displays terminal indexing state %s without polling", async (indexingStatus) => {
+    vi.useFakeTimers();
+    vi.mocked(meetingApi.getProcessingStatus).mockResolvedValue({
+      meeting_id: "meeting-1", status: "completed", updated_at: null, completed_at: null,
+      indexing_status: indexingStatus, indexing_updated_at: null, indexing_completed_at: "2026-10-20T10:01:00Z",
+    });
+    renderPage();
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(screen.getAllByText("Transcript indexing")[0].closest(".processing-indicator")).toHaveTextContent(indexingStatus);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(meetingApi.getProcessingStatus).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it("shows terminal AI failure and stops status polling", async () => {
+    vi.useFakeTimers();
+    vi.mocked(meetingApi.getProcessingStatus).mockResolvedValue({
+      meeting_id: "meeting-1", status: "failed", updated_at: "2026-10-20T10:00:00Z", completed_at: "2026-10-20T10:02:00Z",
+      indexing_status: "completed", indexing_updated_at: null, indexing_completed_at: "2026-10-20T10:02:00Z",
+    });
+    const { container } = renderPage();
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(screen.getAllByText("AI processing")[0].closest(".processing-indicator")).toHaveTextContent("failed");
+    expect(screen.getAllByText("Transcript indexing")[0].closest(".processing-indicator")).toHaveTextContent("completed");
+    expect(container).not.toHaveTextContent(/\d+%/);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(meetingApi.getProcessingStatus).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
   });
 });

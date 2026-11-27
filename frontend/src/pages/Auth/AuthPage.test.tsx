@@ -59,6 +59,11 @@ describe("authentication pages and routing", () => {
     await user.type(screen.getByLabelText("Password"), "passphrase");
     await user.click(screen.getByRole("button", { name: "Sign in" }));
     expect(await screen.findByRole("heading", { name: "Protected dashboard" })).toBeInTheDocument();
+    const navigation = screen.getByRole("navigation", { name: "Main navigation" });
+    expect(screen.getByRole("link", { name: "Add transcript" })).toHaveAttribute("href", "/upload");
+    expect(navigation).toContainElement(screen.getByRole("link", { name: "Add transcript" }));
+    expect(screen.getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Skip to content" })).toHaveAttribute("href", "#main-content");
     expect(mockedAuthApi.login).toHaveBeenCalledWith("person@example.com", "passphrase");
     expect(mockedAuthApi.me).toHaveBeenCalledOnce();
   });
@@ -74,6 +79,23 @@ describe("authentication pages and routing", () => {
     expect(screen.getByRole("button", { name: "Please wait…" })).toBeDisabled();
     rejectLogin(new Error("Invalid email or password."));
     expect(await screen.findByRole("alert")).toHaveTextContent("Authentication failed");
+  });
+
+  it("supports keyboard-accessible password visibility without changing the submitted value", async () => {
+    const user = userEvent.setup();
+    mockedAuthApi.login.mockResolvedValue({ access_token: "access", refresh_token: "refresh", token_type: "bearer" });
+    mockedAuthApi.me.mockResolvedValue(userProfile);
+    renderAt("/login");
+    await user.type(screen.getByLabelText("Email"), "person@example.com");
+    const password = screen.getByLabelText("Password");
+    await user.type(password, "private-passphrase");
+    expect(password).toHaveAttribute("type", "password");
+    await user.click(screen.getByRole("button", { name: "Show password" }));
+    expect(password).toHaveAttribute("type", "text");
+    expect(screen.getByRole("button", { name: "Hide password" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByRole("heading", { name: "Protected dashboard" });
+    expect(mockedAuthApi.login).toHaveBeenCalledWith("person@example.com", "private-passphrase");
   });
 
   it("enforces the signup password minimum and submits only supported fields", async () => {

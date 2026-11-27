@@ -7,6 +7,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from backend.tests.integration_target_safety import validate_postgres_target
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from pydantic import ValidationError
@@ -338,10 +339,17 @@ class PostgresIntegrationTestCase(unittest.TestCase):
         from shared.database.session import init_database
 
         settings = get_base_settings()
+        test_database_url, _ = validate_postgres_target(
+            test_url=os.environ.get("POSTGRES_INTEGRATION_TEST_DATABASE_URL"),
+            application_url=os.environ.get("DATABASE_URL"),
+            expected_host=os.environ.get("POSTGRES_TEST_EXPECTED_HOST"),
+            expected_port=os.environ.get("POSTGRES_TEST_EXPECTED_PORT"),
+            expected_database=os.environ.get("POSTGRES_TEST_EXPECTED_DATABASE"),
+        )
 
         async def run() -> bool:
             await init_database(
-                settings.database_url,
+                test_database_url,
                 pool_size=settings.database_pool_size,
                 max_overflow=settings.database_max_overflow,
                 pool_timeout=settings.database_pool_timeout,

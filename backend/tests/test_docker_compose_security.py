@@ -40,6 +40,47 @@ class DockerComposeSecurityTestCase(unittest.TestCase):
                 self.assertNotIn("env_file:", service)
                 self.assertNotIn("INTERNAL_PRINCIPAL_PRIVATE_KEY:", service)
 
+    def test_outbox_dispatcher_uses_meeting_auth_without_worker_signing_keys(self) -> None:
+        dispatcher = _service_block(self.compose, "outbox-dispatcher")
+        worker = _service_block(self.compose, "worker-service")
+
+        self.assertIn("OUTBOX_PUBLICATION_AUTH_PRIVATE_KEY:", dispatcher)
+        self.assertIn('command: ["python", "-m", "app.outbox_dispatcher"]', dispatcher)
+        self.assertIn("healthcheck:\n      disable: true", dispatcher)
+        self.assertNotIn("BACKGROUND_JOB_SIGNING_PRIVATE_KEY:", dispatcher)
+        self.assertNotIn("OUTBOX_PUBLICATION_AUTH_PRIVATE_KEY:", worker)
+        self.assertNotIn("OUTBOX_PUBLICATION_AUTH_PRIVATE_KEY:", self.compose.split("services:", 1)[0])
+
+    def test_search_service_defaults_to_local_ollama_embedding_configuration(self) -> None:
+        search = _service_block(self.compose, "search-service")
+
+        self.assertIn("EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-ollama}", search)
+        self.assertIn(
+            "QDRANT_COLLECTION_NAME: ${QDRANT_COLLECTION_NAME:-meeting_chunks_qwen3_v1}",
+            search,
+        )
+        self.assertIn(
+            "EMBEDDING_MODEL: ${EMBEDDING_MODEL:-qwen3-embedding:0.6b}", search
+        )
+        self.assertIn("EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1024}", search)
+        self.assertIn(
+            "EMBEDDING_MODEL_DIGEST: ${EMBEDDING_MODEL_DIGEST:-sha256:ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d}",
+            search,
+        )
+        self.assertIn(
+            "OLLAMA_BASE_URL: ${OLLAMA_DOCKER_BASE_URL:-http://host.docker.internal:11434}",
+            search,
+        )
+
+    def test_worker_and_search_receive_only_the_ai_job_verification_public_key(self) -> None:
+        search = _service_block(self.compose, "search-service")
+        worker = _service_block(self.compose, "worker-service")
+        ai = _service_block(self.compose, "ai-service")
+        for block in (search, worker):
+            self.assertIn("BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY:", block)
+            self.assertNotIn("BACKGROUND_JOB_SIGNING_PRIVATE_KEY:", block)
+        self.assertIn("BACKGROUND_JOB_SIGNING_PRIVATE_KEY:", ai)
+
 
 if __name__ == "__main__":
     unittest.main()

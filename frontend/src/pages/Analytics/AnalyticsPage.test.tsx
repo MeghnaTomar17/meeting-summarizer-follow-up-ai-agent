@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import AnalyticsPage from "./index";
 import { analyticsApi } from "../../services/analyticsApi";
 
@@ -8,6 +9,8 @@ vi.mock("../../services/analyticsApi", () => ({
     getOverview: vi.fn(),
     getTrends: vi.fn(),
     getTaskCompletionTrends: vi.fn(),
+    getRecurringBlockers: vi.fn(),
+    getSpeakerParticipation: vi.fn(),
   },
 }));
 
@@ -41,11 +44,15 @@ const trends = {
   ],
 };
 const taskCompletion = { available: false as const, reason: "No completion timestamp or status-transition history is recorded." };
+const blockers = { recurring_blockers: [{ group_id: "a".repeat(64), description: "Approval delays", meeting_count: 2, evidence_count: 2, evidence_truncated: false, evidence: [{ meeting_id: "meeting-1", insight_id: "insight-1", title: "Planning", description: "Approval waiting", insight_created_at: "2026-10-11T00:00:00Z" }] }] };
+const speakers = { total_transcripts: 1, truncated: false, meetings: [{ meeting_id: "meeting-1", transcript_id: "transcript-1", segment_count: 8, unknown_speaker_segment_count: 1, speakers: [{ speaker: "Sam", segment_count: 4 }, { speaker: "Riya", segment_count: 3 }], speakers_truncated: false }] };
 
 function resolveAnalytics() {
   vi.mocked(analyticsApi.getOverview).mockResolvedValue(overview);
   vi.mocked(analyticsApi.getTrends).mockResolvedValue(trends);
   vi.mocked(analyticsApi.getTaskCompletionTrends).mockResolvedValue(taskCompletion);
+  vi.mocked(analyticsApi.getRecurringBlockers).mockResolvedValue(blockers);
+  vi.mocked(analyticsApi.getSpeakerParticipation).mockResolvedValue(speakers);
 }
 
 describe("AnalyticsPage", () => {
@@ -53,26 +60,33 @@ describe("AnalyticsPage", () => {
 
   it("maps weekly meetings, decisions, current task counts, unavailable history, and exact topic totals", async () => {
     resolveAnalytics();
-    render(<AnalyticsPage />);
+    render(<MemoryRouter><AnalyticsPage /></MemoryRouter>);
 
-    expect(await screen.findByRole("img", { name: /Meetings per week\. 2026-10-05: 2, 2026-10-12: 0, 2026-10-19: 1/ })).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: /Meeting frequency\. 2026-10-05: 2, 2026-10-12: 0, 2026-10-19: 1/ })).toBeInTheDocument();
     expect(screen.getByRole("img", { name: /Decisions over time\. 2026-10-05: 1, 2026-10-12: 3, 2026-10-19: 0/ })).toBeInTheDocument();
-    expect(screen.getByRole("img", { name: /Open versus completed tasks\. Open \(including in progress\): 3, Completed: 5/ })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Tasks completed over time" })).toBeInTheDocument();
-    expect(screen.getByText(/Historical completion events are not currently recorded/)).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: /Current task status\. Open: 3, Completed: 5/ })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Task completion over time" })).toBeInTheDocument();
+    expect(screen.getByText(/does not persist completion timestamps/)).toBeInTheDocument();
     expect(screen.getByText(/No completion timestamp or status-transition history/)).toBeInTheDocument();
     expect(screen.getByRole("img", { name: /Recurring topics\. Hiring: 3, Budget: 1/ })).toBeInTheDocument();
     expect(screen.getByText(/Exact normalized topic strings/)).toBeInTheDocument();
+    expect(screen.getByText("Approval delays")).toBeInTheDocument();
+    expect(screen.getByText("Sam")).toBeInTheDocument();
+    expect(screen.getByText("8 segments · 1 without a speaker label")).toBeInTheDocument();
     expect(analyticsApi.getOverview).toHaveBeenCalledTimes(1);
     expect(analyticsApi.getTrends).toHaveBeenCalledTimes(1);
     expect(analyticsApi.getTaskCompletionTrends).toHaveBeenCalledTimes(1);
+    expect(analyticsApi.getRecurringBlockers).toHaveBeenCalledTimes(1);
+    expect(analyticsApi.getSpeakerParticipation).toHaveBeenCalledTimes(1);
   });
 
   it("shows loading, then a readable empty-data state", async () => {
     vi.mocked(analyticsApi.getOverview).mockReturnValue(new Promise(() => undefined));
     vi.mocked(analyticsApi.getTrends).mockReturnValue(new Promise(() => undefined));
     vi.mocked(analyticsApi.getTaskCompletionTrends).mockReturnValue(new Promise(() => undefined));
-    const view = render(<AnalyticsPage />);
+    vi.mocked(analyticsApi.getRecurringBlockers).mockReturnValue(new Promise(() => undefined));
+    vi.mocked(analyticsApi.getSpeakerParticipation).mockReturnValue(new Promise(() => undefined));
+    const view = render(<MemoryRouter><AnalyticsPage /></MemoryRouter>);
     expect(screen.getByRole("status")).toHaveTextContent("Loading analytics");
     view.unmount();
 
@@ -81,7 +95,9 @@ describe("AnalyticsPage", () => {
       decision_trends: [], meeting_frequency: [], topic_trends: [],
     });
     vi.mocked(analyticsApi.getTaskCompletionTrends).mockResolvedValue(taskCompletion);
-    render(<AnalyticsPage />);
+    vi.mocked(analyticsApi.getRecurringBlockers).mockResolvedValue({ recurring_blockers: [] });
+    vi.mocked(analyticsApi.getSpeakerParticipation).mockResolvedValue({ total_transcripts: 0, truncated: false, meetings: [] });
+    render(<MemoryRouter><AnalyticsPage /></MemoryRouter>);
     expect(await screen.findByText("No meeting activity in the returned weekly window.")).toBeInTheDocument();
     expect(screen.getByText("No open or completed tasks are currently recorded.")).toBeInTheDocument();
     expect(screen.getByText("No decisions in the returned weekly window.")).toBeInTheDocument();
@@ -92,18 +108,22 @@ describe("AnalyticsPage", () => {
     vi.mocked(analyticsApi.getOverview).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(overview);
     vi.mocked(analyticsApi.getTrends).mockResolvedValue(trends);
     vi.mocked(analyticsApi.getTaskCompletionTrends).mockResolvedValue(taskCompletion);
-    render(<AnalyticsPage />);
+    vi.mocked(analyticsApi.getRecurringBlockers).mockResolvedValue(blockers);
+    vi.mocked(analyticsApi.getSpeakerParticipation).mockResolvedValue(speakers);
+    render(<MemoryRouter><AnalyticsPage /></MemoryRouter>);
     fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-    expect(await screen.findByRole("heading", { name: "Meetings per week" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Meeting frequency" })).toBeInTheDocument();
     expect(analyticsApi.getOverview).toHaveBeenCalledTimes(2);
   });
 
   it("refreshes all analytics endpoints", async () => {
     resolveAnalytics();
-    render(<AnalyticsPage />);
+    render(<MemoryRouter><AnalyticsPage /></MemoryRouter>);
     fireEvent.click(await screen.findByRole("button", { name: "Refresh" }));
     expect(analyticsApi.getOverview).toHaveBeenCalledTimes(2);
     expect(analyticsApi.getTrends).toHaveBeenCalledTimes(2);
     expect(analyticsApi.getTaskCompletionTrends).toHaveBeenCalledTimes(2);
+    expect(analyticsApi.getRecurringBlockers).toHaveBeenCalledTimes(2);
+    expect(analyticsApi.getSpeakerParticipation).toHaveBeenCalledTimes(2);
   });
 });

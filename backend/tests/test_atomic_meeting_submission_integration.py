@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import subprocess
@@ -20,6 +21,7 @@ TESTS_ROOT = Path(__file__).resolve().parent
 if str(TESTS_ROOT) not in sys.path:
     sys.path.insert(0, str(TESTS_ROOT))
 from meeting_service_test_support import prepare_meeting_service_imports
+from backend.tests.integration_target_safety import validate_postgres_target
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1].parent
 BACKEND_ROOT = REPOSITORY_ROOT / "backend"
@@ -29,26 +31,21 @@ for path in (BACKEND_ROOT, MEETING_ROOT):
         sys.path.insert(0, str(path))
 
 
-def _validate_test_database_url(configured: str | None, normal: str | None) -> tuple[str, str]:
-    if not configured:
-        raise ValueError("ATOMIC_MEETING_SUBMISSION_TEST_DATABASE_URL is required; no fallback is permitted.")
-    try:
-        parsed = make_url(configured)
-    except Exception as error:
-        raise ValueError("The atomic-submission test database URL is invalid.") from error
-    database_name = parsed.database or ""
-    if parsed.get_backend_name() != "postgresql":
-        raise ValueError("The atomic-submission test database must use PostgreSQL.")
-    if not database_name.endswith("_disposable_test"):
-        raise ValueError("The atomic-submission test database name must end in _disposable_test.")
-    if normal:
-        try:
-            normal_database = make_url(normal).database
-        except Exception:
-            normal_database = None
-        if normal_database == database_name:
-            raise ValueError("The atomic-submission test database must differ from DATABASE_URL.")
-    return configured, database_name
+def _validate_test_database_url(
+    configured: str | None,
+    normal: str | None,
+    expected_host: str | None,
+    expected_port: str | None,
+    expected_database: str | None,
+) -> tuple[str, str]:
+    url, identity = validate_postgres_target(
+        test_url=configured,
+        application_url=normal,
+        expected_host=expected_host,
+        expected_port=expected_port,
+        expected_database=expected_database,
+    )
+    return url, identity.database
 
 
 def _safe_alembic_error(result: subprocess.CompletedProcess[str], database_url: str) -> str:
@@ -172,16 +169,33 @@ def _run_immediate_coroutine(coroutine):
 
 class AtomicMeetingSubmissionSafetyTestCase(unittest.TestCase):
     def test_database_url_is_explicit_and_disposable(self) -> None:
-        with self.assertRaisesRegex(ValueError, "no fallback"):
-            _validate_test_database_url(None, "postgresql://host/ordinary")
-        with self.assertRaisesRegex(ValueError, "end in _disposable_test"):
+        valid = {
+            "normal": "postgresql://app-host:5432/app_db",
+            "expected_host": "test-host",
+            "expected_port": "5544",
+            "expected_database": "atomic_disposable_test",
+        }
+        with self.assertRaisesRegex(ValueError, "required"):
+            _validate_test_database_url(None, **valid)
+        with self.assertRaisesRegex(ValueError, "_disposable_test"):
             _validate_test_database_url(
-                "postgresql://user:secret@host/ordinary", None
+                "postgresql://user:secret@test-host:5544/ordinary", **valid
             )
-        with self.assertRaisesRegex(ValueError, "must differ"):
+        with self.assertRaisesRegex(ValueError, "operator-approved"):
             _validate_test_database_url(
-                "postgresql://host/project_disposable_test",
-                "postgresql://other/project_disposable_test",
+                "postgresql://test-host:5544/other_disposable_test", **valid
+            )
+        with self.assertRaisesRegex(ValueError, "DATABASE_URL is malformed"):
+            _validate_test_database_url(
+                "postgresql://test-host:5544/atomic_disposable_test",
+                "not-a-url", valid["expected_host"], valid["expected_port"],
+                valid["expected_database"],
+            )
+        with self.assertRaisesRegex(ValueError, "must differ from DATABASE_URL"):
+            _validate_test_database_url(
+                "postgresql://test-host:5544/atomic_disposable_test",
+                "postgresql://test-host:5544/atomic_disposable_test",
+                valid["expected_host"], valid["expected_port"], valid["expected_database"],
             )
 
     def test_alembic_error_reports_migration_detail_without_credentials(self) -> None:
@@ -251,6 +265,9 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
             self.database_url, database_name = _validate_test_database_url(
                 os.environ.get("ATOMIC_MEETING_SUBMISSION_TEST_DATABASE_URL"),
                 os.environ.get("DATABASE_URL"),
+                os.environ.get("POSTGRES_TEST_EXPECTED_HOST"),
+                os.environ.get("POSTGRES_TEST_EXPECTED_PORT"),
+                os.environ.get("POSTGRES_TEST_EXPECTED_DATABASE"),
             )
             self.test_database_name = database_name
         except ValueError as error:
@@ -261,8 +278,11 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
             async with self.engine.connect() as connection:
                 await _assert_clean_disposable_database(connection, database_name)
 
-            self._alembic("upgrade", "0006_processing_jobs")
             self.migration_started = True
+            # Mark before invoking Alembic: a failed command may have applied
+            # only part of the chain, and cleanup is confined to the validated
+            # disposable target.
+            self._alembic("upgrade", "0006_processing_jobs")
             self.user_ids = [uuid.uuid4(), uuid.uuid4()]
             async with self.engine.begin() as connection:
                 for index, user_id in enumerate(self.user_ids):
@@ -384,6 +404,7 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
         from shared.database.models.meeting_submission_idempotency import MeetingSubmissionIdempotency
         from shared.database.models.processing_job import ProcessingJobRecord
         from shared.database.models.transcript import Transcript
+        from shared.database.models.transcript_index_job import TranscriptIndexJobRecord
         from shared.exceptions.common import ConflictError, ForbiddenError, ValidationError
 
         owner_a, owner_b = self.user_ids
@@ -394,10 +415,26 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
         async with self.sessions() as session:
             persisted = [
                 await session.scalar(select(func.count()).select_from(model))
-                for model in (Meeting, Transcript, ProcessingJobRecord, MeetingSubmissionIdempotency, JobOutboxEvent)
+                for model in (
+                    Meeting,
+                    Transcript,
+                    ProcessingJobRecord,
+                    MeetingSubmissionIdempotency,
+                    JobOutboxEvent,
+                    TranscriptIndexJobRecord,
+                )
             ]
-            self.assertEqual(persisted, [1, 1, 1, 1, 1])
-            outbox = await session.scalar(select(JobOutboxEvent))
+            self.assertEqual(persisted, [1, 1, 1, 1, 2, 1])
+            initial_index_job = await session.scalar(select(TranscriptIndexJobRecord))
+            self.assertEqual(initial_index_job.meeting_id, initial.meeting_id)
+            self.assertEqual(initial_index_job.transcript_id, initial.transcript_id)
+            self.assertEqual(initial_index_job.owner_id, owner_a)
+            self.assertEqual(initial_index_job.status, "pending")
+            outbox = await session.scalar(
+                select(JobOutboxEvent).where(
+                    JobOutboxEvent.event_type == "ai.processing.requested.v1"
+                )
+            )
             self.assertEqual(outbox.status, "pending")
             self.assertEqual(outbox.payload["transcript_id"], str(initial.transcript_id))
             first_job_id = outbox.job_id
@@ -405,6 +442,15 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
             self.assertIsNotNone(job)
             self.assertEqual(outbox.job_id, job.job_id)
             self.assertEqual(job.owner_id, owner_a)
+            indexing_event = await session.scalar(
+                select(JobOutboxEvent).where(
+                    JobOutboxEvent.event_type == "transcript.indexing.requested.v1"
+                )
+            )
+            self.assertEqual(indexing_event.transcript_index_job_id, initial_index_job.job_id)
+            self.assertEqual(indexing_event.payload["event_id"], str(indexing_event.id))
+            self.assertEqual(indexing_event.payload["schema_version"], 1)
+            self.assertNotIn("segments", indexing_event.payload)
 
         replay = await self._submit(first_payload, owner_a, "request-001")
         self.assertEqual(replay, initial)
@@ -419,7 +465,14 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
         async with self.sessions() as session:
             before_failed = [
                 await session.scalar(select(func.count()).select_from(model))
-                for model in (Meeting, Transcript, ProcessingJobRecord, MeetingSubmissionIdempotency, JobOutboxEvent)
+                for model in (
+                    Meeting,
+                    Transcript,
+                    ProcessingJobRecord,
+                    MeetingSubmissionIdempotency,
+                    JobOutboxEvent,
+                    TranscriptIndexJobRecord,
+                )
             ]
         malformed = self._payload(org_a)
         malformed = malformed.model_copy(
@@ -430,7 +483,14 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
         async with self.sessions() as session:
             after_failed = [
                 await session.scalar(select(func.count()).select_from(model))
-                for model in (Meeting, Transcript, ProcessingJobRecord, MeetingSubmissionIdempotency, JobOutboxEvent)
+                for model in (
+                    Meeting,
+                    Transcript,
+                    ProcessingJobRecord,
+                    MeetingSubmissionIdempotency,
+                    JobOutboxEvent,
+                    TranscriptIndexJobRecord,
+                )
             ]
             self.assertEqual(after_failed, before_failed)
             self.assertIsNone(
@@ -475,6 +535,20 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
             )
             self.assertEqual([row.revision_number for row in revisions], [1, 2])
             self.assertEqual(revisions[0].segments[0]["text"], "Review the launch plan.")
+            index_jobs = list(
+                (
+                    await session.scalars(
+                        select(TranscriptIndexJobRecord)
+                        .where(TranscriptIndexJobRecord.meeting_id == initial.meeting_id)
+                        .order_by(TranscriptIndexJobRecord.created_at)
+                    )
+                ).all()
+            )
+            self.assertEqual(len(index_jobs), 2)
+            self.assertEqual(index_jobs[0].transcript_id, revisions[0].id)
+            self.assertEqual(index_jobs[0].status, "superseded")
+            self.assertEqual(index_jobs[1].transcript_id, revisions[1].id)
+            self.assertEqual(index_jobs[1].status, "pending")
             processing_job = await session.get(ProcessingJobRecord, first_job_id)
             self.assertEqual(processing_job.transcript_id, revisions[0].id)
 
@@ -489,7 +563,7 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
             matching_meeting = await session.get(Meeting, concurrent[0].meeting_id)
             self.assertIsNotNone(matching_meeting)
             self.assertEqual(matching_meeting.title, "Concurrent submission")
-            for model in (Transcript, ProcessingJobRecord):
+            for model in (Transcript, ProcessingJobRecord, TranscriptIndexJobRecord):
                 self.assertEqual(
                     await session.scalar(
                         select(func.count()).select_from(model).where(
@@ -514,8 +588,454 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
                 1,
             )
 
-    async def test_outbox_claim_is_bounded_eligible_and_concurrency_safe(self) -> None:
+    async def test_transcript_index_outbox_registration_is_stable_and_revision_bound(self) -> None:
+        from sqlalchemy import func, select
+
+        from app.repositories.meeting_repository import MeetingRepository
+        from app.repositories.transcript_repository import TranscriptRepository
+        from app.services.meeting_service import MeetingService
+        from shared.database.models.job_outbox_event import JobOutboxEvent
+        from shared.database.models.transcript_index_cleanup_job import TranscriptIndexCleanupJobRecord
+        from shared.database.models.transcript_index_job import TranscriptIndexJobRecord
+        from shared.schemas.transcript import TranscriptSegment
+
+        owner_id = self.user_ids[0]
+        organization_id = self.organization_ids[owner_id]
+        payload = self._payload(organization_id, "Indexing event stability")
+        first = await self._submit(payload, owner_id, "index-event-stable")
+        async with self.sessions() as session:
+            old_job = await session.scalar(
+                select(TranscriptIndexJobRecord).where(
+                    TranscriptIndexJobRecord.transcript_id == first.transcript_id
+                )
+            )
+            old_event = await session.scalar(
+                select(JobOutboxEvent).where(
+                    JobOutboxEvent.transcript_index_job_id == old_job.job_id
+                )
+            )
+            self.assertEqual(old_event.payload["event_id"], str(old_event.id))
+            self.assertEqual(old_event.job_id, old_job.job_id)
+            self.assertEqual(old_event.owner_id, owner_id)
+        replay = await self._submit(payload, owner_id, "index-event-stable")
+        self.assertEqual(replay, first)
+        async with self.sessions() as session:
+            count = await session.scalar(
+                select(func.count()).select_from(JobOutboxEvent).where(
+                    JobOutboxEvent.transcript_index_job_id == old_job.job_id
+                )
+            )
+            self.assertEqual(count, 1)
+            meeting_service = MeetingService(
+                session, MeetingRepository(session), TranscriptRepository(session)
+            )
+            new_revision = await meeting_service.replace_transcript(
+                str(first.meeting_id),
+                segments=[TranscriptSegment(index=0, text="A newer transcript revision.")],
+                language="en",
+                authenticated_user_id=owner_id,
+            )
+        async with self.sessions() as session:
+            old_job = await session.get(TranscriptIndexJobRecord, old_job.job_id)
+            self.assertEqual(old_job.status, "superseded")
+            new_job = await session.scalar(
+                select(TranscriptIndexJobRecord).where(
+                    TranscriptIndexJobRecord.transcript_id == new_revision.id
+                )
+            )
+            new_event = await session.scalar(
+                select(JobOutboxEvent).where(
+                    JobOutboxEvent.transcript_index_job_id == new_job.job_id
+                )
+            )
+            self.assertNotEqual(new_event.id, old_event.id)
+            self.assertEqual(new_event.payload["transcript_id"], new_revision.id)
+            self.assertNotIn("segments", new_event.payload)
+            cleanup_job = await session.scalar(
+                select(TranscriptIndexCleanupJobRecord).where(
+                    TranscriptIndexCleanupJobRecord.transcript_id
+                    == first.transcript_id
+                )
+            )
+            self.assertIsNotNone(cleanup_job)
+            self.assertEqual(cleanup_job.meeting_id, first.meeting_id)
+            self.assertEqual(cleanup_job.owner_id, owner_id)
+            self.assertEqual(cleanup_job.reason, "revision_superseded")
+            cleanup_event = await session.scalar(
+                select(JobOutboxEvent).where(
+                    JobOutboxEvent.cleanup_job_id == cleanup_job.job_id
+                )
+            )
+            self.assertIsNotNone(cleanup_event)
+            self.assertEqual(cleanup_event.status, "pending")
+            self.assertNotIn("owner_id", cleanup_event.payload)
+
+    async def test_meeting_tombstone_and_cleanup_job_event_commit_atomically(self) -> None:
         from sqlalchemy import select
+        from app.repositories.meeting_repository import MeetingRepository
+        from app.repositories.transcript_repository import TranscriptRepository
+        from app.services.meeting_service import MeetingService
+        from shared.database.models.job_outbox_event import JobOutboxEvent
+        from shared.database.models.meeting import Meeting
+        from shared.database.models.transcript_index_cleanup_job import TranscriptIndexCleanupJobRecord
+        from shared.database.models.transcript_index_job import TranscriptIndexJobRecord
+
+        owner_id = self.user_ids[0]
+        receipt = await self._submit(
+            self._payload(self.organization_ids[owner_id], "Tombstone cleanup"),
+            owner_id,
+            "meeting-cleanup-atomic",
+        )
+        async with self.sessions() as session:
+            service = MeetingService(
+                session, MeetingRepository(session), TranscriptRepository(session)
+            )
+            await service.delete_meeting(str(receipt.meeting_id), owner_id)
+
+        async with self.sessions() as session:
+            meeting = await session.get(Meeting, receipt.meeting_id)
+            self.assertIsNotNone(meeting.deleted_at)
+            index_job = await session.scalar(
+                select(TranscriptIndexJobRecord).where(
+                    TranscriptIndexJobRecord.meeting_id == receipt.meeting_id
+                )
+            )
+            self.assertEqual(index_job.status, "superseded")
+            self.assertIsNone(index_job.lease_token)
+            cleanup_job = await session.scalar(
+                select(TranscriptIndexCleanupJobRecord).where(
+                    TranscriptIndexCleanupJobRecord.meeting_id == receipt.meeting_id
+                )
+            )
+            self.assertEqual(cleanup_job.owner_id, owner_id)
+            self.assertEqual(cleanup_job.reason, "meeting_deleted")
+            self.assertIsNone(cleanup_job.transcript_id)
+            event = await session.scalar(
+                select(JobOutboxEvent).where(
+                    JobOutboxEvent.cleanup_job_id == cleanup_job.job_id
+                )
+            )
+            self.assertEqual(event.status, "pending")
+            self.assertEqual(event.payload["meeting_id"], str(receipt.meeting_id))
+            self.assertIsNone(event.payload["transcript_id"])
+
+    async def test_cleanup_claim_waits_for_publication_and_fences_expired_workers(self) -> None:
+        """PostgreSQL verifies cleanup lease persistence and stale-token fencing."""
+        from sqlalchemy import select
+
+        from app.repositories.transcript_index_cleanup_job_repository import (
+            TranscriptIndexCleanupDeferred,
+            TranscriptIndexCleanupJobRepository,
+        )
+        from app.repositories.meeting_repository import MeetingRepository
+        from app.repositories.transcript_repository import TranscriptRepository
+        from app.services.meeting_service import MeetingService
+        from shared.database.models.job_outbox_event import JobOutboxEvent
+        from shared.database.models.transcript_index_cleanup_job import (
+            TranscriptIndexCleanupJobRecord,
+        )
+        from shared.schemas.transcript_index_cleanup_job import (
+            TranscriptIndexCleanupEnvelope,
+        )
+
+        owner_id = self.user_ids[0]
+        receipt = await self._submit(
+            self._payload(self.organization_ids[owner_id], "Cleanup lease integration"),
+            owner_id,
+            "cleanup-lease-integration",
+        )
+        async with self.sessions() as session:
+            service = MeetingService(
+                session, MeetingRepository(session), TranscriptRepository(session)
+            )
+            await service.delete_meeting(str(receipt.meeting_id), owner_id)
+
+        async with self.sessions() as session:
+            cleanup_job = await session.scalar(
+                select(TranscriptIndexCleanupJobRecord).where(
+                    TranscriptIndexCleanupJobRecord.meeting_id == receipt.meeting_id
+                )
+            )
+            event = await session.scalar(
+                select(JobOutboxEvent).where(
+                    JobOutboxEvent.cleanup_job_id == cleanup_job.job_id
+                )
+            )
+            envelope = TranscriptIndexCleanupEnvelope.model_validate_json(
+                json.dumps(event.payload)
+            )
+            now = datetime.now(timezone.utc)
+            # Worker cannot claim an event until the dispatch relay committed
+            # the publication receipt.
+            repository = TranscriptIndexCleanupJobRepository(session)
+            deferred = await repository.claim(
+                envelope=envelope,
+                owner_id=owner_id,
+                now=now,
+                lease_token=uuid.uuid4(),
+                lease_seconds=30,
+            )
+            self.assertIsInstance(deferred, TranscriptIndexCleanupDeferred)
+            self.assertEqual(cleanup_job.attempt_count, 0)
+            event.status = "published"
+            event.published_at = now
+            await session.commit()
+
+        first_token = uuid.uuid4()
+        async with self.sessions() as session:
+            repository = TranscriptIndexCleanupJobRepository(session)
+            first_claim = await repository.claim(
+                envelope=envelope,
+                owner_id=owner_id,
+                now=now,
+                lease_token=first_token,
+                lease_seconds=30,
+            )
+            self.assertIsNotNone(first_claim)
+            self.assertEqual(first_claim.record.attempt_count, 1)
+            await session.commit()
+
+        async with self.sessions() as session:
+            repository = TranscriptIndexCleanupJobRepository(session)
+            competing_claim = await repository.claim(
+                envelope=envelope,
+                owner_id=owner_id,
+                now=now + timedelta(seconds=1),
+                lease_token=uuid.uuid4(),
+                lease_seconds=30,
+            )
+            self.assertIsInstance(competing_claim, TranscriptIndexCleanupDeferred)
+
+        second_token = uuid.uuid4()
+        reclaim_time = now + timedelta(seconds=31)
+        async with self.sessions() as session:
+            repository = TranscriptIndexCleanupJobRepository(session)
+            second_claim = await repository.claim(
+                envelope=envelope,
+                owner_id=owner_id,
+                now=reclaim_time,
+                lease_token=second_token,
+                lease_seconds=30,
+            )
+            self.assertIsNotNone(second_claim)
+            self.assertEqual(second_claim.record.attempt_count, 2)
+            self.assertFalse(
+                await repository.complete(
+                    job_id=envelope.job_id,
+                    lease_token=first_token,
+                    completed_at=reclaim_time + timedelta(seconds=1),
+                )
+            )
+            self.assertTrue(
+                await repository.complete(
+                    job_id=envelope.job_id,
+                    lease_token=second_token,
+                    completed_at=reclaim_time + timedelta(seconds=1),
+                )
+            )
+            await session.commit()
+
+        async with self.sessions() as session:
+            completed = await session.get(TranscriptIndexCleanupJobRecord, envelope.job_id)
+            self.assertEqual(completed.status, "completed")
+            self.assertEqual(completed.attempt_count, 2)
+            self.assertIsNone(completed.lease_token)
+
+    async def test_reconciliation_reopens_due_index_and_expired_cleanup_publications(self) -> None:
+        """The guarded PostgreSQL path preserves identities and recovery state."""
+        from sqlalchemy import select
+        from app.repositories.meeting_repository import MeetingRepository
+        from app.repositories.transcript_repository import TranscriptRepository
+        from app.services.meeting_service import MeetingService
+        from app.services.transcript_work_reconciliation import (
+            TranscriptWorkReconciliationService,
+        )
+        from shared.database.models.job_outbox_event import JobOutboxEvent
+        from shared.database.models.transcript_index_cleanup_job import (
+            TranscriptIndexCleanupJobRecord,
+        )
+        from shared.database.models.transcript_index_job import TranscriptIndexJobRecord
+        from shared.schemas.transcript_indexing_job import transcript_indexing_event_id
+
+        owner_id = self.user_ids[0]
+        index_receipt = await self._submit(
+            self._payload(self.organization_ids[owner_id], "Reconcile due indexing"),
+            owner_id,
+            "reconcile-due-indexing",
+        )
+        cleanup_receipt = await self._submit(
+            self._payload(self.organization_ids[owner_id], "Reconcile cleanup"),
+            owner_id,
+            "reconcile-expired-cleanup",
+        )
+        async with self.sessions() as session:
+            await MeetingService(
+                session, MeetingRepository(session), TranscriptRepository(session)
+            ).delete_meeting(str(cleanup_receipt.meeting_id), owner_id)
+
+        now = datetime.now(timezone.utc)
+        async with self.sessions() as session:
+            index_job = await session.scalar(
+                select(TranscriptIndexJobRecord).where(
+                    TranscriptIndexJobRecord.transcript_id == index_receipt.transcript_id
+                )
+            )
+            index_event = await session.scalar(
+                select(JobOutboxEvent).where(
+                    JobOutboxEvent.transcript_index_job_id == index_job.job_id
+                )
+            )
+            cleanup_job = await session.scalar(
+                select(TranscriptIndexCleanupJobRecord).where(
+                    TranscriptIndexCleanupJobRecord.meeting_id == cleanup_receipt.meeting_id
+                )
+            )
+            cleanup_event = await session.scalar(
+                select(JobOutboxEvent).where(
+                    JobOutboxEvent.cleanup_job_id == cleanup_job.job_id
+                )
+            )
+            index_job.attempt_count = 1
+            index_job.status = "pending"
+            index_job.last_attempt_at = now - timedelta(minutes=1)
+            index_job.next_attempt_at = now - timedelta(seconds=1)
+            index_event.status = "published"
+            index_event.published_at = now - timedelta(minutes=1)
+            cleanup_job.attempt_count = 1
+            cleanup_job.status = "running"
+            cleanup_job.last_attempt_at = now - timedelta(minutes=1)
+            cleanup_job.lease_token = uuid.uuid4()
+            cleanup_job.lease_expires_at = now - timedelta(seconds=1)
+            cleanup_event.status = "published"
+            cleanup_event.published_at = now - timedelta(minutes=1)
+            await session.commit()
+
+        result = await TranscriptWorkReconciliationService(
+            self.sessions, clock=lambda: now
+        ).run_once(batch_size=2)
+        self.assertEqual(result.examined, 2)
+        self.assertEqual(result.indexing_requeued, 1)
+        self.assertEqual(result.cleanup_requeued, 1)
+
+        async with self.sessions() as session:
+            index_job = await session.get(TranscriptIndexJobRecord, index_job.job_id)
+            index_event = await session.get(JobOutboxEvent, index_event.id)
+            cleanup_job = await session.get(
+                TranscriptIndexCleanupJobRecord, cleanup_job.job_id
+            )
+            cleanup_event = await session.get(JobOutboxEvent, cleanup_event.id)
+            self.assertEqual(index_job.status, "pending")
+            self.assertEqual(index_event.status, "pending")
+            self.assertEqual(index_event.id, transcript_indexing_event_id(index_job.job_id))
+            self.assertIsNone(index_event.published_at)
+            self.assertEqual(cleanup_job.status, "running")
+            self.assertLessEqual(cleanup_job.lease_expires_at, now)
+            self.assertEqual(cleanup_event.status, "pending")
+            self.assertIsNone(cleanup_event.published_at)
+
+    async def test_reconciliation_candidate_query_uses_postgres_skip_locked(self) -> None:
+        """Two independent sessions cannot lock the same reconciliation row."""
+        from sqlalchemy import select
+        from app.repositories.transcript_work_reconciliation_repository import (
+            TranscriptWorkReconciliationRepository,
+        )
+        from shared.database.models.job_outbox_event import JobOutboxEvent
+        from shared.database.models.transcript_index_job import TranscriptIndexJobRecord
+
+        owner_id = self.user_ids[0]
+        receipt = await self._submit(
+            self._payload(self.organization_ids[owner_id], "Reconcile skip locked"),
+            owner_id,
+            "reconcile-skip-locked",
+        )
+        now = datetime.now(timezone.utc)
+        async with self.sessions() as setup_session:
+            job = await setup_session.scalar(
+                select(TranscriptIndexJobRecord).where(
+                    TranscriptIndexJobRecord.transcript_id == receipt.transcript_id
+                )
+            )
+            event = await setup_session.scalar(
+                select(JobOutboxEvent).where(
+                    JobOutboxEvent.transcript_index_job_id == job.job_id
+                )
+            )
+            job.status = "pending"
+            job.attempt_count = 1
+            job.last_attempt_at = now - timedelta(minutes=1)
+            job.next_attempt_at = now - timedelta(seconds=1)
+            event.status = "published"
+            event.published_at = now - timedelta(minutes=1)
+            await setup_session.commit()
+
+        async with self.sessions() as first_session:
+            async with first_session.begin():
+                first = await TranscriptWorkReconciliationRepository(
+                    first_session
+                )._indexing_candidates(
+                    now=now, batch_size=1, published_before=None
+                )
+                self.assertEqual(len(first), 1)
+                async with self.sessions() as second_session:
+                    async with second_session.begin():
+                        second = await TranscriptWorkReconciliationRepository(
+                            second_session
+                        )._indexing_candidates(
+                            now=now, batch_size=1, published_before=None
+                        )
+                        self.assertEqual(second, [])
+
+    async def test_cleanup_registration_rolls_back_with_failed_tombstone_update(self) -> None:
+        from unittest.mock import AsyncMock
+        from sqlalchemy import func, select
+        from app.repositories.meeting_repository import MeetingRepository
+        from app.repositories.transcript_repository import TranscriptRepository
+        from app.services.meeting_service import MeetingService
+        from shared.database.models.job_outbox_event import JobOutboxEvent
+        from shared.database.models.meeting import Meeting
+        from shared.database.models.transcript_index_cleanup_job import TranscriptIndexCleanupJobRecord
+
+        owner_id = self.user_ids[0]
+        receipt = await self._submit(
+            self._payload(self.organization_ids[owner_id], "Tombstone rollback"),
+            owner_id,
+            "meeting-cleanup-rollback",
+        )
+        with self.assertRaisesRegex(RuntimeError, "forced tombstone update failure"):
+            async with self.sessions() as session:
+                service = MeetingService(
+                    session, MeetingRepository(session), TranscriptRepository(session)
+                )
+
+                async def fail_update(_meeting):
+                    raise RuntimeError("forced tombstone update failure")
+
+                service._meeting_repository.update = AsyncMock(side_effect=fail_update)
+                await service.delete_meeting(str(receipt.meeting_id), owner_id)
+
+        async with self.sessions() as session:
+            meeting = await session.get(Meeting, receipt.meeting_id)
+            self.assertIsNone(meeting.deleted_at)
+            self.assertEqual(
+                await session.scalar(
+                    select(func.count()).select_from(TranscriptIndexCleanupJobRecord).where(
+                        TranscriptIndexCleanupJobRecord.meeting_id == receipt.meeting_id
+                    )
+                ),
+                0,
+            )
+            self.assertEqual(
+                await session.scalar(
+                    select(func.count()).select_from(JobOutboxEvent).where(
+                        JobOutboxEvent.event_type == "transcript.index.cleanup.requested.v1",
+                        JobOutboxEvent.payload["meeting_id"].as_string() == str(receipt.meeting_id),
+                    )
+                ),
+                0,
+            )
+
+    async def test_outbox_claim_is_bounded_eligible_and_concurrency_safe(self) -> None:
+        from sqlalchemy import select, update
 
         from app.repositories.job_outbox_repository import JobOutboxRepository
         from shared.database.models.job_outbox_event import JobOutboxEvent
@@ -532,6 +1052,7 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
             for submission in submissions:
                 event = await session.scalar(
                     select(JobOutboxEvent).where(
+                        JobOutboxEvent.event_type == "ai.processing.requested.v1",
                         JobOutboxEvent.payload["meeting_id"].as_string() == str(submission.meeting_id)
                     )
                 )
@@ -550,6 +1071,14 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
             event_by_meeting[submissions[index].meeting_id].id for index in (0, 1)
         }
         async with self.sessions() as session:
+            # Each submission also creates a transcript-index event. Park all
+            # rows first so this test controls the complete claimant candidate
+            # set instead of relying on incidental ordering.
+            await session.execute(
+                update(JobOutboxEvent).values(
+                    available_at=now + timedelta(days=30)
+                )
+            )
             future_row = await session.get(JobOutboxEvent, future_event.id)
             future_row.available_at = now + timedelta(hours=1)
             published_row = await session.get(JobOutboxEvent, published_event.id)
@@ -650,7 +1179,7 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
         self.assertEqual({event.attempt_count for event in concurrent}, {1})
 
     async def test_outbox_retry_backoff_permanent_stop_and_crash_exhaustion(self) -> None:
-        from sqlalchemy import select
+        from sqlalchemy import select, update
 
         from app.repositories.job_outbox_repository import JobOutboxRepository
         from shared.database.models.job_outbox_event import JobOutboxEvent
@@ -666,6 +1195,7 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
         async with self.sessions() as session:
             retry_event = await session.scalar(
                 select(JobOutboxEvent).where(
+                    JobOutboxEvent.event_type == "ai.processing.requested.v1",
                     JobOutboxEvent.payload["meeting_id"].as_string()
                     == str(retry_receipt.meeting_id)
                 )
@@ -674,6 +1204,15 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
         retry_job_id = retry_event.job_id
 
         now = datetime.now(timezone.utc)
+        async with self.sessions() as session:
+            await session.execute(
+                update(JobOutboxEvent)
+                .where(JobOutboxEvent.id != retry_event.id)
+                .values(available_at=now + timedelta(days=30))
+            )
+            retry_event_row = await session.get(JobOutboxEvent, retry_event.id)
+            retry_event_row.available_at = now - timedelta(seconds=1)
+            await session.commit()
         first_token = uuid.uuid4()
         async with self.sessions() as session:
             async with session.begin():
@@ -767,12 +1306,20 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
         async with self.sessions() as session:
             crashed = await session.scalar(
                 select(JobOutboxEvent).where(
+                    JobOutboxEvent.event_type == "ai.processing.requested.v1",
                     JobOutboxEvent.payload["meeting_id"].as_string()
                     == str(crashed_receipt.meeting_id)
                 )
             )
         self.assertIsNotNone(crashed)
         crashed_job_id = crashed.job_id
+        async with self.sessions() as session:
+            await session.execute(
+                update(JobOutboxEvent)
+                .where(JobOutboxEvent.id != crashed.id)
+                .values(available_at=now + timedelta(days=30))
+            )
+            await session.commit()
         expired_token = uuid.uuid4()
         async with self.sessions() as session:
             async with session.begin():
@@ -815,6 +1362,7 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
         async with self.sessions() as session:
             event = await session.scalar(
                 select(JobOutboxEvent).where(
+                    JobOutboxEvent.event_type == "ai.processing.requested.v1",
                     JobOutboxEvent.payload["meeting_id"].as_string() == str(receipt.meeting_id)
                 )
             )
@@ -913,6 +1461,7 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
             for submission in submissions:
                 event = await session.scalar(
                     select(JobOutboxEvent).where(
+                        JobOutboxEvent.event_type == "ai.processing.requested.v1",
                         JobOutboxEvent.payload["meeting_id"].as_string() == str(submission.meeting_id)
                     )
                 )
@@ -946,6 +1495,7 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
             for submission in submissions:
                 persisted = await session.scalar(
                     select(JobOutboxEvent).where(
+                        JobOutboxEvent.event_type == "ai.processing.requested.v1",
                         JobOutboxEvent.payload["meeting_id"].as_string() == str(submission.meeting_id)
                     )
                 )

@@ -149,15 +149,22 @@ def _ephemeral_private_key() -> str:
 
 @unittest.skipUnless(
     os.environ.get("RUN_REDIS_CELERY_INTEGRATION") == "1",
-    "Set RUN_REDIS_CELERY_INTEGRATION=1 and provide a reachable Redis server.",
+    "Set the Redis integration opt-in and explicit operator-approved target variables.",
 )
 class LiveRedisCeleryExecutionTests(unittest.TestCase):
     def test_real_worker_executes_signed_job_through_phase8_and_ai_pipeline(self):
         from redis import Redis
+        from backend.tests.integration_target_safety import validate_redis_target
 
         worker_settings_module = _import_worker_settings_module()
         settings = worker_settings_module.WorkerSettings()
-        broker_url = str(settings.celery_broker_url)
+        broker_url, _ = validate_redis_target(
+            integration_url=os.environ.get("REDIS_CELERY_INTEGRATION_URL"),
+            application_url=str(settings.celery_broker_url),
+            expected_host=os.environ.get("REDIS_CELERY_INTEGRATION_EXPECTED_HOST"),
+            expected_port=os.environ.get("REDIS_CELERY_INTEGRATION_EXPECTED_PORT"),
+            expected_database=os.environ.get("REDIS_CELERY_INTEGRATION_EXPECTED_DATABASE"),
+        )
         redis_client = Redis.from_url(
             broker_url,
             socket_connect_timeout=settings.celery_broker_socket_connect_timeout,

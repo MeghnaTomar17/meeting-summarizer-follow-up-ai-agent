@@ -120,9 +120,12 @@ class InMemoryQdrantClient:
             for point_id in points_selector.points:
                 target.pop(str(point_id), None)
         else:
-            selector = points_selector.filter.must[0]
+            selectors = points_selector.filter.must
             for point_id, point in list(target.items()):
-                if point.payload.get(selector.key) == selector.match.value:
+                if all(
+                    point.payload.get(selector.key) == selector.match.value
+                    for selector in selectors
+                ):
                     target.pop(point_id, None)
 
     async def query_points(self, collection_name, **kwargs):
@@ -325,7 +328,9 @@ class IndexingSearchFlowTests(unittest.IsolatedAsyncioTestCase):
         )
 
         # Meeting-scoped cleanup must not remove another meeting's points.
-        await self.repository.delete_meeting(meeting_a)
+        await self.repository.delete_meeting(
+            owner_id=self.owner_a, meeting_id=meeting_a
+        )
         after_delete = await self.search_request(self.owner_a, "budget project", top_k=10)
         self.assertEqual(
             {item["meeting_id"] for item in after_delete.json()["results"]},

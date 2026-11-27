@@ -110,6 +110,27 @@ class JobOutboxRepositoryTests(unittest.TestCase):
         self.assertEqual(session.flush_calls, 0)
         self.assertEqual(session.commit_calls, 0)
 
+    def test_cleanup_event_is_eligible_for_dedicated_typed_dispatch(self) -> None:
+        session, repository = self._repo(None)
+
+        self.assertIsNone(self._claim(repository))
+
+        compiled = session.statement.compile(dialect=postgresql.dialect())
+        self.assertIn("job_outbox_events.event_type IN", str(compiled))
+        self.assertTrue(
+            any(
+                isinstance(value, (list, tuple))
+                and "transcript.indexing.requested.v1" in value
+                for value in compiled.params.values()
+            )
+        )
+        event_type_values = [
+            value for value in compiled.params.values() if isinstance(value, list)
+        ]
+        self.assertTrue(
+            any("transcript.index.cleanup.requested.v1" in values for values in event_type_values)
+        )
+
     def test_direct_claim_and_failure_calls_cannot_exceed_approved_policy(self) -> None:
         from shared.jobs.outbox_policy import OutboxFailureCategory
 

@@ -216,11 +216,16 @@ class SearchVectorContractTests(unittest.TestCase):
 
     def test_search_configuration_defaults_and_invalid_values(self) -> None:
         settings = self.SearchSettings()
-        self.assertEqual(settings.qdrant_collection_name, "meeting_chunks")
+        self.assertEqual(settings.qdrant_collection_name, "meeting_chunks_qwen3_v1")
         self.assertEqual(settings.qdrant_distance_metric, "Cosine")
-        self.assertEqual(settings.embedding_provider, "openai")
-        self.assertEqual(settings.embedding_model, "text-embedding-3-small")
-        self.assertEqual(settings.embedding_dimensions, 1536)
+        self.assertEqual(settings.embedding_provider, "ollama")
+        self.assertEqual(settings.embedding_model, "qwen3-embedding:0.6b")
+        self.assertEqual(settings.embedding_dimensions, 1024)
+        self.assertEqual(
+            settings.embedding_model_digest,
+            "sha256:ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d",
+        )
+        self.assertEqual(settings.ollama_base_url, "http://localhost:11434")
 
         configured = self.SearchSettings(
             qdrant_url="https://vectors.example.test/",
@@ -241,6 +246,15 @@ class SearchVectorContractTests(unittest.TestCase):
             {"embedding_provider": "   "},
             {"embedding_model": ""},
             {"embedding_dimensions": 0},
+            {"qdrant_collection_name": "meeting_chunks"},
+            {"qdrant_collection_name": "unversioned_vectors"},
+            {"qdrant_distance_metric": "Dot"},
+            {"EMBEDDING_MODEL_DIGEST": "sha256:not-a-valid-digest"},
+            {
+                "EMBEDDING_MODEL_DIGEST": (
+                    "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+                )
+            },
             {"transcript_chunk_max_characters": 0},
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ValidationError):

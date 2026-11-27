@@ -64,6 +64,11 @@ class MeetingServiceTestCase(unittest.TestCase):
         self.organization_repository = MagicMock(spec=OrganizationRepository)
         self.organization_repository.get_role = AsyncMock(return_value=OrganizationRole.OWNER)
         self.transcript_repository = MagicMock(spec=TranscriptRepository)
+        self.transcript_index_job_repository = MagicMock()
+        self.transcript_index_job_repository.register_for_revision = AsyncMock()
+        self.transcript_index_job_repository.fence_meeting_jobs = AsyncMock(return_value=1)
+        self.transcript_index_cleanup_job_repository = MagicMock()
+        self.transcript_index_cleanup_job_repository.register_meeting_deleted = AsyncMock()
         self.meeting_repository.create = AsyncMock()
         self.meeting_repository.get_by_id = AsyncMock()
         self.meeting_repository.list_by_organization = AsyncMock()
@@ -81,6 +86,8 @@ class MeetingServiceTestCase(unittest.TestCase):
             self.meeting_repository,
             self.transcript_repository,
             self.organization_repository,
+            self.transcript_index_job_repository,
+            self.transcript_index_cleanup_job_repository,
         )
         self.user_id = uuid.uuid4()
 
@@ -112,11 +119,13 @@ class MeetingServiceTestCase(unittest.TestCase):
     def test_create_meeting_maps_payload_and_commits_once(self) -> None:
         organization_id = uuid.uuid4()
         created = self._meeting()
+        created.timezone_name = "Asia/Kolkata"
         self.meeting_repository.create.return_value = created
         payload = self.MeetingCreateRequest(
             organization_id=str(organization_id),
             title="Planning",
             description="Q4 planning",
+            timezone_name="Asia/Kolkata",
             participants=["alice@example.com"],
         )
 
@@ -126,8 +135,10 @@ class MeetingServiceTestCase(unittest.TestCase):
         self.assertEqual(submitted.organization_id, organization_id)
         self.assertEqual(submitted.created_by, self.user_id)
         self.assertEqual(submitted.status, self.ORMMeetingStatus.PENDING)
+        self.assertEqual(submitted.timezone_name, "Asia/Kolkata")
         self.assertEqual(submitted.participants, ["alice@example.com"])
         self.assertEqual(result.id, str(created.id))
+        self.assertEqual(result.timezone_name, "Asia/Kolkata")
         self.session.commit.assert_awaited_once()
         self.organization_repository.get_role.assert_awaited_once_with(
             organization_id, self.user_id
@@ -175,6 +186,32 @@ class MeetingServiceTestCase(unittest.TestCase):
 
         self.meeting_repository.create.assert_not_called()
         self.session.commit.assert_not_called()
+
+    def test_create_and_update_timezone_contracts_validate_iana_names(self) -> None:
+        valid = self.MeetingCreateRequest(
+            organization_id=str(uuid.uuid4()),
+            title="Planning",
+            timezone_name="America/New_York",
+        )
+        self.assertEqual(valid.timezone_name, "America/New_York")
+        self.assertIsNone(self.MeetingCreateRequest(
+            organization_id=str(uuid.uuid4()), title="Legacy meeting"
+        ).timezone_name)
+        self.assertEqual(
+            self.MeetingUpdate(timezone_name="Asia/Kathmandu").timezone_name,
+            "Asia/Kathmandu",
+        )
+        self.assertIsNone(self.MeetingUpdate(timezone_name=None).timezone_name)
+        for invalid in ("Invalid/Timezone", "", " Asia/Kolkata "):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(PydanticValidationError):
+                    self.MeetingCreateRequest(
+                        organization_id=str(uuid.uuid4()),
+                        title="Planning",
+                        timezone_name=invalid,
+                    )
+                with self.assertRaises(PydanticValidationError):
+                    self.MeetingUpdate(timezone_name=invalid)
 
     def test_get_meeting_returns_public_dto_without_commit(self) -> None:
         meeting = self._meeting()
@@ -229,12 +266,14 @@ class MeetingServiceTestCase(unittest.TestCase):
         from shared.jobs.lifecycle import JobStatus
 
         meeting = self._meeting()
+        meeting.status = self.ORMMeetingStatus.PROCESSING
         self.meeting_repository.list_by_owner.return_value = [(meeting, JobStatus.RUNNING.value)]
         self.meeting_repository.count_by_owner.return_value = 21
         result = asyncio.run(self.service.list_owned_meetings(
             self.user_id, page=2, limit=20, offset=20
         ))
         self.assertEqual(result.items[0].id, str(meeting.id))
+        self.assertEqual(result.items[0].status, self.MeetingStatus.PROCESSING)
         self.assertEqual(result.items[0].processing_status, JobStatus.RUNNING)
         self.assertEqual(result.pagination.total, 21)
         self.meeting_repository.list_by_owner.assert_awaited_once_with(
@@ -247,6 +286,7 @@ class MeetingServiceTestCase(unittest.TestCase):
         meeting = self._meeting()
         meeting.status = self.ORMMeetingStatus.READY
         self.meeting_repository.get_by_id.return_value = meeting
+        self.meeting_repository.latest_processing_job.return_value = None
         self.meeting_repository.update_status.return_value = meeting
 
         result = asyncio.run(
@@ -261,8 +301,31 @@ class MeetingServiceTestCase(unittest.TestCase):
             meeting,
             self.ORMMeetingStatus.READY,
         )
+        self.meeting_repository.get_by_id.assert_awaited_once_with(
+            meeting.id, for_update=True
+        )
+        self.meeting_repository.latest_processing_job.assert_awaited_once_with(
+            meeting.id, self.user_id
+        )
         self.assertEqual(result.status, self.MeetingStatus.READY)
         self.session.commit.assert_awaited_once()
+
+    def test_update_status_rejects_manual_override_after_job_registration(self) -> None:
+        meeting = self._meeting()
+        self.meeting_repository.get_by_id.return_value = meeting
+        self.meeting_repository.latest_processing_job.return_value = object()
+
+        with self.assertRaisesRegex(
+            self.ConflictError, "controlled by its processing job"
+        ):
+            asyncio.run(
+                self.service.update_meeting_status(
+                    str(meeting.id), self.MeetingStatus.FAILED, self.user_id
+                )
+            )
+
+        self.meeting_repository.update_status.assert_not_called()
+        self.session.commit.assert_not_called()
 
     def test_update_status_missing_meeting_does_not_commit(self) -> None:
         self.meeting_repository.get_by_id.return_value = None
@@ -289,12 +352,14 @@ class MeetingServiceTestCase(unittest.TestCase):
         payload = self.MeetingUpdate(
             title="Updated weekly sync",
             participants=["bob@example.com"],
+            timezone_name="America/New_York",
         )
 
         result = asyncio.run(self.service.update_meeting(str(meeting.id), payload, self.user_id))
 
         self.assertEqual(meeting.title, "Updated weekly sync")
         self.assertEqual(meeting.participants, ["bob@example.com"])
+        self.assertEqual(meeting.timezone_name, "America/New_York")
         self.assertEqual(meeting.description, "Existing description")
         self.assertEqual(
             meeting.scheduled_at,
@@ -307,6 +372,7 @@ class MeetingServiceTestCase(unittest.TestCase):
         self.assertEqual(result.id, str(meeting.id))
         self.assertEqual(result.title, "Updated weekly sync")
         self.assertEqual(result.description, "Existing description")
+        self.assertEqual(result.timezone_name, "America/New_York")
 
     def test_meeting_update_schema_accepts_non_nullable_mutable_values(self) -> None:
         payload = self.MeetingUpdate(
@@ -480,6 +546,32 @@ class MeetingServiceTestCase(unittest.TestCase):
             asyncio.run(self.service.get_transcript_index_source(str(meeting.id), self.user_id))
         self.session.commit.assert_not_called()
 
+    def test_current_transcript_source_validation_uses_owner_and_returns_only_repository_matches(self) -> None:
+        from shared.schemas.transcript_indexing import TranscriptSourceReference
+
+        current = TranscriptSourceReference(
+            meeting_id=uuid.uuid4(), transcript_id=uuid.uuid4()
+        )
+        stale = TranscriptSourceReference(
+            meeting_id=current.meeting_id, transcript_id=uuid.uuid4()
+        )
+        self.transcript_repository.list_current_owned_references.return_value = {
+            (current.meeting_id, current.transcript_id)
+        }
+
+        response = asyncio.run(
+            self.service.validate_current_transcript_sources(
+                [current, stale], self.user_id
+            )
+        )
+
+        self.assertEqual(response.current, [current])
+        self.transcript_repository.list_current_owned_references.assert_awaited_once_with(
+            self.user_id,
+            [(current.meeting_id, current.transcript_id), (stale.meeting_id, stale.transcript_id)],
+        )
+        self.session.commit.assert_not_called()
+
     def test_replace_transcript_maps_segments_and_commits_once(self) -> None:
         meeting = self._meeting()
         transcript = self._transcript(meeting.id)
@@ -587,6 +679,55 @@ class MeetingServiceTestCase(unittest.TestCase):
         self.meeting_repository.update_status.assert_not_called()
         self.transcript_repository.create.assert_not_called()
         self.transcript_repository.create_revision.assert_not_called()
+        self.session.commit.assert_not_called()
+
+    def test_owner_delete_persists_tombstone_and_fences_open_index_jobs(self) -> None:
+        meeting = self._meeting()
+        self.meeting_repository.get_by_id.return_value = meeting
+        transaction_calls = []
+        self.transcript_index_job_repository.fence_meeting_jobs.side_effect = (
+            lambda *args, **kwargs: transaction_calls.append("fence")
+        )
+        self.transcript_index_cleanup_job_repository.register_meeting_deleted.side_effect = (
+            lambda **kwargs: transaction_calls.append("cleanup_register")
+        )
+        self.meeting_repository.update.side_effect = (
+            lambda _meeting: transaction_calls.append("tombstone_flush")
+        )
+        self.session.commit.side_effect = lambda: transaction_calls.append("commit")
+
+        asyncio.run(self.service.delete_meeting(str(meeting.id), self.user_id))
+
+        self.assertIsNotNone(meeting.deleted_at)
+        self.assertIsNotNone(meeting.deleted_at.utcoffset())
+        self.meeting_repository.get_by_id.assert_awaited_once_with(
+            meeting.id, for_update=True, include_deleted=True
+        )
+        self.transcript_index_job_repository.fence_meeting_jobs.assert_awaited_once_with(
+            meeting.id, deleted_at=meeting.deleted_at
+        )
+        self.transcript_index_cleanup_job_repository.register_meeting_deleted.assert_awaited_once()
+        self.meeting_repository.update.assert_awaited_once_with(meeting)
+        self.session.commit.assert_awaited_once()
+        self.assertEqual(
+            transaction_calls,
+            ["fence", "cleanup_register", "tombstone_flush", "commit"],
+        )
+
+    def test_delete_is_idempotent_and_non_owner_cannot_tombstone(self) -> None:
+        meeting = self._meeting()
+        meeting.deleted_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        self.meeting_repository.get_by_id.return_value = meeting
+
+        asyncio.run(self.service.delete_meeting(str(meeting.id), self.user_id))
+        self.meeting_repository.update.assert_not_called()
+        self.transcript_index_job_repository.fence_meeting_jobs.assert_not_called()
+        self.transcript_index_cleanup_job_repository.register_meeting_deleted.assert_not_called()
+        self.session.commit.assert_not_called()
+
+        with self.assertRaises(self.ForbiddenError):
+            asyncio.run(self.service.delete_meeting(str(meeting.id), uuid.uuid4()))
+        self.meeting_repository.update.assert_not_called()
         self.session.commit.assert_not_called()
 
 

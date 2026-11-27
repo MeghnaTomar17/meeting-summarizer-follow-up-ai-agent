@@ -93,6 +93,35 @@ class RepositoryTestCase(unittest.TestCase):
         self.session.commit.assert_not_called()
         self.session.rollback.assert_not_called()
 
+    def test_meeting_reads_hide_tombstoned_rows_unless_internal_delete_requests_them(self) -> None:
+        repository = self.MeetingRepository(self.session)
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = self._meeting()
+        self.session.execute.return_value = result
+
+        asyncio.run(repository.get_by_id(uuid.uuid4()))
+        public_sql = str(self.session.execute.await_args.args[0])
+        self.assertIn("meetings.deleted_at IS NULL", public_sql)
+
+        asyncio.run(repository.get_by_id(uuid.uuid4(), include_deleted=True))
+        include_deleted_sql = str(self.session.execute.await_args.args[0])
+        self.assertNotIn("meetings.deleted_at IS NULL", include_deleted_sql)
+
+    def test_current_transcript_references_exclude_tombstoned_meetings(self) -> None:
+        repository = self.TranscriptRepository(self.session)
+        result = MagicMock()
+        result.all.return_value = []
+        self.session.execute.return_value = result
+
+        asyncio.run(
+            repository.list_current_owned_references(
+                uuid.uuid4(), [(uuid.uuid4(), uuid.uuid4())]
+            )
+        )
+
+        sql = str(self.session.execute.await_args.args[0])
+        self.assertIn("meetings.deleted_at IS NULL", sql)
+
     def test_meeting_list_filters_orders_and_paginates(self) -> None:
         organization_id = uuid.uuid4()
         meetings = [self._meeting(), self._meeting()]
@@ -130,6 +159,8 @@ class RepositoryTestCase(unittest.TestCase):
         sql = str(statement)
         self.assertIn("FROM meetings", sql)
         self.assertIn("WHERE meetings.organization_id", sql)
+        self.assertIn("meetings.deleted_at IS NULL", sql)
+        self.assertIn("meetings.deleted_at IS NULL", sql)
         self.assertIn(organization_id, statement.compile().params.values())
         self.session.commit.assert_not_called()
         self.session.rollback.assert_not_called()
@@ -215,6 +246,28 @@ class RepositoryTestCase(unittest.TestCase):
         self.assertIsNone(missing)
         self.session.commit.assert_not_called()
         self.session.rollback.assert_not_called()
+
+    def test_current_owned_transcript_reference_query_is_one_owner_scoped_batch(self) -> None:
+        from sqlalchemy.dialects import postgresql
+
+        owner_id, meeting_id, transcript_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        repository = self.TranscriptRepository(self.session)
+        result = MagicMock()
+        result.all.return_value = [(meeting_id, transcript_id)]
+        self.session.execute.return_value = result
+
+        found = asyncio.run(
+            repository.list_current_owned_references(
+                owner_id, [(meeting_id, transcript_id)]
+            )
+        )
+
+        self.assertEqual(found, {(meeting_id, transcript_id)})
+        self.session.execute.assert_awaited_once()
+        sql = str(self.session.execute.await_args.args[0].compile(dialect=postgresql.dialect()))
+        self.assertIn("meetings.created_by", sql)
+        self.assertIn("max(transcripts.revision_number)", sql)
+        self.session.commit.assert_not_called()
 
     def test_transcript_revision_is_appended_without_mutating_previous_row(self) -> None:
         meeting = self._meeting()
