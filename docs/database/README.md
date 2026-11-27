@@ -23,8 +23,8 @@
 - Async engine/session in `backend/shared/database/`
 - Alembic at repository root (`alembic.ini`, `backend/migrations/`)
 - gateway-service owns user and refresh-session persistence; meeting-service owns meetings, transcripts, summaries, tasks, decisions, follow-ups, and the MeetingInsight persistence boundary
-- Repository migration chain extends through `0007_organizations_memberships`; the live database revision is environment-dependent and was not verified by this change
-- Persisted tables include `users`, `refresh_sessions`, `organizations`, `organization_memberships`, `meetings`, `transcripts`, `summaries`, `tasks`, `decisions`, `followups`, `meeting_insights`, and `processing_jobs`
+- Repository migration chain currently extends through Alembic revision `0016_transcript_work_indexes` (file `0016_transcript_work_reconciliation_indexes.py`). Guarded disposable-PostgreSQL suites verified migrations through 0016, including downgrade/re-upgrade and teardown; shared or deployed database migration state is not established by those tests.
+- Persisted tables include `users`, `refresh_sessions`, `organizations`, `organization_memberships`, `meetings`, `transcripts`, `summaries`, `tasks`, `decisions`, `followups`, `meeting_insights`, `processing_jobs`, `transcript_index_jobs`, and `transcript_index_cleanup_jobs`
 - Status/category enums include `organization_membership_role`, `meeting_status`, `task_status`, `followup_status`, and `meeting_insight_category`
 - Signup provisions a `Personal workspace` organization and `owner` membership with the user in one transaction; supported membership roles are `owner`, `admin`, and `member`
 - Meeting Service checks membership for meeting creation. Existing meeting organization UUIDs are preserved without inferred memberships or a foreign key; existing meeting access remains creator-scoped
@@ -35,13 +35,15 @@
 - Historical Phase 5 verification was at `0004_meeting_domain_results`; Phase 9 validation subsequently applied and verified `0006_processing_jobs` at head
 - PostgreSQL integration tests validated refresh sessions, Phase 5 persistence, summary versions, status filters, `ON DELETE SET NULL`, Meeting-child cascades, and Phase 9 job lifecycle
 - Repositories and service/use-case layers use the shared `AsyncSession`
+- `meetings.deleted_at` is a nullable tombstone. Meeting deletion registers a separate meeting-scoped cleanup job/outbox event, while transcript revision replacement registers revision-scoped cleanup. The Meeting-owned dispatcher publishes these typed events through a dedicated authenticated AI boundary; Worker claims the separate cleanup lease and asks Search to delete only the signed owner/meeting or owner/meeting/revision scope. This path is covered by deterministic tests but remains unverified against live PostgreSQL, Celery, Worker, Search, and Qdrant services.
 - See [`docs/architecture/database.md`](../architecture/database.md)
 
 ## Qdrant design, persistence, and retrieval boundary (through Phase 10.6)
 
-`database/qdrant/collections.md` specifies `meeting_chunks`, its typed payload,
-deterministic point identity, vector configuration, and ownership metadata.
-The Search Service repository can explicitly initialize the collection,
+`database/qdrant/collections.md` specifies the preserved legacy
+`meeting_chunks` collection and the versioned `meeting_chunks_qwen3_v1`
+generation, including typed payload, deterministic point identity, vector
+configuration, and ownership metadata. The Search Service repository can explicitly initialize the configured collection,
 persist prepared batches, remove stale transcript points, and delete by
 transcript or meeting filter. Phase 10.5 adds authenticated retrieval with a
 mandatory Qdrant payload filter on `owner_id`, derived from a verified

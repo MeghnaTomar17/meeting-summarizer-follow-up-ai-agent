@@ -6,12 +6,12 @@
 
 ## System context
 
-The platform persists meetings, transcripts, and domain results behind a Gateway and Meeting Service. Phase 7 implements and tests the AI application path from a caller-supplied transcript through normalization, orchestration, five agents, an injected provider, typed output validation, and domain mapping. `AIProcessingService` returns trusted, domain-ready inputs with operation-level failures; it does not retrieve transcripts from storage or persist results. Phase 8 adds a process-local job-submission boundary whose executor delegates to that existing service. Runtime composition now selects only the registered local Ollama model. A fail-closed token-budget gate blocks requests until complete-request counting and effective runtime limits are verified. Deterministic tests use test-only providers and make no network calls. See [model context and token budgeting](./model-context-budgeting.md).
+The platform persists meetings, transcripts, and domain results behind a Gateway and Meeting Service. Phase 7 implements and tests the AI application path from an owner-authorized transcript DTO through normalization, orchestration, five agents, an injected provider, typed output validation, and domain mapping. The DTO carries the meeting's persisted nullable IANA timezone from the same owner-authorized Meeting Service lookup; agents do not receive that value as transcript content. Date-only task deadlines map to the last microsecond of that local calendar day and then UTC. `AIProcessingService` returns domain-ready inputs with operation-level failures but does not access persistence. The background worker composes it with Meeting Service result persistence, which shares a transaction with terminal job status and result JSON. Runtime composition selects only the registered local Ollama model. A fail-closed token-budget gate blocks requests until complete-request counting and effective runtime limits are verified. Deterministic tests use test-only providers and make no network calls. See [model context and token budgeting](./model-context-budgeting.md).
 
 ## Current AI processing boundary (Phase 7)
 
 ```text
-Caller supplies ProcessingRequest + trusted TranscriptInDB
+Worker obtains owner-authorized meeting/transcript DTO (including timezone)
                          ↓
               transcript normalization
                          ↓
@@ -31,7 +31,7 @@ Caller supplies ProcessingRequest + trusted TranscriptInDB
                          ↓
              domain-ready input DTOs
                          ↓
-       caller-owned application/persistence decision
+       Meeting Service persistence in the worker job transaction
 ```
 
 Agents receive application input and do not query the database. Provider SDKs
@@ -40,8 +40,10 @@ Ollama adapter, while tests inject deterministic structured responses. The
 application supplies
 meeting/transcript identity, and model output cannot replace it. Structured
 validation checks shape and types, not whether a claim is semantically true.
-Successful mappings are not automatically written to PostgreSQL. MeetingInsight
-has persistence models and a repository, but no automatic AI-to-database path.
+`AIProcessingService` itself does not write to PostgreSQL. In the distributed
+worker path, its successful mapped outputs are passed to Meeting Service's
+result persister in the same transaction as terminal job state and result JSON.
+MeetingInsight uses the same persistence path as the other supported outputs.
 
 The implemented AI-processing path is synchronous orchestration in-process; it
 does not mean HTTP requests are queued or processed in the background. Phase 8
@@ -164,7 +166,8 @@ The submission endpoint does not publish to Celery. Its outbox row is visible
 to other transactions only after commit. A one-event relay accepts a committed
 claim, delegates signing and Celery publication to an injected publisher using
 the AI producer's dedicated background-job key, then conditionally acknowledges
-the same live lease in a new transaction. It does not poll or schedule itself.
+the same live lease in a new transaction. The relay itself does not poll or
+schedule.
 The outbox UUID is propagated as a Celery header; the existing job UUID remains
 the task ID and worker lifecycle identity. If broker publication succeeds but
 database acknowledgment fails, the relay raises and the lease can later expire,
@@ -175,8 +178,21 @@ than dispatching during API startup or from Worker Service:
 `docker compose exec meeting-service python -m app.outbox_dispatch_once`.
 The command initializes and closes its own Meeting Service database lifecycle,
 then invokes the existing runtime once. It is safe to invoke from a separate
-operator process and does not block the API event loop. There is no poller or
-scheduler. Known transient publication failures release the lease and use
+operator process and does not block the API event loop. Automatic dispatch is a
+separate `outbox-dispatcher` Compose process, built from the Meeting Service
+image and configured with Meeting Service's dedicated publication credential.
+It polls immediately, then waits for `OUTBOX_DISPATCH_POLL_INTERVAL_SECONDS`
+(default 5 seconds); each poll handles at most
+`OUTBOX_DISPATCH_BATCH_SIZE` one-shot events (default 10, bounded 1–100). Each
+one-shot claim uses its own short-lived database session and commits/closes that
+session before relay publication. Multiple dispatcher instances rely on the
+existing PostgreSQL `FOR UPDATE SKIP LOCKED` claim and lease; the dispatcher
+does not duplicate claim or publish logic. Temporary database/broker errors are
+logged with safe exception-type metadata only and yield until the next poll.
+The relay persists known transient retry/backoff or ambiguous-outcome state
+under the existing policy. SIGINT/SIGTERM stop polling and allow the current
+bounded operation to finish before database shutdown. Known transient
+publication failures release the lease and use
 bounded exponential backoff with a two-second base and a 60-second cap, for at
 most three ordinary claims. An unknown publication outcome is marked before
 the external publication boundary and may receive one separate ambiguity
@@ -191,6 +207,11 @@ the existing `PROCESSING_JOB_LEASE_SECONDS` setting. If publication succeeds
 but database acknowledgment fails, the event can be delivered again with the
 same event/job IDs. Delivery is at-least-once, not exactly-once. Live command-
 to-AI/broker verification remains pending.
+
+To run automatic dispatch in Compose, start the `outbox-dispatcher` service;
+the one-shot operator command remains available independently. PostgreSQL
+multi-dispatcher locking and live Meeting → AI → broker → Worker verification
+remain unverified in the local environment.
 
 Outbox publication uses a dedicated RS256 service principal, separate from the
 Gateway's user principal and the AI-to-worker job authorization. Meeting
@@ -379,17 +400,36 @@ position therefore has the same point identity. Re-indexing removes stale
 positions for the transcript, and deletion removes points by meeting or
 transcript identity through the repository described below.
 
-`SearchSettings` defines collection name `meeting_chunks`, vector dimension
-(`EMBEDDING_DIMENSIONS`, default 1536), distance (`Cosine` by default), model
-provider/model identity, and chunk-size target. The provider-neutral
-`EmbeddingProvider` request/response contracts bind vectors to that model
-identity and validate dimensionality and finite values. `EmbeddingService`
-accepts text or existing transcript chunks through that boundary. The
-Search-owned OpenAI adapter uses the already-declared SDK dependency;
-provider/model/dimensions are checked and vectors are validated for shape and
-finite values. Credentials stay in `SecretStr` runtime configuration and
-never enter embedding requests, responses, or sanitized failures. The optional
-`EMBEDDING_BASE_URL` and timeout are runtime configuration, not domain metadata.
+`SearchSettings` keeps the existing 1536-dimensional `meeting_chunks`
+collection as legacy data and defaults Qwen embeddings to the separate
+`meeting_chunks_qwen3_v1` collection. The new generation is fixed at 1024
+dimensions and Cosine distance. Qwen settings reject the legacy collection
+name and any collection name without the `_qwen3_v1` marker. The default
+provider is the Search-owned Ollama adapter using `qwen3-embedding:0.6b` and
+the configured `OLLAMA_BASE_URL` (default `http://localhost:11434`). It sends batches to
+`/api/embed` with an explicit dimension and `truncate=false`, then validates
+model identity, result count, vector shape, and finite numeric values. The
+provider-neutral `EmbeddingProvider` contract binds vectors to the configured
+model identity. The existing OpenAI adapter remains available only through
+explicit `EMBEDDING_PROVIDER=openai` configuration; there is no fallback.
+That legacy selection must also explicitly configure its supported model,
+dimensions, and `OPENAI_API_KEY` (for example,
+`text-embedding-3-small` at 1536 dimensions); `EMBEDDING_BASE_URL` applies only
+to that provider.
+
+The verified local Qwen model manifest digest is
+`sha256:ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d`;
+its model layer digest is
+`sha256:06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439`.
+The manifest digest is configured and included in each Qwen point's
+application payload alongside model identity; the pinned Qdrant collection
+schema has no arbitrary collection metadata field. Retrieval rejects a point
+whose configured digest differs. The repository creates a missing collection,
+verifies existing vector dimensions/distance, and never recreates a mismatch.
+Initialization handles a concurrent create by re-reading and validating the
+collection. The adapter and collection code have deterministic mocked tests;
+this does not establish live Qdrant behavior. The legacy collection is not
+migrated, copied, or cut over.
 
 Payload ownership metadata maps `owner_id` to the persisted
 `Meeting.created_by` and also carries `organization_id`. Future retrieval
@@ -403,13 +443,15 @@ No search endpoint or RAG prompt path is part of 10.1.
 When transcripts are replaced or edited, the authoritative PostgreSQL
 transcript remains intact and the derived points must be re-indexed; meeting
 deletion requires cross-store point cleanup. Index failure must not roll back
-or corrupt the PostgreSQL source. Durable retry/reconciliation and atomic
-index replacement are later work. A model or dimension change requires a
-compatible collection/rebuild rather than mixing incompatible vectors.
+or corrupt the PostgreSQL source. Durable indexing/cleanup jobs and bounded
+one-shot reconciliation are implemented, but require live migration and
+service verification. Qdrant and PostgreSQL changes are not one atomic
+transaction; a model or dimension change requires a compatible
+collection/rebuild rather than mixing incompatible vectors.
 
-Phase 10.2 adds the configured provider boundary and OpenAI adapter, without a
-live embedding API requirement. Phase 10.3 adds a Search-owned pipeline that
-returns a typed, complete vector-index batch. Provider failure aborts the
+Phase 10.2 provides the configured provider boundary, a local Ollama adapter,
+and the explicit legacy OpenAI adapter. Phase 10.3 adds a Search-owned pipeline
+that returns a typed, complete vector-index batch. Provider failure aborts the
 batch; empty transcripts return an empty batch.
 
 Phase 10.4 adds `QdrantVectorRepository`: explicit collection initialization
@@ -441,10 +483,14 @@ and sanitization regression coverage. The opt-in live Qdrant repository test
 verifies deterministic similarity ranking and owner isolation against the local
 server. It does not verify live embedding-provider calls or a deployed
 Gateway-to-Search-to-Qdrant path. Search `/health/ready` remains process-level
-and does not establish provider or Qdrant availability. Durable indexing jobs,
-generated-answer RAG, reranking, and hybrid retrieval remain deferred. Phase 11
-Block 3 below describes how the existing retrieval response can serve as
-retrieval-only RAG context.
+and does not establish provider or Qdrant availability. Durable indexing and
+cleanup jobs plus bounded one-shot reconciliation are implemented, but live
+PostgreSQL/Qdrant/Celery execution is unverified. Reconciliation does not scan
+Qdrant for missing points in jobs already marked completed; audited terminal
+requeue, reranking, and hybrid retrieval remain incomplete. The later Phase 12 evidence-and-answer path is implemented
+with citation validation, but actual local Ollama generation remains blocked
+by the Phase 7.1 fail-closed token-budget gate; mock tests do not establish
+operational answer generation. See the Phase 12 checkpoints below.
 
 ### Phase 11 Block 1: persisted transcript indexing
 
@@ -465,11 +511,85 @@ the existing point set untouched. A source-not-found or authorization failure
 stops in Meeting Service and cannot become an empty replacement. A genuinely
 empty persisted transcript is a valid empty batch and removes the transcript's
 existing points. Upsert and stale deletion are not atomic; a stale deletion
-failure may leave old and new chunks together until a retry. The worker's
-`run_embedding_job` remains unimplemented, so this block does not claim durable
-background execution. Live provider, PostgreSQL, and deployed
-Gateway-to-Search integration require separate live checks; mocked tests do
-not establish those integrations.
+failure may leave old and new chunks together until a retry. Phase 10.4 adds
+the separate durable transcript-index outbox and Worker task; the legacy
+`run_embedding_job` stub is not the indexing entry point. The Worker-to-Search
+path is mock/in-memory tested, while live provider, PostgreSQL, broker,
+deployed Search, and Qdrant behavior remain unverified.
+
+Before a public Gateway search or cross-meeting evidence response is returned,
+Gateway sends distinct `(meeting_id, transcript_id)` references to Meeting
+Service in one bounded request. Meeting Service derives owner from the verified
+Gateway principal and confirms each pair identifies the latest persisted
+transcript revision. Stale revisions and missing/deleted source rows are
+removed before returning evidence, while their Qdrant points may remain.
+This protects public retrieval but does not clean stale points or trigger
+indexing. The check is covered by mock tests only; live PostgreSQL and deployed
+Gateway-to-Meeting-to-Search behavior remain unverified.
+
+Meeting Service now has an owner-checked internal soft-delete use case backed
+by `meetings.deleted_at`; no public DELETE route is exposed. Tombstoning hides
+the meeting and its transcripts from owner-facing reads and fences
+pending/running transcript-index jobs in the same transaction. It also writes a
+stable meeting-scoped cleanup job and typed cleanup outbox event. Transcript
+revision replacement registers exact old-revision cleanup in its transaction.
+Cleanup has separate retry/lease state and now uses a dedicated typed AI
+publication endpoint, AI-owned cleanup authorization, Worker task/runtime, and
+authenticated Search deletion route. The existing Meeting-owned dispatcher
+publishes cleanup events without changing AI-processing or indexing job
+semantics. The authorization binds the persisted owner, event/job/meeting and
+optional transcript IDs, reason, schema version, generation, and configured
+Qwen collection/model identity. Worker claims the cleanup lease from Meeting
+Service before calling Search. Search performs only an exact owner+meeting or
+owner+meeting+transcript filter deletion in `meeting_chunks_qwen3_v1`; repeated
+deletion is safe and delivery remains at-least-once. Search indexing rechecks
+source eligibility after Qdrant upsert and removes the exact stale revision if
+supersession raced with the write. Bounded one-shot reconciliation is
+implemented; authenticated, audited terminal requeue and live integration
+verification remain open.
+
+Meeting Service registers a separate `TranscriptIndexJobRecord` and typed
+`transcript.indexing.requested.v1` outbox event in the source-write transaction.
+The event carries stable event/job/meeting/transcript IDs, schema version, and
+the pinned embedding generation; it contains no owner claim or transcript
+body. Migration `0013_transcript_index_outbox` follows
+`0012_transcript_index_jobs`, backfills existing AI events, and adds typed
+foreign keys plus a check constraint. Neither migration was applied during
+this implementation task.
+
+The existing Meeting-owned outbox dispatcher sends the indexing event to a
+separate authenticated AI Service endpoint. AI Service uses its own private
+job key to publish `mannerai.index_transcript_job` with a separate
+`transcript_indexing_job_authorization` type and audience. Worker verifies the
+signature and exact identity, claims the persisted index job only when owner,
+event, source revision, and generation match, reads that immutable revision
+through Meeting Service's owner-authorized application service, and calls the
+Search internal indexing route. Search verifies the indexing-specific AI
+signature and configured Ollama provider, verified model digest, dimensions,
+and collection generation before calling the existing Search indexing
+service. A provider/digest/collection mismatch is rejected before embedding.
+Worker does not connect to Qdrant. The strict indexing envelope accepts only
+UUID instances or canonical JSON UUID strings, matching the HTTP JSON
+representation while rejecting malformed identity values.
+Index-job leases and bounded three-claim retries are separate from AI job
+lifecycle state. Network/embedding/Qdrant work is outside database
+transactions; terminal completion is fenced against lease expiry and source
+supersession. Celery redelivery and idempotent Qdrant point IDs preserve
+at-least-once behavior; exactly-once delivery is not claimed.
+
+This is implementation and mock-test evidence only. PostgreSQL migration and
+locking, Qdrant writes, deployed Redis/Celery execution, and the complete
+Meeting-to-AI-to-Worker-to-Search path remain unverified. The legacy
+`jobs.embedding_job` stub is not the indexing entry point. The bounded
+one-shot reconciliation command repairs missing outbox events, due worker
+retries, expired leases, and explicitly cutoff-selected unclaimed publications;
+it does not inspect Qdrant for missing vectors or reactivate terminal jobs.
+An audited operator requeue procedure remains undefined. Meeting deletion and
+superseded-revision cleanup now have a separate signed AI publication,
+Worker-to-Search execution path and exact owner-scoped deletion. Its deterministic
+mock coverage and guarded PostgreSQL/Qdrant integration tests are present, but
+the live integration tests have not been run. Reconciliation does not replace
+the still-undefined audited terminal requeue procedure.
 
 ### Phase 11 Block 3: similarity and RAG retrieval scope
 
@@ -482,15 +602,15 @@ similarity-search operation, so no alias endpoint is added. The current
 contract does not define chunk-ID-seeded similarity or meeting-level
 aggregation; the latter would require an agreed aggregation and ranking rule.
 
-The same validated result DTO can serve as retrieval-only RAG context: it
-includes relevant chunk text and meeting, transcript, chunk, segment, timing,
-language, and score metadata. No separate context assembly API is necessary
-for that contract. Search does not call an LLM or generate answers. AI Service's
-existing agents process a supplied transcript into typed meeting-domain
-outputs; their current flow does not retrieve Search results. The Phase 11
-roadmap does not say whether RAG means retrieval-only or generated answers, so
-an answer-generation integration would require a scope decision before it is
-designed.
+The same validated result DTO provides transcript-chunk evidence with meeting,
+transcript, chunk, segment, timing, language, and score provenance. Search
+Service itself does not call an LLM. The later Phase 12 Gateway orchestration
+combines this semantic evidence with owner-scoped structured Meeting Service
+data and sends the bundle to AI Service, which validates citations against
+that trusted bundle. The request and validation path are implemented and
+mock-tested; generation through the configured local Ollama provider remains
+blocked by the Phase 7.1 fail-closed token-budget gate. No live answer
+generation is claimed.
 
 ### Phase 12 Block 1: structured cross-meeting evidence
 
@@ -539,7 +659,10 @@ metadata from the trusted bundle before returning it.
 
 Empty evidence produces an explicit insufficient-evidence response without a
 provider call. Retrieved transcript content is marked as untrusted data in the
-prompt. Task and time semantics follow the Block 1 definitions. Possible
+prompt. Task and time semantics follow the Block 1 definitions. The local
+provider remains fail-closed until exact request token accounting, effective
+runtime context, and bounded output policy are verified; mock-backed answer
+tests prove orchestration and validation only, not real inference. Possible
 recurring themes require cited evidence from distinct meetings, but no numeric
 recurrence threshold is asserted. Project matching remains limited to explicit
 names and meeting titles/descriptions. Citation validation prevents invented
@@ -610,7 +733,7 @@ the meeting and speaker lists are bounded with truncation indicators.
 
 - **PostgreSQL** — users, refresh sessions, meetings, transcripts, meeting results, and durable `processing_jobs`; migration `0006_processing_jobs` is applied at head
 - **Redis** — configured Celery broker; live broker execution was not validated because Redis was unavailable
-- **Qdrant** — Search Service repository initializes, persists, and owner-filters the derived `meeting_chunks` index; live local repository retrieval and owner-isolation coverage passed, while deployed service integration remains unverified
+- **Qdrant** — Search Service defaults Qwen vectors to `meeting_chunks_qwen3_v1` and preserves legacy `meeting_chunks`; mocked collection lifecycle and owner-filter tests exist, while this versioned collection has not been verified against live Qdrant
 
 ## Persistence layer
 
@@ -705,11 +828,35 @@ requires persisted organization membership and an authorization policy.
 
 For the detailed, current reference see [project-foundation.md](./project-foundation.md).
 
+## Phase 14 frontend data boundary
+
+The authenticated React application reads meeting, transcript, summary, task,
+decision, insight, follow-up, search, and analytics data through the Gateway
+API client. Meeting Details renders persisted follow-up `body_html` as escaped
+plain text; it does not inject model-provided HTML into the page. Recipient
+addresses on a generated draft are suggestions and must be reviewed and
+confirmed by the meeting owner. The current UI does not send email. Transcript
+entry and file import use the authenticated atomic JSON meeting-submission
+contract. For `.txt`, `.vtt`, `.srt`, and `.json`, the browser reads and
+validates a bounded UTF-8 file, converts it to transcript segments, then sends
+the structured request; original bytes are never uploaded or stored. The
+authenticated principal remains the source of ownership. Retries reuse one
+idempotency key for an unchanged form payload, and submission registers both
+AI processing and transcript-index work.
+
+Meeting Details shows the latest persisted AI status only when its job
+references the current transcript revision, separately from the index job
+attached to that revision. It polls only while either persisted state is
+pending/running and stops on terminal states. The UI
+does not fabricate percentages or processing stages. These contracts have
+offline tests; deployed Gateway/backend connectivity remains unverified.
+
 ## Deferred work
 
 - Sequence diagrams for upload → process → index flow
 - Organization membership and authorization for organization-wide listing
-- Public AI processing API and production Gateway integration
-- Live Redis/Celery worker execution validation (Phase 9 implementation is complete; broker validation awaits an available Redis service)
-- Semantic search, Qdrant/RAG, analytics, and frontend AI workflow
+- Any future public AI reprocessing/job-control API, if a product workflow requires it
+- Live Redis/Celery worker and deployed Gateway/Meeting/Search integration validation
+- Live application embedding/indexing and full end-to-end validation
+- Exact Ollama request-budget verification before enabling generated answers
 - Docker/infrastructure work, Gmail integration, and later roadmap phases

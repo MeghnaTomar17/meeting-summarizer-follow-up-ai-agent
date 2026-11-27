@@ -1,11 +1,11 @@
 # Engineering Problems and Solutions
 
-This is a factual record of meaningful issues encountered through Phase 9.
+This is a factual record of meaningful issues encountered through Phase 14.
 It complements the current architecture documents; it does not turn deferred
 design choices into completed work.
 
-Earlier issues remain under their original checkpoint numbers. Phase 9 entries
-below record actual implementation and validation events, including the live
+Earlier issues remain under their original checkpoint numbers. Phase 9 and 10
+entries below record actual implementation and validation events, including the live
 Redis limitation and PostgreSQL lifecycle evidence.
 
 ## PS-001 — Test framework assumption
@@ -829,3 +829,834 @@ must have its database URL, AI service URL, and dedicated
 verification public key and its own background-job signing key. Execute the
 command only after those deployment secrets/configuration and the AI/Celery
 dependencies have been provisioned.
+
+## PS-032 — Enforce service-principal expiry at the verifier
+
+### Problem and decision
+
+The Meeting Service publication client issued 60-second RS256 assertions, but
+the shared verifier relied on `python-jose` defaults that validate `exp` and
+`iat` only when present. The verifier now requires both claims and rejects
+non-finite, non-positive, or greater-than-60-second lifetimes. Existing
+signature, issuer, audience, subject, and service-type checks remain enforced.
+
+### Validation and limitation
+
+The focused outbox publication, Celery publisher, and relay command passed all
+32 tests, including missing-claim, 61-second rejection, and valid 60-second
+boundary cases. This is mock/unit validation; it does not establish live
+Meeting Service → AI Service → broker → Worker connectivity. Key provisioning
+and deployed integration verification remain pending.
+
+## PS-033 — Keep Ollama generation blocked without exact request accounting
+
+### Problem and decision
+
+The configured Ollama model can render the application's chat request in
+debug-only mode, but that render is not a token count. The installed artifact's
+tokenizer parity with the Ollama runtime is unproven, the observed runtime
+context is only a point-in-time user-reported snapshot, and no verified maximum
+output limit, per-agent output reserve, or safety margin is configured. The
+production gate therefore remains fail-closed. No approximate counter or live
+generation path was added.
+
+The budget tests now assert that unknown runtime limits, absent exact request
+counting, and unconfigured per-agent reserves/margins cannot produce a fit.
+They also verify that the mock counter receives the complete typed request,
+including instructions and structured-output schema. This proves request
+plumbing and gate behavior only; it does not prove rendered-prompt counting or
+tokenizer parity.
+
+### Validation and limitation
+
+The synchronous debug-render parser and output-contract tests passed 10 tests.
+The focused async Ollama provider/budget module stalled while initializing its
+first `IsolatedAsyncioTestCase` and was interrupted without a test summary; its
+results remain unverified in this managed environment. No local Ollama probe or
+generation request was made during this increment. Unblocking generation still
+requires artifact-matched tokenizer evidence for the complete rendered request,
+verified effective runtime context, and justified finite per-agent output
+reserves and safety margins.
+
+## PS-034 — Fence expired processing-job leases at every write boundary
+
+### Problem and decision
+
+Job claims could be reclaimed after `lease_expires_at`, but completion and
+failure checked only the running status and lease token. Until a replacement
+claim changed that token, a worker could still write after its lease expired.
+The lifecycle now requires a matching, live lease for completion and failure;
+pre-claim target rejection applies the same rule to running jobs. The expiry
+instant itself is treated as expired. Completion accepts an optional explicit
+`now` value, matching the existing failure-time test convention, so boundary
+tests remain deterministic. The result persister is called only after the live
+lease check.
+
+### Validation and limitation
+
+The focused lifecycle, result-persistence unit, and trusted-worker suites passed
+**24 tests** outside the managed sandbox. They use in-memory repositories or
+mocks and do not establish PostgreSQL row-lock behavior. The managed run stalled
+before the test body while Python 3.12 initialized its Windows asyncio loop in
+`socket.socketpair()`; the outside-sandbox run completed normally. No database,
+broker, worker process, or model was contacted for this change.
+
+## PS-035 — Reconcile the Phase 10 roadmap checkpoint with existing code
+
+### Problem and investigation
+
+The roadmap still labeled Phase 10 “NOT STARTED” and retained a Phase 7
+immediate objective, even though Search Service already contains deterministic
+transcript indexing, Qdrant persistence, authenticated owner-filtered
+retrieval, and cross-meeting evidence/answer orchestration. Repository and test
+inspection also found that indexing is manual and synchronous, the Worker
+embedding task is a stub, the configured embedding adapter is OpenAI by
+default, prior transcript-revision points have no automatic cleanup, and the
+local Ollama generation gate remains closed.
+
+### Resolution and remaining work
+
+The roadmap now records Phase 10 and the existing Search Service as in progress
+and distinguishes implemented code from missing durable indexing, local
+embedding-model selection, revision/delete reconciliation, and live service
+verification. Qdrant operations remain derived data and are not described as
+transactional with PostgreSQL. No model was selected, no provider or production
+code was changed, and no service or database was contacted.
+
+### Validation
+
+The deterministic vector-contract suite passed 10/10. The opt-in live Qdrant
+module was run with its flag disabled and skipped 2/2 tests. A broader mock
+suite started with the vector-contract tests passing, then stalled in the
+embedding-provider module before a unittest summary; that combined run was
+interrupted and is not counted as passing. No live embeddings, Qdrant,
+PostgreSQL, broker, or model inference were exercised in this checkpoint.
+
+## PS-036 — Verify a local embedding artifact before adapter implementation
+
+### Problem and decision
+
+Search configuration defaults to OpenAI `text-embedding-3-small` at 1536
+dimensions, while local-model-first requires a local provider. The only models
+installed before this task were chat/code models, so they were not assumed to
+be embedding-compatible. After preflight showed 236 GB free on the model-store
+volume and the existing Ollama 0.40.12 service was reachable, the explicitly
+approved `qwen3-embedding:0.6b` model was downloaded without changing existing
+models.
+
+The local API reports full model manifest digest
+`sha256:ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d`;
+the GGUF model layer is
+`sha256:06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439`
+and is 639150592 bytes. The model metadata identifies Qwen3, Q8_0, 32768
+metadata context, 1024 embedding length, and embedding capability. `/api/embed`
+was verified on the installed 0.40.12 runtime using only deterministic
+non-sensitive strings. Single and batch requests returned finite 1024-value
+vectors; repeating the same input returned an exactly equal vector. Empty
+input produced HTTP 200 with an empty vector list, and an unavailable model
+returned HTTP 404. Adapter validation must reject empty inputs and validate
+vector count, model identity, dimensions, and finite values.
+
+### Remaining limits
+
+The smoke request's `/api/ps` observation showed an effective context of 4096,
+loaded size 1237875425 bytes, and zero reported VRAM. This is a point-in-time
+runtime observation, not durable context configuration or total host memory.
+Observed initial/warm single-input latencies were approximately 4.03s/310ms;
+the two-input batch took approximately 181ms. These are not performance
+guarantees. No transcript, Qdrant collection, application adapter, or
+retrieval-quality evaluation was involved. The existing 1536-dimensional
+collection is incompatible with this model's 1024-dimensional vectors; use a
+new collection generation and preserve owner/source provenance through
+rebuild/cutover. `bge-m3:latest` remains an unevaluated fallback candidate.
+
+This evidence supports proceeding with a separately authorized Search adapter
+implementation, but does not establish production indexing or deployed
+retrieval. No source settings or provider code changed. The pre-existing
+Ollama service was left running; this task did not start or stop it. Phase 10
+remains in progress.
+
+### Validation
+
+Read-only checks: Ollama version/list, model show metadata, local manifest and
+blob sizes, model-store free space, and `/api/ps`. Controlled local embedding
+checks: single input, two-item batch, empty input, unavailable model, dimension
+and finite-value checks, repeatability, and latency. No project tests were run
+because no application code changed. No external embedding provider, Qdrant,
+database, chat generation, or meeting data was used.
+
+## PS-037 — Add the verified local Ollama embedding provider
+
+### Problem and decision
+
+Search needed a local embedding implementation compatible with the verified
+Qwen3 Embedding 0.6B artifact. The OpenAI adapter remains available for
+explicit legacy configuration, but provider selection now defaults to local
+Ollama without an automatic fallback. The new adapter uses the pinned
+`httpx==0.28.1` dependency and `/api/embed`, sends the exact configured model
+and 1024 dimensions, and sets `truncate=false`. It validates response model
+identity, embedding count, dimensions, numeric finite values, and rejects
+malformed responses using sanitized typed errors. Search settings reject an
+unsupported Ollama model/dimension pair, invalid endpoint origins, and
+non-finite/non-positive timeouts. Compose passes the host-reachable Ollama URL
+to Search explicitly.
+
+The configured artifact identity is manifest digest
+`sha256:ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d`
+and model-layer digest
+`sha256:06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439`.
+The adapter tests use mocked HTTP responses; they do not call Ollama. The
+separate approved local smoke evidence in PS-036 establishes basic runtime
+`/api/embed` compatibility only. No Qdrant collection or indexed data was
+changed, and the Search adapter has not indexed production transcripts.
+
+### Validation and remaining work
+
+The mocked embedding-provider/OpenAI regression module passed 17 tests. Search
+vector contracts passed 10 tests. Semantic-search, indexing-flow,
+transcript-indexing-pipeline, and transcript-indexing-service regressions
+passed 46 tests. Compose security/configuration tests passed 3 tests. These
+tests do not verify Qdrant persistence, the deployment network path from
+Search to Ollama, retrieval quality, or collection compatibility. The existing
+1536-dimensional Qdrant collection remains untouched; a versioned rebuild and
+controlled cutover are still required. Phase 10 remains in progress.
+
+## PS-038 — Isolate Qwen vectors in a versioned Qdrant collection
+
+### Problem and decision
+
+The legacy `meeting_chunks` collection is 1536-dimensional, while the
+verified local `qwen3-embedding:0.6b` artifact emits 1024-dimensional vectors.
+Search now defaults to `meeting_chunks_qwen3_v1`, fixed to 1024 dimensions and
+Cosine distance. Qwen settings require a versioned collection-name marker and
+the known full manifest digest
+`sha256:ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d`;
+the legacy collection name is rejected before Qdrant access. The pinned Qdrant
+client's collection schema has no arbitrary metadata field, so Qwen point
+payloads carry configured provider/model/dimension identity and the manifest
+digest, which Search validates on retrieval. Ollama's embed response only
+reports the model tag and does not attest the manifest digest; the configured
+digest is provenance metadata, not live artifact attestation.
+
+Collection initialization remains Search-owned and non-destructive: it creates
+only a missing configured collection, checks existing vector size/distance,
+and re-reads a concurrently created collection before accepting it. A mismatch
+fails; it is never recreated. Indexing and retrieval use the same configured
+collection. The legacy collection is not copied, migrated, deleted, or cut
+over. Rollback requires restoring a compatible prior provider/model/dimension
+and explicitly selecting `meeting_chunks`; no alias or in-place rollback is
+provided.
+
+### Validation and limitations
+
+Mocked repository/configuration tests cover versioned defaults, compatible
+reuse, incompatible 1536-vector rejection, create races, connection failure,
+idempotent initialization, digest metadata, digest mismatch, configured index
+and query collection selection, owner isolation, and dimension rejection. The
+Search/Qdrant regression run passed 60 tests with 4 guarded live-Qdrant tests
+skipped. Provider/OpenAI/Compose tests passed 20. `git diff --check` passed.
+The new opt-in live Qwen collection module was not run, so server behavior for
+this collection remains unverified. No live collection was created or modified,
+and no transcript was reindexed. Ollama smoke evidence is from the separately
+approved prior task; this task made no Ollama request. Phase 10 remains in
+progress.
+
+## PS-039 — Keep stale transcript vectors out of public retrieval
+
+### Problem and decision
+
+Qdrant may retain points for an older immutable transcript revision after a
+new revision is stored, or points after a source row is deleted. The vector
+payload and owner filter alone cannot establish that the source is still
+current. Added a bounded Meeting Service batch check used by Gateway semantic
+search and cross-meeting evidence: for each distinct meeting/transcript pair,
+the repository returns it only if the signed owner owns the meeting and the
+transcript has the maximum persisted `revision_number`. Missing meeting or
+transcript rows therefore fail closed. Duplicate chunks from one source are
+deduplicated for validation, while all valid chunks remain in response order.
+
+This source check is deliberately separate from Qdrant and does not delete
+vectors. The transcript indexing trigger is still synchronous/manual; the
+current outbox and Worker envelope support AI-processing jobs only. No safe
+automatic indexing event/job is claimed in this checkpoint. Deletion has no
+Meeting Service API/event; database-cascaded deletion is hidden at retrieval,
+but physical Qdrant cleanup and bounded reconciliation remain unimplemented.
+
+### Validation and limitations
+
+Focused mock/unit tests passed: 77 tests, 0 failures. Coverage includes the
+owner/latest-revision query shape, Meeting Service principal forwarding,
+duplicate reference deduplication, stale result removal in public and
+cross-meeting paths, and missing-source behavior. This does not verify the SQL
+against live PostgreSQL or the deployed Gateway-to-Meeting-to-Search path.
+No Qdrant, PostgreSQL, Redis/Celery, Worker, or Ollama service was contacted.
+
+## PS-040 — Persist transcript-index job identity without reusing AI semantics
+
+### Design and implementation
+
+The existing outbox row has a foreign key to `processing_jobs`, and its
+publisher, signed envelope, and Worker task accept AI-processing operations
+only. Reusing that row as an indexing event would blur two job contracts and
+make an indexing payload pass through AI-specific validation. The initial
+safe slice therefore adds a separate `transcript_index_jobs` lifecycle table
+with a strict source/generation envelope contract. Job UUIDs are deterministic
+for owner, meeting, immutable transcript revision, and embedding generation;
+the unique source/generation constraint is the database idempotency boundary.
+The generation binds the verified Qwen model digest, 1024 dimensions, and
+versioned Qdrant collection. No transcript text or client-supplied owner is
+placed in the envelope.
+
+Meeting submission, standalone transcript creation, and replacement revision
+creation register the pending row in the same database transaction as their
+source writes. A newer revision marks prior rows superseded and clears old
+leases. PostgreSQL remains authoritative, and the existing Gateway latest-
+revision retrieval gate remains active. Migration `0012_transcript_index_jobs`
+adds the new table without altering existing AI jobs or Qdrant collections.
+
+### Validation and remaining boundary
+
+The focused deterministic command ran 127 tests with 0 failures, including
+strict contract rejection, deterministic job identity, conflict-safe
+repository registration, ownership mismatch rejection, Meeting Service
+registration, existing indexing/retrieval regressions, and the disposable-DB
+safety helper tests. The opt-in PostgreSQL atomic submission test was extended
+to assert source-transaction registration, rollback counts, and supersession,
+but was not run. No migration was applied. These rows are not yet
+outbox-published and no Worker claims or runs them. The next slice must add a
+typed indexing event and purpose-bound signed Worker-to-Search path without
+reusing the AI job envelope; deletion and physical Qdrant reconciliation
+remain separate work.
+
+## PS-041 — Publish and execute revision-bound transcript-index jobs
+
+### Design and implementation
+
+Phase 10.4 extends the shared outbox with a typed transcript-index reference
+without changing the AI-processing envelope. Meeting Service registers the
+index job and stable event atomically with transcript writes. The existing
+Meeting-owned dispatcher selects the matching AI publication route; AI Service
+validates the event and owns both the purpose-specific RS256 authorization
+signature and Celery publication. The signed envelope binds event, job,
+meeting, immutable transcript revision, schema version, generation, owner
+subject, and Meeting Service subject.
+
+Worker verifies that authorization, claims the durable job against the
+persisted event and current transcript revision, closes the claim transaction,
+loads the source through Meeting Service's owner-authorized service, and calls
+the authenticated Search indexing route. Search verifies the indexing-specific
+authorization and supported Qwen model/dimension/collection identity before
+using its existing embedding and Qdrant indexing pipeline. The route also
+requires the configured Ollama provider and exact verified model digest; this
+prevents an explicitly configured legacy OpenAI provider from handling a
+Qwen-authorized indexing job. Indexing jobs have
+separate persisted leases, fencing, three-attempt bounded retry/backoff, and
+superseded-revision checks. No database transaction is held over the embedding
+or Qdrant network operation. Stable IDs and deterministic Qdrant point IDs
+support safe duplicate delivery; delivery remains at-least-once.
+
+### Validation and remaining operations
+
+The final focused mock-only command ran 96 tests successfully across index-job
+registration, typed outbox migration metadata, signing and authorization,
+Worker runtime construction, lifecycle/retry behavior, Search indexing and
+chunking, the in-memory index-to-search flow, Qdrant repository behavior, the
+existing AI publication boundary, Compose key distribution, route rejection
+of wrong provider/digest/collection settings, and a composed Worker-to-Search
+request through an in-memory Qdrant client. That composed test exposed a
+contract defect: strict Pydantic UUID fields rejected canonical UUID strings
+after FastAPI parsed the Worker's JSON request. The envelope now accepts UUID
+objects or canonical UUID strings while retaining strict extra-field,
+generation, and type validation; malformed UUIDs remain rejected. The Search,
+pipeline, in-memory flow, and repository tests were run with the existing
+`.venv` outside the managed sandbox after its asyncio event-loop startup
+stalled; all selected tests then completed. Tests used mocks or an in-memory
+Qdrant client. The disposable PostgreSQL test source was extended but not
+executed. Migrations 0012/0013 were not applied; no PostgreSQL, broker, Worker,
+deployed Search HTTP, embedding provider, or live Qdrant operation was
+performed. Index-job operator requeue and deletion/reconciliation remain
+undefined. Phase 10 stays in progress pending migration and live path
+verification.
+
+## PS-042 — Tombstone deleted meetings before vector cleanup
+
+### Problem
+
+There is no Meeting DELETE route or application use case. Meeting and
+transcript foreign keys cascade hard deletes, which would remove the persisted
+index-job/outbox references needed to coordinate derived Qdrant data. A direct
+Qdrant delete is not an authorization or lifecycle boundary.
+
+### Resolution in this increment
+
+Added an owner-checked internal `MeetingService.delete_meeting()` use case
+that records a nullable `meetings.deleted_at` tombstone and fences queued or
+running transcript-index jobs in the same transaction. Public Meeting,
+transcript, analytics, cross-meeting, and current-source reference queries now
+exclude tombstoned meetings, so stale vectors cannot pass the Gateway's
+current-source validation. Search Qdrant deletion methods require owner and
+meeting identity, with exact transcript identity for revision-level deletion.
+No public endpoint was added.
+
+### Remaining work and verification
+
+Migration `0014_meeting_tombstone` (file
+`0014_meeting_soft_delete_tombstone.py`) was not applied in that checkpoint. Durable cleanup
+registration and separate retry/lease state are now covered in PS-043, but
+cleanup events are held until their signed Worker/Search execution route exists.
+A tombstone prevents retrieval but leaves vectors stored. Focused tests use
+mocks/fake Qdrant only; PostgreSQL, Qdrant and broker behavior remain
+unverified. Direct SQL point deletion is unsupported.
+
+## PS-043 — Register vector cleanup durably before removing points
+
+### Problem
+
+Meeting tombstones and current-source validation protected retrieval, but a
+stale Qdrant projection could remain indefinitely. Hard delete is unsafe
+because Meeting/transcript cascades remove source and index-job references.
+
+### Resolution in this increment
+
+Added `TranscriptIndexCleanupJobRecord` and a strict content-free cleanup
+envelope with stable owner/source-derived job and event IDs. Meeting deletion
+registers a meeting-scoped cleanup job plus typed outbox event in the same
+transaction as tombstoning and index-job fencing. Transcript revision
+supersession registers exact revision cleanup with the new revision's indexing
+registration. Cleanup has its own retry, lease, and live-token-fenced
+completion/failure state. At that checkpoint, the generic publisher held
+cleanup events pending. The Search indexing route rechecks the signed source
+before embedding and before Qdrant mutation; the cleanup-execution increment
+below closes the post-upsert race with an exact scoped delete.
+
+Migration `0015_transcript_cleanup_jobs` (file
+`0015_transcript_index_cleanup_jobs.py`) follows 0014 and extends the
+typed outbox constraint. Downgrade deletes cleanup events and job rows. Static
+and mock tests cover identity/scope, persisted-owner resolution, registration,
+retry/lease behavior, signed source rechecks, and rollback; guarded PostgreSQL
+cases were added but not run. No Qdrant deletion, database migration, broker,
+or Worker execution occurred in that increment.
+
+## PS-044 — Execute transcript cleanup through a dedicated signed path
+
+### Resolution
+
+The existing Meeting-owned outbox dispatcher now includes the typed cleanup
+event and routes it to a dedicated AI Service publication endpoint. Before
+publication, Meeting resolves the cleanup job and owner from persisted Meeting,
+Transcript, cleanup-job, and outbox rows and verifies the current lease and
+source scope. AI validates the strict cleanup envelope, signs a short-lived
+cleanup-specific authorization with its own private key, and publishes
+`mannerai.cleanup_transcript_index_job` using the stable cleanup job ID and
+event ID header. Worker verifies the signature, claims the separate cleanup
+lease, and calls Search; it never connects to Qdrant. Search verifies the
+cleanup-purpose authorization and pinned Qwen collection/model identity, then
+deletes only exact owner+meeting or owner+meeting+transcript scopes. A timeout
+or invalid receipt after possible deletion is retried within the bounded
+cleanup attempt policy. Stable IDs and idempotent exact-filter deletion support
+at-least-once delivery; exactly-once execution is not claimed.
+
+Search indexing now performs an additional source eligibility check after its
+Qdrant upsert and deletes the exact transcript scope if it became stale during
+the write. Cleanup events remain in the existing dispatcher path; no separate
+scheduler was added. The one-shot dispatcher remains available.
+
+### Validation and remaining operations
+
+Mock-only tests cover the typed publication boundary, stable duplicate task
+identity, purpose-bound authorization, worker signature/lease path, Search
+meeting/revision deletion scopes, owner derivation, retry after ambiguous
+timeout, and stale-index compensation. Guarded PostgreSQL/Qdrant tests were not
+run. Migration 0015 remains unapplied; no live Qdrant deletion, broker
+publication, Worker execution, or deployed service request was performed.
+Cleanup retries are bounded; reconciliation and an audited operator requeue
+procedure remain required.
+
+The opt-in PostgreSQL integration module now also exercises cleanup dispatch
+gating, durable lease assignment, active-lease exclusion, expiry/reclaim, and
+stale-token fencing against the persisted cleanup job. The opt-in Qdrant
+integration module now inserts deterministic points into its unique temporary
+collection and verifies exact revision deletion, meeting deletion, and
+preservation of another owner's and meeting's points. These integration cases
+were added but not run; no migration or live Qdrant operation was performed.
+
+## PS-045 — Reconcile durable transcript indexing and cleanup work
+
+### Resolution
+
+Added a Meeting Service-owned one-shot reconciliation repository/service and
+`python -m app.reconcile_transcript_work_once`. It selects current-source
+indexing jobs and authorized cleanup jobs in bounded pages with PostgreSQL
+`FOR UPDATE SKIP LOCKED`, repairs a missing deterministic typed outbox event,
+or returns a due/expired job's previously published event to `pending`. The
+existing dispatcher remains responsible for authenticated AI publication;
+the reconciler does not contact AI, Celery, Search, or Qdrant. It does not
+reactivate `failed`/`superseded` jobs. Published messages that have never been
+claimed are only reissued when the operator supplies an explicit
+`--published-before` cutoff. Qdrant point existence is not scanned.
+
+Migration `0016_transcript_work_indexes` (file
+`0016_transcript_work_reconciliation_indexes.py`) follows 0015 and adds
+partial indexes for pending due work and running lease expiry. Model metadata
+matches the migration. Migration 0013 downgrade is explicitly data-losing: it
+deletes transcript-index outbox rows to restore the older AI-only outbox
+constraint. Migrations 0012-0016 were not applied.
+
+### Validation and remaining operations
+
+Mock-only repository/service and migration tests cover bounded queries,
+`SKIP LOCKED` SQL, source/terminal filters, stable event repair, due retries,
+expired leases, explicit stale-publication cutoff, session/transaction closure,
+and attempt exhaustion. An opt-in PostgreSQL test covers reconciliation of
+due index work and expired cleanup work plus a two-session lock check. An
+opt-in Qdrant test covers repeated exact-scope cleanup and owner isolation.
+Neither live integration suite was run. Terminal requeue still requires an
+authenticated, audited operator mechanism; direct SQL requeue is unsupported.
+Reconciliation cannot detect missing Qdrant points when PostgreSQL already
+records indexing as completed. Phase 10 remains in progress.
+
+## PS-046 — Fail-closed Phase 10 live integration target identity
+
+### Resolution
+
+Centralized test-only PostgreSQL and Qdrant target identity checks. PostgreSQL
+integration tests now require an explicit dedicated URL, an explicit valid
+`DATABASE_URL` for comparison, and separately supplied expected host, port,
+and database identity. Qdrant integration tests require explicit integration
+and application URLs plus an expected host/port identity; the generated
+temporary collection must differ from the configured application collection.
+The legacy `RUN_POSTGRES_INTEGRATION` tests now use the explicit test URL
+instead of opening a connection through shared application settings.
+
+The transcript-revision migration test accepts only empty Alembic bookkeeping
+after downgrade and before repeat execution. Setup cleanup failures are
+reported alongside the original failure without displaying the URL. Migration
+downgrades remain intentionally destructive and are limited to operator-
+verified disposable resources.
+
+### Validation and status
+
+Pure target-validation tests and guard-only tests were added. Guarded live
+PostgreSQL and Qdrant suites were not run, no services were contacted, and no
+migration was applied. Endpoint identity approval and actual live verification
+remain pending; Phase 10 remains in progress. Operational variables and
+commands are documented in `docs/operations/phase10-live-integration-safety.md`.
+
+## PS-047 — Keep Phase 10 migration revision IDs within Alembic's version width
+
+### Problem and resolution
+
+The first isolated PostgreSQL integration run failed because Alembic revision
+`0013_typed_transcript_index_outbox` exceeded PostgreSQL's default
+`alembic_version.version_num VARCHAR(32)`. Static inspection found that all
+forward migration IDs 0013–0016 exceeded the same width. They now use
+`0013_transcript_index_outbox`, `0014_meeting_tombstone`,
+`0015_transcript_cleanup_jobs`, and `0016_transcript_work_indexes`; filenames,
+operations, order, and downgrade behavior remain unchanged. Static tests check
+all migration ID lengths and the chain, and Alembic reports one head at 0016.
+
+The Qwen3 live test helper had collection setup mixed with assertions that
+referenced variables local to the cleanup test. The assertions now execute in
+the cleanup test after its points are inserted. Two unrelated fixtures in the
+atomic PostgreSQL suite were also corrected to use strict JSON UUID parsing
+and to isolate outbox claim candidates; the processing-persistence integration
+module now uses the existing Meeting Service import-isolation helper.
+
+### Validation and compatibility
+
+Live disposable PostgreSQL suites passed: atomic/outbox 15/15,
+transcript-revision migration 3/3, and processing-result persistence 8/8.
+The transcript migration downgrade/re-upgrade succeeded, and each suite
+returned its database to empty Alembic bookkeeping. Live Qdrant suites passed
+3/3 for Qwen collection behavior and 2/2 for standard repository behavior;
+all generated collections were removed. The vectors were deterministic
+fixtures; no Ollama embedding call was made.
+
+No repository evidence confirms the original 0013–0016 IDs were recorded in a
+persistent environment. Revision IDs are persisted migration state, so verify
+deployed `alembic_version` values before promotion. Any database that recorded
+the old IDs needs a separately reviewed compatibility plan. Broker/Celery,
+Worker, deployed Search/Gateway, and end-to-end execution remain unverified.
+Phase 10 remains in progress.
+
+## PS-048 — Require an approved Redis target for opt-in Celery integration
+
+### Problem and resolution
+
+The opt-in Redis/Celery integration test connected directly to the application's
+`CELERY_BROKER_URL`; the opt-in flag alone could therefore direct a destructive
+test-key delete and synthetic task publication to a shared broker. The harness
+now requires a distinct `REDIS_CELERY_INTEGRATION_URL`, compares its parsed
+host/port/database to operator-supplied expected identity values, and parses
+the application broker URL for comparison. Missing, malformed, mismatched, or
+same-target configuration fails before creating a Redis client or launching a
+worker. Credentials are not included in validation messages. This is an
+operator identity allowlist, not cryptographic server attestation.
+
+### Validation and status
+
+Deterministic endpoint-guard tests cover accepted identity, missing values,
+malformed application URL, mismatched endpoint, same-target rejection,
+non-Redis schemes, and invalid port/database fields. The live Redis/Celery test
+was not run; no broker or worker was contacted. Required environment variables
+and the separately authorized command are documented in
+`docs/operations/deferred-live-verification.md`.
+
+## PS-049 — Keep transcript import atomic and processing progress truthful
+
+### Problem and resolution
+
+Phase 14 called for transcript upload and processing progress, but the prior
+page created a meeting and wrote its transcript in separate requests. That
+could leave a meeting without a transcript and did not register the existing
+durable work atomically. The page now parses bounded UTF-8 TXT, WebVTT, SRT, or
+JSON files locally, preserves manual JSON editing, and submits one authenticated
+`POST /meetings/submit` with an idempotency key. The original file bytes are
+not sent or persisted. Existing backend submission code remains responsible
+for authorization and atomic AI/index work registration.
+
+The processing-status endpoint now returns AI status plus the persisted index
+job for the latest immutable transcript revision. Meeting Details shows both
+statuses and polls only while either is pending/running. No progress percentage
+or inferred pipeline stage is exposed. No database schema change was needed.
+
+### Validation and status
+
+Focused frontend checks passed 26 tests; the complete frontend suite passed 56
+tests across 10 files, typecheck passed, and production build passed. Backend
+detail service tests were attempted but stalled at the first `asyncio.run`
+while Python 3.12 Windows Proactor initialized `socket.socketpair()`; a
+faulthandler dump showed the main thread blocked in
+`socket.py:_fallback_socketpair` / `ProactorEventLoop._make_self_pipe`, before
+application assertions. No database or service was contacted. The backend
+status mapping therefore remains unverified by execution in this environment;
+the test and source changes are present for a normal local PowerShell rerun.
+Frontend page/API tests use mocked API boundaries; they do not constitute a
+full frontend-to-Gateway-to-Meeting Service upload test, so end-to-end upload
+is not claimed as verified.
+
+## PS-050 — Verify Phase 14 status scoping and HTTP request contract offline
+
+### Findings and corrections
+
+The processing-status service filtered the latest AI job by owner and meeting,
+but did not require the job's `transcript_id` to match the latest persisted
+transcript. After a revision replacement, a previous revision's AI status
+could therefore appear current. The service now hides that AI job unless its
+transcript ID matches the latest revision. Index status lookup is separately
+filtered by authenticated owner, meeting, current transcript ID, and the
+configured Qwen embedding generation. The API's prior AI-only response remains
+compatible because new indexing fields are optional and default to null.
+
+The index repository was missing its import of the generation constant; the
+new query test exposed and fixed that runtime `NameError`. The final deterministic
+query/service/submission suite passes 12 tests. Its fake transaction test
+checks ordering and identity links for the current transcript revision,
+indexing job, AI processing job/outbox row, idempotency receipt, and transaction
+exit; it does not prove PostgreSQL commit/rollback semantics.
+
+An offline frontend HTTP-contract test now runs the real file parser, Upload
+page, meeting API and API client against a stubbed `fetch`. It verifies the
+Gateway URL, bearer and idempotency headers, no client owner field, and the
+normalized atomic JSON body. This does not run Gateway or Meeting Service.
+
+### Validation and remaining gap
+
+The final frontend suite passed 58 tests across 11 files; `npm run typecheck`
+and `npm run build` passed. `backend.tests.test_transcript_index_job_foundation`
+passed 12 tests in 1.254 seconds. A focused Meeting Detail test and a Gateway
+TestClient submission test both stalled before assertions. Faulthandler showed
+Python 3.12's Windows Proactor blocking in
+`socket.py:_fallback_socketpair` while starting the event loop; TestClient's
+AnyIO portal hit the same path. This is an execution-environment/socketpair
+blocker, not an observed application assertion failure. No live database or
+service was contacted.
+
+The three originally requested Meeting Detail, Meeting Service, and transcript
+route modules were not all individually rerun or completed together after the
+stall was reproduced. Re-run them in an unrestricted local PowerShell session.
+Gateway-to-Meeting Service and PostgreSQL atomicity remain unverified; use the
+existing guarded disposable-database integration test only when its approved
+target is available.
+
+## PS-051 — Establish the premium frontend design baseline
+
+### Findings and resolution
+
+The Phase 14 frontend was audited before any redesign. React routes, page/API
+contracts, auth shell, CSS, responsive rules, and existing tests are inventoried
+in `docs/frontend/design-audit.md`. The current UI is a light, card-based blue
+dashboard with page-local UI patterns and a small set of root CSS variables; it
+has no theme switch, reusable component system, icon set, or implemented
+Settings/cross-meeting route. The first-run transcript form asks for a raw
+organization UUID even though the authenticated personal-organization route
+already exists. That became the first implementation milestone and is recorded
+as completed in PS-052 below.
+
+The local Vite server started successfully and was stopped. Browser automation
+reported no browser access in this chat, so no screenshots or rendered desktop
+or mobile inspection are claimed. Responsive and accessibility observations
+are based on source, not a visual or assistive-technology audit. No application
+behavior was changed and no frontend tests were run during this audit.
+
+### Checkpoint
+
+Phase 14 remains in progress. PS-052 records completion of the organization-
+aware submission flow and persistent Add transcript navigation. Continue with
+shared semantic design tokens and shell components after this functional
+milestone.
+
+## PS-052 — Load personal workspace for transcript submission
+
+### Problem and implementation
+
+The authenticated Upload page required users to manually enter an organization
+UUID. The existing Gateway route `GET /api/v1/organizations/personal` returns
+the verified user's personal organization (`id`, `name`, `role: "owner"`, and
+`created_at`); Gateway derives identity from the authenticated principal. The
+frontend now calls that route through the existing authenticated API client,
+validates the response shape, displays the workspace name without its ID, and
+blocks submission until a valid workspace is loaded. Retrieval failures,
+expired sessions, missing responses, and retry are handled in the page.
+
+The current atomic `POST /api/v1/meetings/submit` contract is unchanged. The
+form supplies `organization_id` from the retrieved personal workspace as
+required by that contract; it never supplies an owner ID. Transcript formats,
+validation, explicit timezone entry, and payload-scoped idempotency keys remain
+unchanged. A protected-shell “Add transcript” navigation action is available
+on all workspace pages, with wrapping navigation styles for narrow layouts.
+
+### Validation and boundary
+
+The frontend suite passed 64 tests across 11 files. New coverage verifies the
+personal-organization client route, workspace loading/success/error/retry and
+missing-response behavior, the authenticated organization lookup followed by
+the unchanged atomic JSON submission through stubbed `fetch`, ID non-display,
+owner-field absence, idempotency behavior, and protected navigation. Existing
+manual JSON and local file-import tests continue to pass. `npm run typecheck`
+and `npm run build` passed. No backend behavior changed, so no backend tests
+were run for this milestone. The HTTP-contract test uses a stubbed Gateway
+response; it does not verify deployed Gateway connectivity or PostgreSQL
+transaction behavior. Phase 14 remains in progress.
+
+## PS-053 — Establish shared frontend design foundation and dashboard command center
+
+### Design and implementation
+
+Design Milestone 2 establishes the Meeting Intelligence Studio visual identity:
+warm paper canvas (`#F3F2ED`), off-white surface (`#FFFEFA`), deep blue-green
+ink (`#17292F`), and restrained cobalt primary actions (`#3156B9`). Semantic
+status/focus colors, typography roles, a 4px spacing scale, surface radii, and
+subtle elevation are CSS tokens in `frontend/src/styles.css`. Typography uses
+local platform fonts; no external font request or UI dependency was added.
+
+Reusable UI foundations now include Button, PageHeader, Panel, StatusBadge,
+Icon, and StatePanel. The protected shell has a distinct wordmark, active route
+states, a skip link, visible focus, responsive navigation, and a single
+Add transcript action. The dashboard is a real command-center view using
+existing analytics, recent-meeting, and upcoming-follow-up API data. It links
+to source meeting records and preserves explicit loading, error/retry, and
+empty states; it does not manufacture counts or activity.
+
+### Validation and limits
+
+Focused dashboard and auth/shell tests passed 10 tests. Full frontend
+validation passed 64 tests across 11 files; `npm run typecheck` and
+`npm run build` passed. `git diff --check` passed with line-ending warnings
+only. The tests use mocked APIs, and the production build does not establish
+visual correctness. Computer-use reported local browser access unavailable,
+so there are no desktop/tablet/mobile screenshots or rendered visual claims.
+Responsive behavior is supported by CSS rules, not viewport screenshot tests.
+Formal contrast and assistive-technology audits remain outstanding. Phase 14
+is still in progress; remaining pages need migration to the shared primitives.
+
+## PS-054 — Redesign Meeting Library and Meeting Workspace
+
+### Implementation
+
+Meeting Library now presents the actual paginated API total, meeting titles,
+available scheduled/created date, meeting state, and AI processing state in a
+responsive card list. Title search and processing-state selection are local to
+the fetched page and the UI says so; no unsupported server-side search contract
+was assumed. Page requests use an active-request guard so a superseded page
+response cannot replace the current result. Meeting-to-details navigation
+stores the list page and local filters; the back link restores that context.
+
+Meeting Details now opens on the AI summary and organizes summary, tasks,
+decisions, transcript, insights, and follow-up drafts in section tabs. Meeting
+metadata and persisted AI/indexing states stay visible above the tabs. The tabs
+use roving focus and ArrowLeft/ArrowRight/Home/End behavior. Transcript
+segments preserve returned text and present available speaker/timestamps in a
+bounded scrolling region. Existing task fields are shown only when present;
+assignee IDs are never displayed as user names. Follow-up suggestions are
+explicitly drafts for owner review; no send behavior was added.
+
+### Validation and remaining visual work
+
+Focused Meeting Library and Meeting Details tests passed 20 tests, covering
+page-scoped filtering, status, count, retry/empty states, stale response
+fencing, restored page navigation, summary-first presentation, status polling,
+tab keyboard behavior, exact transcript text, and safe follow-up rendering.
+The full frontend suite passed 69 tests across 11 files; typecheck, production
+build, and `git diff --check` passed. Tests use mocked APIs. Browser access was unavailable, so no rendered screenshots or
+desktop/tablet/mobile visual verification are claimed. Formal contrast and
+assistive-technology review remain pending. Phase 14 remains in progress.
+
+## PS-055 — Build supported intelligence workspaces without crossing the model gate
+
+### Contract decision and implementation
+
+Gateway Search results contain transcript/chunk identity, raw similarity,
+text, segment metadata and times, but no meeting title or date. Search now
+makes provenance and current source navigation prominent while keeping IDs
+in an explicit disclosure. Adding title/date enrichment would require a
+separate owner-scoped batch contract; none was added in this milestone.
+
+Cross-meeting structured/evidence retrieval exists at the authenticated
+Gateway boundary. The protected Intelligence page uses only its evidence
+response and links records to their meetings. It does not call the answer
+route because Phase 7.1 generation remains fail-closed pending tokenizer and
+runtime budget verification. The UI identifies this limitation.
+
+Analytics additionally consumes the existing recurring-blocker and
+speaker-participation routes. It displays persisted evidence/counts and keeps
+the documented limitations visible: no completion-event history and no
+speaker identity matching across meetings.
+
+### Validation and boundary
+
+Focused Search/Analytics/Intelligence/protected-navigation tests passed 16
+tests across 4 files. The full frontend suite passed 75 tests across 13 files.
+Tests use mocked APIs and cover loading/empty/error, source links, contract
+data and protected navigation. `npm run typecheck`, `npm run build`, and
+`git diff --check` all passed. No live service, database, broker, or model
+operation was performed. Browser access was unavailable, so screenshots and
+rendered responsive review remain pending. Phase 14 remains in progress.
+
+## PS-056 — Complete account settings and strengthen auth/accessibility states
+
+### Implementation
+
+The existing authenticated `PATCH /users/me` route only accepts the email
+field, and `GET /organizations/personal` supplies the owner's workspace.
+Settings now integrates those contracts, updates AuthContext after successful
+email changes, hides organization IDs, and shows workspace lookup errors
+without blocking profile settings. Preferences and remote-session management
+are presented as unavailable; only current-session logout is exposed.
+
+Login and Signup gained accessible show/hide password buttons using the same
+submitted value, field-associated validation descriptions, and form busy
+state. A targeted contrast calculation found the old `muted-soft` color at
+3.80:1 on white, so it was changed to `#5b6d73` (5.36:1 on white and 4.83:1 on
+the canvas). This samples shared text tokens; it does not constitute a full
+accessibility audit.
+
+### Validation boundary
+
+Focused tests cover the existing profile update contract, Settings profile and
+workspace states, password visibility, and protected shell navigation. The
+focused protected-route command passed 3 tests. `npm test -- --run
+--reporter=dot` passed 82 tests across 15 files; `npm run typecheck`,
+`npm run build`, and `git diff --check` passed. Browser access was unavailable,
+and no rendered responsive screenshots or assistive-technology testing are
+claimed. No backend, database, live service, or model behavior changed.

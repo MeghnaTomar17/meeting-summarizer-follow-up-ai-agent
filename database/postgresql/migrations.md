@@ -43,9 +43,44 @@ alembic -c alembic.ini revision --autogenerate -m "describe change"
 - Forward-only migrations in CI; rollbacks documented in runbooks
 - One canonical migration system for the entire platform
 
-## Migration head and local database state
+## Migration chain and recorded database state
 
-The current migration head is `0006_processing_jobs`:
+The current repository migration head is `0016_transcript_work_indexes`.
+The revisions added after `0006_processing_jobs` are:
+
+```text
+0007_organizations_memberships
+  → 0008_transcript_revisions
+    → 0009_atomic_meeting_submission
+      → 0010_outbox_ambiguous_recovery
+        → 0011_meeting_timezone
+          → 0012_transcript_index_jobs
+            → 0013_transcript_index_outbox
+              → 0014_meeting_tombstone
+                → 0015_transcript_cleanup_jobs
+                  → 0016_transcript_work_indexes
+```
+
+Alembic revision IDs 0013–0016 were shortened to fit Alembic's default
+`alembic_version.version_num VARCHAR(32)` width. Their current IDs and
+predecessor relationships are:
+
+| Revision file | Current revision ID | `down_revision` |
+| --- | --- | --- |
+| `0013_typed_transcript_index_outbox.py` | `0013_transcript_index_outbox` | `0012_transcript_index_jobs` |
+| `0014_meeting_soft_delete_tombstone.py` | `0014_meeting_tombstone` | `0013_transcript_index_outbox` |
+| `0015_transcript_index_cleanup_jobs.py` | `0015_transcript_cleanup_jobs` | `0014_meeting_tombstone` |
+| `0016_transcript_work_reconciliation_indexes.py` | `0016_transcript_work_indexes` | `0015_transcript_cleanup_jobs` |
+
+These are repository migration definitions, not evidence that a persistent
+database has applied them. Persistent database migration state and
+compatibility with any database that recorded the former 0013–0016 revision
+IDs remain unverified. Inspect `alembic_version.version_num` on each approved
+persistent target before deployment; do not stamp a database to head without
+a separately reviewed, target-specific reconciliation plan.
+
+Historical local-database observations follow and must not be read as current
+state for a persistent environment:
 
 ```text
 0001_meetings_transcripts

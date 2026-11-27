@@ -122,10 +122,14 @@ findings from separate runs may coexist.
 The AI mapper produces `MeetingInsightBase` values with a trusted meeting ID;
 it does not persist them. `MeetingInsightRepository` provides create,
 get-by-ID, and meeting-scoped list queries, flushing writes without committing.
-There is no insight-specific domain service or public route. Revision
-`0005_meeting_insights` is applied in the current PostgreSQL schema at head
-`0006_processing_jobs`; the AI service still does not automatically persist
-mapped outputs.
+There is no insight-specific domain service; the owner-scoped Meeting Service
+route lists insights after checking meeting ownership. In the background job
+path, Meeting Service persists successful mapped insight outputs in the same
+transaction as terminal job status and result JSON. Migration
+`0011_meeting_timezone` adds a nullable `timezone_name` to meetings; existing
+rows remain `NULL`, with no inference from `scheduled_at` or host settings.
+Whether a deployment has applied that migration is environment-specific and is
+not implied by the source tree.
 
 ### Result indexes and query behavior
 
@@ -320,9 +324,11 @@ CREATE DATABASE mannerai_meetings;
 
 ## Vector index boundary (through Phase 10.5)
 
-The first Qdrant collection contract is documented in
+The Qdrant collection contracts are documented in
 [`database/qdrant/collections.md`](../../database/qdrant/collections.md).
-`meeting_chunks` stores normalized transcript text slices and only the source,
+The preserved legacy `meeting_chunks` collection stores 1536-dimensional
+vectors. Qwen embeddings use the separate `meeting_chunks_qwen3_v1`
+collection. Both store normalized transcript text slices and only the source,
 ordering, speaker/time/language, and ownership metadata needed for retrieval.
 It does not duplicate full Meeting, Transcript, User, or domain-result
 entities. The authoritative transcript is fetched from PostgreSQL and passed
@@ -330,9 +336,13 @@ through the shared `normalize_transcript()` path before chunking.
 
 Search Service defines the vector payload, deterministic point ID, embedding
 request/response and model identity contracts, and configuration for collection
-name, dimensions, distance, model identity, and chunk-size target. The current
-configuration defaults are `meeting_chunks`, 1536 dimensions, and cosine
-distance. No PostgreSQL vector table or migration is introduced. Phase 10.4
+name, dimensions, distance, model identity, manifest digest, and chunk-size
+target. Qwen defaults are `meeting_chunks_qwen3_v1`, 1024 dimensions, and
+cosine distance, using local Ollama model `qwen3-embedding:0.6b`. No
+PostgreSQL vector table or migration is introduced. Collection initialization
+creates only the configured collection when missing and rejects incompatible
+dimensions/distance; it never migrates or recreates the legacy collection.
+Phase 10.4
 adds a Search-owned Qdrant repository with explicit collection initialization
 and configuration validation, transcript-batch upsert/replacement, and
 transcript/meeting deletion. Collection replacement is an upsert followed by
@@ -343,6 +353,46 @@ operation remains unverified unless the opt-in integration test is run.
 Phase 10.5 queries only with a mandatory `owner_id` filter derived from a
 Gateway-signed Search-audience principal. It continues to use owner scope and
 does not use `organization_id` for authorization.
+
+Transcript writes now register a `transcript_index_jobs` row keyed uniquely
+by meeting, immutable transcript revision, and embedding generation. It stores
+lifecycle identity and lease/retry fields only; transcript text remains in
+`transcripts`. Registration and superseding prior revisions share the source
+write transaction. Revision `0012_transcript_index_jobs` adds the durable
+index-job record, and revision `0013_transcript_index_outbox` adds the typed
+outbox reference. On 2026-11-12, the guarded atomic/outbox,
+transcript-revision migration, and processing-result persistence suites passed
+against dedicated disposable PostgreSQL databases. They verified upgrade
+through 0016, teardown, and the transcript revision downgrade/re-upgrade path.
+The Worker publication and Search execution path exists in code and
+deterministic mock/in-memory tests; broker, Worker, deployed Search, and
+end-to-end service behavior remain unverified.
+
+Migration `0014_meeting_tombstone` (file
+`0014_meeting_soft_delete_tombstone.py`) adds nullable
+`meetings.deleted_at` and an index for bounded tombstone scans. Meeting
+Service's internal owner-checked soft-delete use case writes this marker and
+supersedes pending or running transcript-index jobs in the same transaction.
+Owner-facing Meeting, Transcript, analytics, and current-source queries
+exclude tombstoned rows. Migration `0015_transcript_cleanup_jobs` (file
+`0015_transcript_index_cleanup_jobs.py`) adds a
+separate cleanup lifecycle table, a typed `cleanup_job_id` outbox reference,
+and the cleanup event variant. Tombstoning and revision supersession register
+stable cleanup job/event identities within their existing source transactions.
+Cleanup claims, bounded retry metadata, leases, and stale-token fencing are
+modeled separately from indexing jobs. The Meeting-owned dispatcher routes
+typed cleanup events through a dedicated authenticated AI publication
+endpoint; AI signs the cleanup-purpose authorization, and the Worker calls
+Search, which deletes only an exact owner+meeting or owner+meeting+revision
+scope from the configured versioned collection. Repeated delivery is
+idempotent and remains at-least-once. Guarded PostgreSQL tests verified
+tombstone/cleanup registration, cleanup lease fencing, and reconciliation
+against disposable PostgreSQL. The Qdrant cleanup tests passed against an
+isolated Qdrant endpoint. Celery, Worker, and deployed Search execution remain
+unverified. The tested databases were downgraded to base; application or
+shared-environment migration state is unknown. Qdrant points can remain
+stored until the cleanup path is operationally run even though Gateway
+retrieval rejects stale sources.
 
 Index metadata carries `owner_id` from persisted `Meeting.created_by` and
 `organization_id`. Future retrieval must derive allowed meeting/owner scope
