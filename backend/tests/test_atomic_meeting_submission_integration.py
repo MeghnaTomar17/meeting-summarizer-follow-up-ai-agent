@@ -1371,6 +1371,21 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
 
         now = datetime.now(timezone.utc)
         first_token = uuid.uuid4()
+        # Submission also registers a transcript-indexing outbox event for the
+        # same revision (and other tests may leave pending events). Defer every
+        # other pending event so this test exercises only the AI event.
+        from sqlalchemy import update
+
+        async with self.sessions() as session:
+            async with session.begin():
+                await session.execute(
+                    update(JobOutboxEvent)
+                    .where(
+                        JobOutboxEvent.id != event.id,
+                        JobOutboxEvent.status == "pending",
+                    )
+                    .values(available_at=now + timedelta(days=1))
+                )
         async with self.sessions() as session:
             async with session.begin():
                 claimed = await JobOutboxRepository(session).claim_next(
@@ -1379,10 +1394,11 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
                     locked_until=now + timedelta(minutes=2),
                     max_attempts=3,
                 )
-                self.assertEqual(claimed.id, event.id)
-                self.assertEqual(claimed.attempt_count, 1)
-                self.assertEqual(claimed.ambiguity_recovery_count, 0)
-                self.assertEqual(claimed.last_error_category, "publication_outcome_unknown")
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed.id, event.id)
+        self.assertEqual(claimed.attempt_count, 1)
+        self.assertEqual(claimed.ambiguity_recovery_count, 0)
+        self.assertEqual(claimed.last_error_category, "publication_outcome_unknown")
 
         # A separate committed read establishes that the marker is durable
         # before any external publication call could begin.

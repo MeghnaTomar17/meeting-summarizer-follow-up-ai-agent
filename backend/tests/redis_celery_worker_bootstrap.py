@@ -95,7 +95,9 @@ class _ReportingExecutor:
     async def execute(self, job):
         from redis import Redis
 
-        meeting = SimpleNamespace(id=MEETING_ID, created_by=USER_ID)
+        meeting = SimpleNamespace(
+            id=MEETING_ID, created_by=USER_ID, timezone_name="UTC", deleted_at=None
+        )
         transcript = SimpleNamespace(
             id=TRANSCRIPT_ID,
             meeting_id=MEETING_ID,
@@ -112,6 +114,11 @@ class _ReportingExecutor:
         class TranscriptRepository:
             async def get_by_meeting_id(self, meeting_id):
                 return transcript if meeting_id == MEETING_ID else None
+
+            async def get_revision(self, meeting_id, transcript_id):
+                if meeting_id == MEETING_ID and transcript_id == TRANSCRIPT_ID:
+                    return transcript
+                return None
 
         meeting_service = _meeting["MeetingService"](
             object(), MeetingRepository(), TranscriptRepository()

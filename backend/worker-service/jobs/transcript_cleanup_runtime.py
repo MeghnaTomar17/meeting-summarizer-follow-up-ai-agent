@@ -70,11 +70,16 @@ class TranscriptCleanupWorkerRuntime:
         )
         repository_factory = self._repository_factory
         if repository_factory is None:
-            from app.repositories.transcript_index_cleanup_job_repository import (
-                TranscriptIndexCleanupJobRepository,
-            )
+            from jobs.runtime import load_service_attributes
 
-            repository_factory = TranscriptIndexCleanupJobRepository
+            repository_factory = load_service_attributes(
+                "meeting-service",
+                {
+                    "app.repositories.transcript_index_cleanup_job_repository": (
+                        "TranscriptIndexCleanupJobRepository",
+                    )
+                },
+            )["TranscriptIndexCleanupJobRepository"]
         try:
             async with session_factory() as session:
                 async with session.begin():

@@ -23,8 +23,21 @@ def _backend_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def _load_service_types() -> dict[str, Any]:
-    """Import service packages in isolation; each backend owns an ``app`` name."""
+_ISOLATED_SERVICE_ROOTS = ("worker-service", "ai-service", "meeting-service")
+
+
+def load_service_attributes(
+    service: str, modules: dict[str, tuple[str, ...]]
+) -> dict[str, Any]:
+    """Import attributes from another backend service's ``app`` package.
+
+    Every backend service owns a top-level ``app`` package, so a worker process
+    cannot import Meeting Service or AI Service modules by their plain names.
+    The target service root is placed first on ``sys.path`` while its modules are
+    imported; afterwards the worker's own ``app`` modules and path are restored.
+    Imported classes and functions keep working because they hold references
+    to their own module globals.
+    """
     backend = _backend_root()
     original_path = list(sys.path)
     original_app_modules = {
@@ -32,58 +45,58 @@ def _load_service_types() -> dict[str, Any]:
         for name, module in sys.modules.items()
         if name == "app" or name.startswith("app.")
     }
-
-    def import_from(service: str, modules: dict[str, tuple[str, ...]]) -> dict[str, Any]:
+    try:
         for name in list(sys.modules):
             if name == "app" or name.startswith("app."):
                 del sys.modules[name]
-        service_root = str(backend / service)
-        for root in (str(backend / "worker-service"), str(backend / "ai-service"), str(backend / "meeting-service")):
+        for root in (str(backend / item) for item in _ISOLATED_SERVICE_ROOTS):
             while root in sys.path:
                 sys.path.remove(root)
-        sys.path.insert(0, service_root)
+        sys.path.insert(0, str(backend / service))
         found: dict[str, Any] = {}
         for module_name, attributes in modules.items():
             module = importlib.import_module(module_name)
             for attribute in attributes:
                 found[attribute] = getattr(module, attribute)
         return found
-
-    try:
-        ai_types = import_from(
-            "ai-service",
-            {
-                "app.config.settings": ("get_settings",),
-                "app.background_processing": (
-                    "AIProcessingJob",
-                    "AIProcessingJobExecutorService",
-                ),
-                "app.processing_service": ("AIProcessingService",),
-                "agents.orchestrator": ("AIProcessingOrchestrator",),
-                "llm.provider_factory": ("create_model_provider",),
-            },
-        )
-        meeting_types = import_from(
-            "meeting-service",
-            {
-                "app.repositories.meeting_repository": ("MeetingRepository",),
-                "app.repositories.transcript_repository": ("TranscriptRepository",),
-                "app.services.meeting_service": ("MeetingService",),
-                "app.services.transcript_input_provider": (
-                    "MeetingServiceTranscriptInputProvider",
-                ),
-                "app.services.processing_result_persistence": (
-                    "persist_processing_result",
-                ),
-            },
-        )
-        return {**ai_types, **meeting_types, "backend_root": backend}
     finally:
         for name in list(sys.modules):
             if name == "app" or name.startswith("app."):
                 del sys.modules[name]
         sys.modules.update(original_app_modules)
         sys.path[:] = original_path
+
+
+def _load_service_types() -> dict[str, Any]:
+    """Import service packages in isolation; each backend owns an ``app`` name."""
+    ai_types = load_service_attributes(
+        "ai-service",
+        {
+            "app.config.settings": ("get_settings",),
+            "app.background_processing": (
+                "AIProcessingJob",
+                "AIProcessingJobExecutorService",
+            ),
+            "app.processing_service": ("AIProcessingService",),
+            "agents.orchestrator": ("AIProcessingOrchestrator",),
+            "llm.provider_factory": ("create_model_provider",),
+        },
+    )
+    meeting_types = load_service_attributes(
+        "meeting-service",
+        {
+            "app.repositories.meeting_repository": ("MeetingRepository",),
+            "app.repositories.transcript_repository": ("TranscriptRepository",),
+            "app.services.meeting_service": ("MeetingService",),
+            "app.services.transcript_input_provider": (
+                "MeetingServiceTranscriptInputProvider",
+            ),
+            "app.services.processing_result_persistence": (
+                "persist_processing_result",
+            ),
+        },
+    )
+    return {**ai_types, **meeting_types, "backend_root": _backend_root()}
 
 
 class _Phase8ExecutorAdapter:

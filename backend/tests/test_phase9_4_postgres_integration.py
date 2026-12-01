@@ -36,6 +36,7 @@ class Phase9_4PostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
             expected_port=os.environ.get("POSTGRES_TEST_EXPECTED_PORT"),
             expected_database=os.environ.get("POSTGRES_TEST_EXPECTED_DATABASE"),
         )
+        self.test_database_url = test_database_url
         await init_database(
             test_database_url,
             pool_size=2,
@@ -77,7 +78,7 @@ class Phase9_4PostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
         from shared.database.models.processing_job import ProcessingJobRecord
         from shared.jobs.lifecycle import JobStatus, PostgresJobLifecycle
 
-        settings = get_worker_settings()
+        settings = get_worker_settings(self.test_database_url)
         lifecycle = PostgresJobLifecycle(settings)
         try:
             await lifecycle.register(
@@ -114,7 +115,7 @@ class Phase9_4PostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
         from shared.database.models.processing_job import ProcessingJobRecord
         from shared.jobs.lifecycle import FailureCategory, JobStatus, PostgresJobLifecycle
 
-        lifecycle = PostgresJobLifecycle(get_worker_settings())
+        lifecycle = PostgresJobLifecycle(get_worker_settings(self.test_database_url))
         kwargs = dict(
             job_id=self.job_id,
             meeting_id=self.meeting_id,
@@ -213,7 +214,7 @@ class Phase9_4PostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await lifecycle.aclose()
 
 
-def get_worker_settings():
+def get_worker_settings(database_url: str):
     for module_name in list(sys.modules):
         if module_name == "app" or module_name.startswith("app."):
             del sys.modules[module_name]
@@ -222,7 +223,9 @@ def get_worker_settings():
     sys.path.insert(0, str(WORKER_ROOT))
     from app.config.settings import WorkerSettings
 
-    return WorkerSettings()
+    # Lifecycle writes must go to the validated disposable target, never the
+    # application DATABASE_URL.
+    return WorkerSettings(database_url=database_url)
 
 
 if __name__ == "__main__":

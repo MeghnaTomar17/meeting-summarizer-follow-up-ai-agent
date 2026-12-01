@@ -13,6 +13,14 @@ redis==5.2.1
 qdrant-client==1.12.1
 httpx==0.28.1
 celery==5.4.0
+# Celery transport stack pinned explicitly: unpinned kombu drifted to releases
+# that need newer redis-py and the undeclared ``packaging`` module, which made
+# the Redis worker crash at start-up on fresh installs.
+kombu==5.6.2
+amqp==5.3.1
+billiard==4.2.4
+vine==5.1.0
+packaging==26.2
 python-multipart==0.0.20
 python-jose[cryptography]==3.3.0
 passlib[bcrypt]==1.7.4
