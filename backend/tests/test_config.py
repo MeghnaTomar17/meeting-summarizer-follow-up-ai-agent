@@ -144,6 +144,7 @@ class ConfigTestCase(unittest.TestCase):
             app_env=AppEnv.PRODUCTION,
             internal_principal_public_key=public_key_pem,
             outbox_publication_auth_private_key=outbox_private_pem,
+            background_job_verification_public_key=public_key_pem,
         )
 
         self.assertEqual(settings.internal_principal_public_key, public_key_pem)

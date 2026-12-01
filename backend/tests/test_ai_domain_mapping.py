@@ -82,7 +82,7 @@ class AIDomainMappingTests(unittest.TestCase):
             tasks=[self.task.TaskCandidate(title="Send notes", due_date=date(2026, 11, 3))]
         )
         with self.assertRaisesRegex(
-            self.mapping.AIOutputMappingError, "datetime domain contract"
+            self.mapping.AIOutputMappingError, "configured timezone"
         ):
             self.mapping.map_task_output(output, meeting_id=MEETING_ID)
 

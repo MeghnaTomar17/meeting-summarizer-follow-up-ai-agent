@@ -266,6 +266,7 @@ class SemanticSearchTests(unittest.IsolatedAsyncioTestCase):
             _env_file=None,
             app_env=AppEnv.PRODUCTION,
             internal_principal_public_key=self.public_pem,
+            background_job_verification_public_key=self.public_pem,
         )
         self.assertEqual(accepted.internal_principal_public_key, self.public_pem)
 
