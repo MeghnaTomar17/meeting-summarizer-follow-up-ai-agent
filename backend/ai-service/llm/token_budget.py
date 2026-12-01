@@ -1,8 +1,10 @@
 """Fail-closed token-budget interface for complete provider requests.
 
-There is deliberately no built-in approximate counter. The installed Ollama
-configuration has no verified preflight counter for the rendered chat request,
-so assessments remain UNVERIFIED and production provider calls are blocked.
+There is deliberately no approximate counter. Without an exact counter, an
+effective context, an output ceiling and a per-agent policy, assessments are
+UNVERIFIED and provider calls are blocked. The only production counter is the
+Ollama-rendered, model-tokenizer counter in ``llm.ollama_runtime``, which the
+Ollama provider enables only with matching operator parity evidence.
 """
 
 from __future__ import annotations
@@ -78,9 +80,9 @@ class TokenBudgetService:
             for scope in _PROCESSING_SCOPES
         }
 
-    def assess(
+    def _preflight(
         self, metadata: ModelMetadata, request: ModelRequest
-    ) -> BudgetAssessment:
+    ) -> BudgetAssessment | tuple[str, AgentBudgetPolicy]:
         scope = request.budget_scope or "unspecified"
         policy = self._policies.get(scope)
         reasons: list[str] = []
@@ -145,20 +147,15 @@ class TokenBudgetService:
             )
 
         assert policy is not None and self._counter is not None
-        try:
-            count = self._counter.count_request_tokens(metadata, request)
-        except Exception:
-            return BudgetAssessment(
-                status=BudgetStatus.UNVERIFIED,
-                provider=metadata.provider,
-                model_id=metadata.model_id,
-                budget_scope=scope,
-                input_tokens=None,
-                output_reserve_tokens=policy.output_reserve_tokens,
-                safety_margin_tokens=policy.safety_margin_tokens,
-                effective_context_limit_tokens=metadata.effective_context_limit_tokens,
-                reasons=("token_counter_failed",),
-            )
+        return scope, policy
+
+    def _from_count(
+        self,
+        metadata: ModelMetadata,
+        scope: str,
+        policy: AgentBudgetPolicy,
+        count: TokenCount,
+    ) -> BudgetAssessment:
         if type(count.value) is not int or type(count.exact) is not bool:
             return BudgetAssessment(
                 status=BudgetStatus.UNVERIFIED,
@@ -215,11 +212,74 @@ class TokenBudgetService:
             effective_context_limit_tokens=metadata.effective_context_limit_tokens,
         )
 
+
+    @staticmethod
+    def _counter_failed(
+        metadata: ModelMetadata, scope: str, policy: AgentBudgetPolicy
+    ) -> BudgetAssessment:
+        return BudgetAssessment(
+            status=BudgetStatus.UNVERIFIED,
+            provider=metadata.provider,
+            model_id=metadata.model_id,
+            budget_scope=scope,
+            input_tokens=None,
+            output_reserve_tokens=policy.output_reserve_tokens,
+            safety_margin_tokens=policy.safety_margin_tokens,
+            effective_context_limit_tokens=metadata.effective_context_limit_tokens,
+            reasons=("token_counter_failed",),
+        )
+
+    def assess(
+        self, metadata: ModelMetadata, request: ModelRequest
+    ) -> BudgetAssessment:
+        gate = self._preflight(metadata, request)
+        if isinstance(gate, BudgetAssessment):
+            return gate
+        scope, policy = gate
+        if getattr(self._counter, "count_request_tokens_async", None) is not None:
+            # Asynchronous counters (Ollama rendering) are only usable from
+            # assess_async; never fall back to a different counting path.
+            return self._counter_failed(metadata, scope, policy)
+        try:
+            count = self._counter.count_request_tokens(metadata, request)
+        except Exception:
+            return self._counter_failed(metadata, scope, policy)
+        return self._from_count(metadata, scope, policy, count)
+
+    async def assess_async(
+        self, metadata: ModelMetadata, request: ModelRequest
+    ) -> BudgetAssessment:
+        """Like assess(), additionally supporting counters that must await I/O."""
+        gate = self._preflight(metadata, request)
+        if isinstance(gate, BudgetAssessment):
+            return gate
+        scope, policy = gate
+        count_async = getattr(self._counter, "count_request_tokens_async", None)
+        try:
+            if count_async is not None:
+                count = await count_async(metadata, request)
+            else:
+                count = self._counter.count_request_tokens(metadata, request)
+        except Exception:
+            return self._counter_failed(metadata, scope, policy)
+        return self._from_count(metadata, scope, policy, count)
+
     def require_verified_fit(
         self, metadata: ModelMetadata, request: ModelRequest
     ) -> BudgetAssessment:
         """Block generation unless complete request accounting has proved a fit."""
         assessment = self.assess(metadata, request)
+        if assessment.status is BudgetStatus.UNVERIFIED:
+            raise ModelBudgetUnverifiedError()
+        if assessment.status is BudgetStatus.EXCEEDS_BUDGET:
+            raise ModelBudgetExceededError()
+        return assessment
+
+    async def require_verified_fit_async(
+        self, metadata: ModelMetadata, request: ModelRequest
+    ) -> BudgetAssessment:
+        """Asynchronous counterpart of require_verified_fit()."""
+        assessment = await self.assess_async(metadata, request)
         if assessment.status is BudgetStatus.UNVERIFIED:
             raise ModelBudgetUnverifiedError()
         if assessment.status is BudgetStatus.EXCEEDS_BUDGET:

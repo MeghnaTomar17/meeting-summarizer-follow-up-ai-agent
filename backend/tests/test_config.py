@@ -39,6 +39,17 @@ def _load_service_settings_module(service_name: str) -> ModuleType:
 
 
 class ConfigTestCase(unittest.TestCase):
+    def test_settings_load_without_repository_root_as_in_container_images(self) -> None:
+        # Images copy service code and requirements.txt but not .env.example;
+        # settings must fall back to the process environment, not crash.
+        from unittest.mock import patch
+
+        import shared.config.base as base
+
+        with patch.object(base, "find_repository_root", side_effect=FileNotFoundError("no root")):
+            self.assertIsNone(base.repository_env_file())
+            self.assertEqual(base.SharedSettings().app_name, base.SharedSettings.model_fields["app_name"].default)
+
     def setUp(self) -> None:
         self._original_env = os.environ.copy()
         get_base_settings.cache_clear()

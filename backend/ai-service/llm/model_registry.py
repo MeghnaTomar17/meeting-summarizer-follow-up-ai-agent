@@ -41,10 +41,10 @@ _MODELS = {
         tokenizer_id=None,
         metadata_source="https://ollama.com/library/llama3.2",
         metadata_notes=(
-            "Published model context is verified; effective Ollama runtime context is unknown.",
-            "Installed model digest is not pinned by the configured tag.",
-            "No verified tokenizer implementation is registered.",
-            "No maximum output-token limit is configured or verified.",
+            "Static defaults only: the Ollama provider replaces context, output "
+            "ceiling and tokenizer with runtime-verified values per request.",
+            "The installed digest and tokenizer are read from Ollama and must "
+            "match operator token-parity evidence before generation.",
         ),
     )
 }

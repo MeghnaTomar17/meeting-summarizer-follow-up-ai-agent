@@ -173,11 +173,18 @@ services:
       AI_MODEL_PROVIDER: ${AI_MODEL_PROVIDER:-ollama}
       AI_MODEL: ${AI_MODEL:-llama3.2:3b}
       OLLAMA_BASE_URL: ${OLLAMA_DOCKER_BASE_URL:-http://host.docker.internal:11434}
-      OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-30}
+      OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-300}
+      AI_CONTEXT_TOKENS: ${AI_CONTEXT_TOKENS:-8192}
+      AI_MAX_OUTPUT_TOKENS: ${AI_MAX_OUTPUT_TOKENS:-4096}
+      AI_BUDGET_SAFETY_MARGIN_TOKENS: ${AI_BUDGET_SAFETY_MARGIN_TOKENS:-256}
+      AI_TOKEN_PARITY_EVIDENCE_PATH: /app/.mannerai/ollama-token-parity.json
       GEMINI_API_KEY:
       GEMINI_MODEL:
       BACKGROUND_JOB_SIGNING_PRIVATE_KEY:
       OUTBOX_PUBLICATION_AUTH_PUBLIC_KEY:
+    volumes:
+      # Token-parity evidence from backend/scripts/ollama_token_parity_calibrate.py
+      - ./.mannerai:/app/.mannerai:ro
     ports:
       - "${AI_SERVICE_PORT:-8002}:8002"
     depends_on:
@@ -243,9 +250,16 @@ services:
       AI_MODEL_PROVIDER: ${AI_MODEL_PROVIDER:-ollama}
       AI_MODEL: ${AI_MODEL:-llama3.2:3b}
       OLLAMA_BASE_URL: ${OLLAMA_DOCKER_BASE_URL:-http://host.docker.internal:11434}
-      OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-30}
+      OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-300}
+      AI_CONTEXT_TOKENS: ${AI_CONTEXT_TOKENS:-8192}
+      AI_MAX_OUTPUT_TOKENS: ${AI_MAX_OUTPUT_TOKENS:-4096}
+      AI_BUDGET_SAFETY_MARGIN_TOKENS: ${AI_BUDGET_SAFETY_MARGIN_TOKENS:-256}
+      AI_TOKEN_PARITY_EVIDENCE_PATH: /app/.mannerai/ollama-token-parity.json
       PROCESSING_JOB_LEASE_SECONDS: ${PROCESSING_JOB_LEASE_SECONDS:-960}
       CELERY_TASK_TIME_LIMIT_SECONDS: ${CELERY_TASK_TIME_LIMIT_SECONDS:-900}
+    volumes:
+      # Token-parity evidence from backend/scripts/ollama_token_parity_calibrate.py
+      - ./.mannerai:/app/.mannerai:ro
     command:
       [
         "celery", "-A", "worker_queue.celery_app:celery_app", "worker",
@@ -279,7 +293,7 @@ services:
       AI_MODEL_PROVIDER: ${AI_MODEL_PROVIDER:-ollama}
       AI_MODEL: ${AI_MODEL:-llama3.2:3b}
       OLLAMA_BASE_URL: ${OLLAMA_DOCKER_BASE_URL:-http://host.docker.internal:11434}
-      OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-30}
+      OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-300}
     ports:
       - "${WORKER_SERVICE_PORT:-8004}:8004"
     depends_on:

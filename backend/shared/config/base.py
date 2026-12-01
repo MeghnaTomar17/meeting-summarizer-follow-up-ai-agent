@@ -45,8 +45,15 @@ def find_repository_root() -> Path:
 
 
 def repository_env_file() -> Path | None:
-    """Return repository-root .env when present; otherwise rely on process environment."""
-    env_path = find_repository_root() / ".env"
+    """Return repository-root .env when present; otherwise rely on process environment.
+
+    Container images contain only the service code (no .env.example marker), so
+    an absent repository root means "process environment only", not an error.
+    """
+    try:
+        env_path = find_repository_root() / ".env"
+    except FileNotFoundError:
+        return None
     return env_path if env_path.is_file() else None
 
 

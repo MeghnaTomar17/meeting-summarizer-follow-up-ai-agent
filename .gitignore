@@ -47,3 +47,6 @@ volumes/
 
 # Cursor / local IDE state (optional local-only files)
 .cursor/
+
+# Operator-recorded runtime evidence (machine-specific)
+.mannerai/

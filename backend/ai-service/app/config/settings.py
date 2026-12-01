@@ -46,7 +46,20 @@ class AISettings(SharedSettings):
     ai_model_provider: Literal["ollama"] = "ollama"
     ai_model: str = "llama3.2:3b"
     ollama_base_url: str = "http://localhost:11434"
-    ollama_timeout_seconds: float = Field(default=30.0, gt=0)
+    # Local CPU generation of a full structured answer routinely takes minutes;
+    # keep this below CELERY_TASK_TIME_LIMIT_SECONDS.
+    ollama_timeout_seconds: float = Field(default=300.0, gt=0)
+    # Token-budget policy (see docs/architecture/model-context-budgeting.md).
+    # AI_CONTEXT_TOKENS is sent to Ollama as num_ctx on every request, so the
+    # effective runtime context is the configured value, never a server default.
+    ai_context_tokens: int = Field(default=8192, ge=1024, le=131072)
+    # Upper bound for any per-agent output reserve (sent as num_predict).
+    ai_max_output_tokens: int = Field(default=4096, ge=64, le=32768)
+    ai_budget_safety_margin_tokens: int = Field(default=256, ge=0, le=8192)
+    # Operator-recorded token-parity evidence. Empty selects the repository
+    # default .mannerai/ollama-token-parity.json. Without matching evidence
+    # generation stays blocked.
+    ai_token_parity_evidence_path: str = ""
     openai_api_key: SecretStr | None = Field(
         default=None, description="OpenAI API credential; required when the provider is called."
     )

@@ -42,54 +42,71 @@ using real product usage before treating them as durable product guarantees.
 
 ## Budget status and enforcement
 
-`llm.token_budget.TokenBudgetService` has a per-agent policy interface for
-summary, task, decision, follow-up, and insight requests. Its policy records
-require output reserves and safety margins. The request counter interface must
-count the complete provider request, including the rendered Ollama chat template,
-message framing, transcript JSON/metadata, structured-output schema effects, and
-any other request context.
+`llm.token_budget.TokenBudgetService` assesses every request against a
+per-agent policy. A request may be generated only when its **exact** input
+token count plus the agent's output reserve plus a safety margin fits the
+effective context. Anything unknown is `unverified` and blocks generation
+before a generation request is sent.
 
-No production request counter is registered. No character count, guessed ratio,
-or unrelated tokenizer is used. The registry distinguishes the published model
-architecture limit from the unverified runtime context, tokenizer, and output
-limit. Consequently every real Ollama request currently assesses as
-`unverified` and `OllamaModelProvider` rejects it **before making an HTTP call**.
-The assessment never labels an unverified request as within budget. Once verified,
-the adapter will pass the assessed context limit as Ollama `num_ctx` and the
-per-agent output reserve as `num_predict`, so generation cannot silently use a
-different context default or unlimited output. This is a deliberate enforcement
-block, not a claim that token budgeting is complete.
+### How the gate is satisfied (Phase 2)
 
-No transcript is truncated, reordered, chunked, or discarded. Hierarchical
-chunking is outside this block.
+| Input | Source | Enforcement |
+| --- | --- | --- |
+| Effective context | `AI_CONTEXT_TOKENS` (default 8192) | Sent as `num_ctx` on every request; must not exceed the installed model's `llama.context_length` read from Ollama |
+| Output ceiling and per-agent reserves | `AI_MAX_OUTPUT_TOKENS` (default 4096); `llm/budget_policy.py` | Reserve sent as `num_predict`; an answer that hits it (`done_reason=length`) is rejected, never accepted truncated |
+| Safety margin | `AI_BUDGET_SAFETY_MARGIN_TOKENS` (default 256) | Added to every fit check |
+| Rendered prompt | Ollama `/api/chat` with `_debug_render_only` | The counted body is built by the same `build_chat_payload()` as the generation body (same messages and `format`) |
+| Tokenizer | The installed model's own GGUF tokenizer from `/api/show` (`verbose`) | `llm/llama_bpe_tokenizer.py`; only `gpt2` + `llama-bpe` is accepted; cached per installed digest |
+| Parity evidence | `.mannerai/ollama-token-parity.json` (or `AI_TOKEN_PARITY_EVIDENCE_PATH`) | Must match the running Ollama version, installed model digest and tokenizer fingerprint, with every sample's count equal to the runtime's `prompt_eval_count` |
 
-## Non-generation prompt rendering evidence
+Default per-agent output reserves (`num_predict`): summary 1536, tasks 2048,
+decisions 2048, follow-ups 3072, insights 2048, cross-meeting answer 2048.
+They are sized from the output contracts above and are product policy to
+review against real usage.
 
-Ollama 0.40.12 source defines `/api/chat` `_debug_render_only` and returns the
-rendered template before invoking model completion. It can be used locally with
-the exact application system/user messages and JSON Schema to verify template
-rendering without generation. The rendered prompt and a vocabulary-only tokenizer
-still require parity validation against the exact installed model blob and the
-Ollama `b11901` runtime. No local render was claimed from this development
-environment, which cannot access the user's Ollama endpoint.
+Without an evidence file the provider makes **no** request at all and raises
+`ModelBudgetUnverifiedError`, exactly as before. With evidence, the provider:
 
-Run the local, non-generation probe from the repository root with:
+1. reads `/api/version` and `/api/tags` (cheap) and, once per installed digest,
+   `/api/show` to build the tokenizer;
+2. rejects generation if the evidence does not match that identity;
+3. renders and counts the request, then rejects it as `exceeds_budget` if it
+   does not fit;
+4. generates with explicit `num_ctx` and `num_predict`;
+5. logs `ollama_token_parity_drift` if Ollama ever reports a larger
+   `prompt_eval_count` than was counted (cached prefixes can only make it
+   smaller).
+
+No transcript is truncated, reordered, chunked, or discarded. A meeting whose
+transcript does not fit fails visibly with `exceeds_budget`; hierarchical
+chunking remains future work.
+
+### Recording parity evidence (operator step)
+
+Run once per machine, and again after upgrading Ollama or re-pulling the model:
 
 ```powershell
-& .\.venv\Scripts\python.exe backend\scripts\ollama_prompt_render_check.py
+& .\.venv\Scripts\python.exe backend\scripts\ollama_token_parity_calibrate.py --allow-generation
 ```
 
-It requires Ollama 0.40.12 and the locally reported model ID, uses synthetic
-transcript text with the actual five agent request builders plus the cross-meeting
-builder, and prints only rendered-prompt hashes and character lengths. It does
-not send `num_ctx` or `num_predict`, because neither is verified. The debug route
-may load the model into Ollama while rendering; no completion is requested.
+The script builds the real agent requests (all five agents at three transcript
+sizes, plus a cross-meeting answer) over **synthetic** transcripts, counts each
+with the production counter, unloads the model, and sends the same request with
+`num_predict: 1` and `keep_alive: 0` so Ollama evaluates the whole prompt cold.
+It writes evidence only when every count equals `prompt_eval_count`, prints
+counts only (never prompt text), and exits non-zero otherwise.
 
-## Evidence required to enable generation
+### Verification performed in development
 
-Before registering a production counter and effective limit, verify the exact
-installed Ollama model digest, actual runtime `num_ctx`, and model-specific
-tokenizer. The counter must count the same rendered chat request and structured
-output mode sent by the adapter. Then define and test per-agent output reserves
-and safety margins against a verified model output ceiling. Until all of those
-inputs exist, generation remains blocked by the budget gate.
+* The tokenizer was built from the GGUF header of the published
+  `llama3.2:3b` model blob (`sha256:dde5aa3f…`, 128,256 tokens, 280,147 merges)
+  and compared with the independent Hugging Face `tokenizer.json` for
+  Llama-3.2-3B-Instruct on 3,013 strings (template-shaped text with control
+  tokens, Unicode, emoji, CRLF, contractions, long runs): identical token ids.
+  The opt-in test `RealVocabularyParityTests` repeats this when
+  `MANNERAI_LLAMA_TOKENIZER_PARITY_DIR` points at the two files.
+* The calibration script was exercised end to end against an in-process
+  Ollama double. Parity with the **real** Ollama runtime has not been measured
+  in development (no Ollama runtime was available); that is exactly what the
+  operator step above records, and generation stays blocked until it passes.
+

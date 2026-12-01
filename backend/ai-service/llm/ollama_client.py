@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import math
+from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -17,16 +20,35 @@ from llm.errors import (
     ModelTimeoutError,
     UnexpectedModelProviderError,
 )
+from llm.budget_policy import default_agent_policies
 from llm.model_registry import ModelMetadata, OLLAMA_PROVIDER, resolve_model
+from llm.ollama_runtime import (
+    OllamaRenderedRequestTokenCounter,
+    OllamaRuntime,
+    OllamaRuntimeUnverifiedError,
+    TokenParityEvidence,
+    build_chat_payload,
+)
 from llm.provider import ModelProvider
 from llm.token_budget import BudgetAssessment, BudgetStatus, TokenBudgetService
+
+logger = logging.getLogger(__name__)
 
 
 class OllamaModelProvider(ModelProvider):
     """Call Ollama Chat API without leaking HTTP or Ollama response types.
 
-    A default fail-closed budget gate runs before any network request. The gate
-    is not replaceable through the provider or application factory API.
+    A fail-closed budget gate runs before any generation request. The gate is
+    not replaceable through the provider or application factory API. It can
+    only pass when all of these are configured and verified:
+
+    * a context size (sent as ``num_ctx``) within the model's architecture
+      context and an output ceiling (``num_predict`` per agent);
+    * operator token-parity evidence matching the running Ollama version,
+      installed model digest and the model's own tokenizer;
+    * an exact count of the request as Ollama renders it.
+
+    Without an evidence file no verification request is made at all.
     """
 
     def __init__(
@@ -36,6 +58,10 @@ class OllamaModelProvider(ModelProvider):
         model: str,
         timeout_seconds: float = 30.0,
         client: httpx.AsyncClient | None = None,
+        context_tokens: int | None = None,
+        max_output_tokens: int | None = None,
+        safety_margin_tokens: int | None = None,
+        token_parity_evidence_path: Path | None = None,
     ) -> None:
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("Ollama timeout must be a positive finite number.")
@@ -48,6 +74,10 @@ class OllamaModelProvider(ModelProvider):
         self._client = client
         self._owns_client = client is None
         self._budget_service = TokenBudgetService()
+        self._context_tokens = context_tokens
+        self._max_output_tokens = max_output_tokens
+        self._safety_margin_tokens = safety_margin_tokens
+        self._evidence_path = token_parity_evidence_path
 
     @property
     def provider_id(self) -> str:
@@ -63,22 +93,16 @@ class OllamaModelProvider(ModelProvider):
 
     async def generate(self, request: ModelRequest) -> ModelResponse:
         """Require a verified budget, then submit the complete structured chat."""
-        assessment = self._budget_service.require_verified_fit(self._metadata, request)
-        self._validate_assessment(assessment, request)
-        payload: dict[str, Any] = {
-            "model": self._model,
-            "messages": [
-                {"role": "system", "content": request.instructions},
-                {"role": "user", "content": request.input_text},
-            ],
-            "options": {
+        assessment, metadata = await self._require_verified_budget(request)
+        self._validate_assessment(assessment, request, metadata)
+        payload = build_chat_payload(
+            self._model,
+            request,
+            options={
                 "num_ctx": assessment.effective_context_limit_tokens,
                 "num_predict": assessment.output_reserve_tokens,
             },
-            "stream": False,
-        }
-        if request.response_schema is not None:
-            payload["format"] = request.response_schema
+        )
 
         try:
             response = await self._get_client().post(
@@ -108,12 +132,100 @@ class OllamaModelProvider(ModelProvider):
             raise MalformedModelOutputError() from None
         if not isinstance(content, str) or not content.strip():
             raise MalformedModelOutputError()
+        if body.get("done_reason") == "length":
+            # The answer hit its num_predict reserve and is incomplete.
+            logger.warning(
+                "ollama_output_reserve_exhausted",
+                extra={"event": "ollama_output_reserve_exhausted", "budget_scope": assessment.budget_scope},
+            )
+            raise MalformedModelOutputError()
+        runtime_prompt_tokens = body.get("prompt_eval_count")
+        if type(runtime_prompt_tokens) is int and runtime_prompt_tokens > assessment.input_tokens:
+            # Cached prefixes can make the runtime count lower, never higher.
+            logger.error(
+                "ollama_token_parity_drift",
+                extra={
+                    "event": "ollama_token_parity_drift",
+                    "budget_scope": assessment.budget_scope,
+                    "counted_tokens": assessment.input_tokens,
+                    "runtime_prompt_eval_count": runtime_prompt_tokens,
+                },
+            )
         return ModelResponse(content=content)
 
+    async def _require_verified_budget(
+        self, request: ModelRequest
+    ) -> tuple[BudgetAssessment, ModelMetadata]:
+        """Build the verified budget for this runtime, or block generation."""
+        configured = (
+            self._evidence_path is not None
+            and type(self._context_tokens) is int
+            and type(self._max_output_tokens) is int
+            and type(self._safety_margin_tokens) is int
+            and self._evidence_path.is_file()
+        )
+        if not configured:
+            # No verification inputs: fail closed without any network request.
+            return (
+                self._budget_service.require_verified_fit(self._metadata, request),
+                self._metadata,
+            )
+        evidence = TokenParityEvidence.load(self._evidence_path)
+        runtime = OllamaRuntime(self._get_client(), self._base_url, self._model)
+        try:
+            identity, tokenizer = await runtime.inspect()
+        except OllamaRuntimeUnverifiedError as error:
+            logger.warning(
+                "ollama_budget_unverified",
+                extra={"event": "ollama_budget_unverified", "reason": str(error)},
+            )
+            raise ModelBudgetUnverifiedError() from None
+        if evidence is None or not evidence.matches(identity):
+            logger.warning(
+                "ollama_budget_unverified",
+                extra={"event": "ollama_budget_unverified", "reason": "token_parity_evidence_mismatch"},
+            )
+            raise ModelBudgetUnverifiedError()
+        metadata = replace(
+            self._metadata,
+            published_context_limit_tokens=identity.architecture_context_tokens,
+            effective_context_limit_tokens=self._context_tokens,
+            maximum_output_tokens=self._max_output_tokens,
+            tokenizer_id=identity.tokenizer_fingerprint,
+        )
+        budget = TokenBudgetService(
+            counter=OllamaRenderedRequestTokenCounter(runtime, tokenizer),
+            policies=default_agent_policies(
+                safety_margin_tokens=self._safety_margin_tokens,
+                max_output_tokens=self._max_output_tokens,
+            ),
+        )
+        assessment = await budget.assess_async(metadata, request)
+        if assessment.status is not BudgetStatus.WITHIN_BUDGET:
+            logger.warning(
+                "ollama_budget_rejected",
+                extra={
+                    "event": "ollama_budget_rejected",
+                    "budget_scope": assessment.budget_scope,
+                    "budget_status": assessment.status.value,
+                    "reasons": list(assessment.reasons),
+                    "input_tokens": assessment.input_tokens,
+                },
+            )
+        if assessment.status is BudgetStatus.EXCEEDS_BUDGET:
+            raise ModelBudgetExceededError()
+        if assessment.status is not BudgetStatus.WITHIN_BUDGET:
+            raise ModelBudgetUnverifiedError()
+        return assessment, metadata
+
     def _validate_assessment(
-        self, assessment: BudgetAssessment, request: ModelRequest
+        self,
+        assessment: BudgetAssessment,
+        request: ModelRequest,
+        metadata: ModelMetadata | None = None,
     ) -> None:
         """Reject malformed or mismatched assessments before contacting Ollama."""
+        metadata = metadata or self._metadata
         if not isinstance(assessment, BudgetAssessment):
             raise ModelBudgetUnverifiedError()
         if assessment.status is BudgetStatus.EXCEEDS_BUDGET:
@@ -121,8 +233,8 @@ class OllamaModelProvider(ModelProvider):
         if assessment.status is not BudgetStatus.WITHIN_BUDGET:
             raise ModelBudgetUnverifiedError()
         if (
-            assessment.provider != self._metadata.provider
-            or assessment.model_id != self._metadata.model_id
+            assessment.provider != metadata.provider
+            or assessment.model_id != metadata.model_id
             or assessment.budget_scope != (request.budget_scope or "unspecified")
             or type(assessment.input_tokens) is not int
             or assessment.input_tokens < 0
@@ -133,10 +245,10 @@ class OllamaModelProvider(ModelProvider):
             or type(assessment.effective_context_limit_tokens) is not int
             or assessment.effective_context_limit_tokens <= 0
             or assessment.effective_context_limit_tokens
-            != self._metadata.effective_context_limit_tokens
-            or self._metadata.published_context_limit_tokens is None
+            != metadata.effective_context_limit_tokens
+            or metadata.published_context_limit_tokens is None
             or assessment.effective_context_limit_tokens
-            > self._metadata.published_context_limit_tokens
+            > metadata.published_context_limit_tokens
             or assessment.input_tokens
             + assessment.output_reserve_tokens
             + assessment.safety_margin_tokens
