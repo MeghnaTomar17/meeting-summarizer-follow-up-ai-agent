@@ -186,6 +186,13 @@ class AnalyticsPostgresIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
                         email=self.other_owner_email,
                         password_hash="integration-fixture-only",
                     ),
+                ]
+            )
+            # Users must exist before organizations reference them; the models
+            # declare no ORM relationship, so flush order is not inferred.
+            await session.flush()
+            session.add_all(
+                [
                     Organization(
                         id=self.organization_id,
                         name="Analytics integration fixture",
@@ -208,6 +215,7 @@ class AnalyticsPostgresIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
                     ),
                 ]
             )
+            await session.flush()
             meetings = [
                 Meeting(
                     id=self.meeting_ids[index],
@@ -342,7 +350,9 @@ class AnalyticsPostgresIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
         week_four = (now.date() - timedelta(days=now.weekday()))
         self.assertEqual(
             [(item.topic, item.count) for item in weekly[week_one]],
-            [("launch readiness", 2)],
+            # Meeting 0 repeats "launch readiness" (counted once per meeting);
+            # meeting 1 adds it again plus "Roadmap".
+            [("launch readiness", 2), ("roadmap", 1)],
         )
         self.assertEqual(weekly[week_two], [])
         self.assertEqual(
