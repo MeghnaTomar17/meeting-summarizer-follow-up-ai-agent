@@ -17,6 +17,32 @@ MannerAI is a meeting intelligence workspace for authenticated users: meetings a
 
 Main services: Gateway 8000; Meeting 8001; AI 8002; Search 8003; Worker HTTP API 8004; frontend 5173. Worker HTTP health is not a Celery consumer. The actual Celery command and process split are in docs/architecture/project-foundation.md and CLAUDE_EXECUTION_PLAN.md.
 
+## Update — execution-plan Phases 1–2 completed (2026-12-01)
+
+Commits `fd8333d`, `f02c4d2`, `cc925de` and `b636590`. Details are in
+docs/operations/run-and-unblock-processing.md and
+docs/architecture/model-context-budgeting.md.
+
+- Root causes of "Pending / AI Queued":
+  1. The AI Service rejected every outbox publication with 422, because strict
+     UUID contracts were validated in Pydantic Python mode.
+  2. The worker crashed on every AI job by calling `.value` on operation
+     strings.
+  3. No Celery consumer process ran.
+  4. The worker's indexing and cleanup runtimes imported Meeting repositories
+     under the wrong `app` package.
+  5. Unpinned kombu crashed the Redis worker at startup.
+- The ai, search and worker images started a non-existent `main:app`, and
+  settings crashed in images because they have no repository root.
+- Generation: an exact counter (Ollama debug render plus the installed model's
+  GGUF tokenizer) and explicit `num_ctx`/`num_predict`. It is gated on operator
+  parity evidence from `backend/scripts/ollama_token_parity_calibrate.py
+  --allow-generation`. This has not yet been run against a real Ollama.
+- Owner action: possibly re-queue outbox events already stuck as
+  `request_rejected` (SQL in the runbook; it mutates the database, so approval
+  is required).
+- Phase 3 (assignee and recipient policy) has not started.
+
 ## Current checkpoint
 
 Phases 0–6 are recorded complete. Phases 7–14 remain in progress; Phase 15 is partially complete; Phase 16 Gmail is not implemented; Phase 17 is partial; Phase 18 ongoing; Phase 19 deferred; Phase 20–21 not started; Phases 22–23 ongoing; Phase 24 not started. Do not invent Phase 25.

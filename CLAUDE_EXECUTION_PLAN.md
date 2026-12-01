@@ -54,6 +54,8 @@ Run phases in order. Begin each with git status, branch/HEAD/upstream, roadmap s
 
 ### Phase 1 — Diagnose and establish the durable processing consumer
 
+**Status (2026-12-01): COMPLETE** — see CLAUDE_HANDOFF.md update and docs/operations/run-and-unblock-processing.md.
+
 **Priority:** Critical | **Complexity:** Medium | **Type:** Bug investigation, integration, deployment/configuration, tests
 **Blocking dependency:** Exact intended local/test broker and DB identity; no persistent target without approval.
 
@@ -82,6 +84,8 @@ Do not print secrets, signed principals, task payloads or transcript contents. P
 **Completion evidence:** redacted target identity, task/consumer/queue output, persistence outcome and exact tests.
 
 ### Phase 2 — Unblock AI generation only with complete budget evidence
+
+**Status (2026-12-01): IMPLEMENTED** — exact counter and evidence gate in place; operator calibration against the real Ollama runtime is the remaining step.
 
 **Priority:** Critical | **Complexity:** Large | **Type:** Verification/research, provider, tests, config, docs
 **Blocking dependency:** Phase 1 understood; exact Ollama runtime/source/tokenizer evidence.
