@@ -1,9 +1,19 @@
-# MannerAI — run a backend service locally in venv
-# Usage: .\scripts\run-service.ps1 gateway|meeting|ai|search|worker
+# MannerAI — run a backend service or background process locally in venv
+#
+# Usage: .\scripts\run-service.ps1 <target>
+#
+#   HTTP services (uvicorn, auto-reload):
+#     gateway | meeting | ai | search | worker
+#   Background processes (each needs its own terminal):
+#     celery      Celery consumer that executes AI/indexing/cleanup jobs
+#     dispatcher  Meeting Service outbox dispatcher (publishes queued jobs)
+#
+# A meeting stays "Pending / AI Queued" unless BOTH celery and dispatcher run.
+# 'worker' is only the Worker HTTP health API; it never consumes jobs.
 
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet("gateway", "meeting", "ai", "search", "worker")]
+    [ValidateSet("gateway", "meeting", "ai", "search", "worker", "celery", "dispatcher")]
     [string]$Service
 )
 
@@ -16,7 +26,27 @@ if (-not (Test-Path $venvPython)) {
     Write-Error "Virtual env not found. Run .\scripts\setup.ps1 first."
 }
 
-$env:PYTHONPATH = Join-Path $Root "backend"
+$backend = Join-Path $Root "backend"
+
+if ($Service -eq "celery") {
+    $workerDir = Join-Path $backend "worker-service"
+    $env:PYTHONPATH = "$workerDir;$backend"
+    Set-Location $workerDir
+    Write-Host "Starting Celery consumer (broker from CELERY_BROKER_URL, default redis://localhost:6379/1)..." -ForegroundColor Cyan
+    # --pool=solo is required on Windows; prefork is not supported there.
+    & $venvPython -m celery -A worker_queue.celery_app:celery_app worker --pool=solo --concurrency=1 --prefetch-multiplier=1 --loglevel=INFO
+    exit $LASTEXITCODE
+}
+
+if ($Service -eq "dispatcher") {
+    $env:PYTHONPATH = $backend
+    Set-Location (Join-Path $backend "meeting-service")
+    Write-Host "Starting Meeting Service outbox dispatcher..." -ForegroundColor Cyan
+    & $venvPython -m app.outbox_dispatcher
+    exit $LASTEXITCODE
+}
+
+$env:PYTHONPATH = $backend
 
 $services = @{
     gateway = @{ Dir = "backend\gateway-service"; Module = "app.main:app"; Port = 8000 }

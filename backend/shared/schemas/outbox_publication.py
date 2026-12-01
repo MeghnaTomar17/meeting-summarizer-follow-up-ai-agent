@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Literal
 from uuid import UUID
 
+from shared.schemas.strict_types import CanonicalUUID
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from shared.schemas.ai_job_envelope import AIProcessingJobEnvelope
@@ -21,9 +22,9 @@ from shared.schemas.transcript_index_cleanup_job import (
 class OutboxPublicationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    event_id: UUID
-    owner_id: UUID
-    job_id: UUID
+    event_id: CanonicalUUID
+    owner_id: CanonicalUUID
+    job_id: CanonicalUUID
     event_type: Literal["ai.processing.requested.v1"]
     payload: AIProcessingJobEnvelope
 
@@ -37,8 +38,8 @@ class OutboxPublicationRequest(BaseModel):
 class OutboxPublicationResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    event_id: UUID
-    job_id: UUID
+    event_id: CanonicalUUID
+    job_id: CanonicalUUID
 
 
 class TranscriptIndexOutboxPublicationRequest(BaseModel):
@@ -46,9 +47,9 @@ class TranscriptIndexOutboxPublicationRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    event_id: UUID
-    owner_id: UUID
-    job_id: UUID
+    event_id: CanonicalUUID
+    owner_id: CanonicalUUID
+    job_id: CanonicalUUID
     event_type: Literal["transcript.indexing.requested.v1"]
     payload: TranscriptIndexingJobEnvelope
 
@@ -68,9 +69,9 @@ class TranscriptCleanupOutboxPublicationRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    event_id: UUID
-    owner_id: UUID
-    job_id: UUID
+    event_id: CanonicalUUID
+    owner_id: CanonicalUUID
+    job_id: CanonicalUUID
     event_type: Literal["transcript.index.cleanup.requested.v1"]
     payload: TranscriptIndexCleanupEnvelope
 

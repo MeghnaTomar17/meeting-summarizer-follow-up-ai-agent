@@ -75,11 +75,30 @@ class DockerComposeSecurityTestCase(unittest.TestCase):
     def test_worker_and_search_receive_only_the_ai_job_verification_public_key(self) -> None:
         search = _service_block(self.compose, "search-service")
         worker = _service_block(self.compose, "worker-service")
+        consumer = _service_block(self.compose, "celery-worker")
         ai = _service_block(self.compose, "ai-service")
-        for block in (search, worker):
+        for block in (search, worker, consumer):
             self.assertIn("BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY:", block)
             self.assertNotIn("BACKGROUND_JOB_SIGNING_PRIVATE_KEY:", block)
         self.assertIn("BACKGROUND_JOB_SIGNING_PRIVATE_KEY:", ai)
+
+    def test_compose_runs_a_dedicated_celery_consumer(self) -> None:
+        consumer = _service_block(self.compose, "celery-worker")
+        self.assertIn('"celery", "-A", "worker_queue.celery_app:celery_app", "worker"', consumer)
+        self.assertIn('"--pool=solo"', consumer)
+        self.assertIn("redis:\n        condition: service_healthy", consumer)
+        self.assertNotIn("OUTBOX_PUBLICATION_AUTH_PRIVATE_KEY:", consumer)
+        self.assertNotIn("env_file:", consumer)
+
+    def test_images_start_their_service_app_package(self) -> None:
+        docker_dir = REPOSITORY_ROOT / "infrastructure" / "docker"
+        for name in ("gateway", "meeting", "ai", "search", "worker"):
+            dockerfile = (docker_dir / f"{name}.Dockerfile").read_text(encoding="utf-8")
+            with self.subTest(image=name):
+                self.assertIn('CMD ["uvicorn", "app.main:app"', dockerfile)
+        worker = (docker_dir / "worker.Dockerfile").read_text(encoding="utf-8")
+        for service in ("ai-service", "meeting-service", "shared"):
+            self.assertIn(f"COPY backend/{service} ./backend/{service}", worker)
 
 
 if __name__ == "__main__":
