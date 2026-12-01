@@ -4,7 +4,7 @@ Meeting intelligence platform project: transcript processing and typed AI summar
 
 ## Status
 
-**Current checkpoint: Phase 11 — Block 1: persisted transcript indexing.** The authenticated Gateway indexes a meeting's persisted transcript through Meeting Service ownership checks and Search Service's existing chunking, embedding and Qdrant repository. Search derives owner scope from its verified internal principal. Indexing runs synchronously; durable Celery execution remains unimplemented, and Qdrant replacement is not atomic. Live provider and deployed cross-service integration still require separate verification. See the [API reference](docs/api/README.md), [AI processing architecture](docs/architecture/overview.md), [database guide](docs/database/README.md), and [current project foundation](docs/architecture/project-foundation.md).
+**Current checkpoint: execution-plan Phases 1–2 complete.** Queued meetings now reach a dedicated Celery consumer (`run-service celery` / Compose `celery-worker`) through the outbox dispatcher. AI generation is enabled through an exact, fail-closed token-budget gate once operator parity evidence has been recorded. See [Running background processing and unblocking AI generation](docs/operations/run-and-unblock-processing.md), the [API reference](docs/api/README.md), [AI processing architecture](docs/architecture/overview.md), [model context budgeting](docs/architecture/model-context-budgeting.md) and the [database guide](docs/database/README.md).
 
 **Development mode:** test in a Python virtual environment. Full Docker stack testing is deferred to the final phase.
 
@@ -12,10 +12,10 @@ Meeting intelligence platform project: transcript processing and typed AI summar
 
 | Layer | Technologies |
 |-------|----------------|
-| Frontend | React, TypeScript, Vite, TailwindCSS |
+| Frontend | React 19, TypeScript, Vite, React Router (plain CSS) |
 | Backend | FastAPI (microservices) |
 | Data | PostgreSQL is authoritative; Redis is the configured Celery broker; Search Service persists and owner-filters the derived Qdrant index |
-| AI | Provider-neutral contracts and five agents; OpenAI adapter implemented; no public processing route |
+| AI | Five agents on local Ollama `llama3.2:3b`; exact token-budget gate; no paid-provider fallback |
 | Workers | Phase 8 executor integrated with the Phase 9 Celery worker and signed identity boundary |
 | Ops | Docker, Docker Compose, Nginx |
 
@@ -44,6 +44,8 @@ cd meeting-summarizer-follow-up-ai-agent
 .\scripts\setup.ps1
 .\scripts\start-infra.ps1          # optional: Postgres, Redis, Qdrant via Docker
 .\scripts\run-service.ps1 gateway  # start gateway on :8000
+.\scripts\run-service.ps1 dispatcher  # outbox dispatcher (separate terminal)
+.\scripts\run-service.ps1 celery      # Celery consumer (separate terminal)
 ```
 
 **macOS / Linux**
@@ -53,6 +55,8 @@ chmod +x scripts/*.sh
 ./scripts/setup.sh
 ./scripts/start-infra.sh           # optional: Postgres, Redis, Qdrant via Docker
 ./scripts/run-service.sh gateway   # start gateway on :8000
+./scripts/run-service.sh dispatcher  # outbox dispatcher (separate terminal)
+./scripts/run-service.sh celery      # Celery consumer (separate terminal)
 ```
 
 Then verify:
