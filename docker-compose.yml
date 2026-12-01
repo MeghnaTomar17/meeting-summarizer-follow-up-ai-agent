@@ -9,7 +9,6 @@ x-docker-service-env: &docker-service-env
   REDIS_URL: redis://redis:6379/0
   QDRANT_URL: http://qdrant:6333
   CELERY_BROKER_URL: redis://redis:6379/1
-  CELERY_RESULT_BACKEND: redis://redis:6379/2
   MEETING_SERVICE_URL: http://meeting-service:8001
   AI_SERVICE_URL: http://ai-service:8002
   SEARCH_SERVICE_URL: http://search-service:8003
@@ -227,6 +226,45 @@ services:
       timeout: 5s
       retries: 3
       start_period: 25s
+    restart: unless-stopped
+
+  # The Celery consumer. worker-service below only serves HTTP health; this
+  # service is the process that actually executes AI-processing, transcript
+  # indexing and cleanup jobs from the Redis broker (CELERY_BROKER_URL, DB 1).
+  celery-worker:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/worker.Dockerfile
+    container_name: mannerai-celery-worker
+    environment:
+      <<: *docker-service-env
+      APP_ENV: ${APP_ENV:-development}
+      BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY:
+      AI_MODEL_PROVIDER: ${AI_MODEL_PROVIDER:-ollama}
+      AI_MODEL: ${AI_MODEL:-llama3.2:3b}
+      OLLAMA_BASE_URL: ${OLLAMA_DOCKER_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-30}
+      PROCESSING_JOB_LEASE_SECONDS: ${PROCESSING_JOB_LEASE_SECONDS:-960}
+      CELERY_TASK_TIME_LIMIT_SECONDS: ${CELERY_TASK_TIME_LIMIT_SECONDS:-900}
+    command:
+      [
+        "celery", "-A", "worker_queue.celery_app:celery_app", "worker",
+        "--pool=solo", "--concurrency=1", "--prefetch-multiplier=1",
+        "--loglevel=INFO", "--hostname=mannerai-worker@%h",
+      ]
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    networks:
+      - mannerai-network
+    healthcheck:
+      test: ["CMD", "celery", "-A", "worker_queue.celery_app:celery_app", "inspect", "ping", "--timeout=5"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 30s
     restart: unless-stopped
 
   worker-service:

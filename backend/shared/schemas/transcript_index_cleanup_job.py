@@ -5,8 +5,9 @@ from __future__ import annotations
 from enum import StrEnum
 from uuid import UUID, uuid5
 
-from typing import Literal
+from typing import Annotated, Literal
 
+from shared.schemas.strict_types import CanonicalUUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -39,11 +40,12 @@ class TranscriptIndexCleanupEnvelope(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    event_id: UUID
-    job_id: UUID
-    meeting_id: UUID
-    transcript_id: UUID | None
-    reason: TranscriptIndexCleanupReason
+    event_id: CanonicalUUID
+    job_id: CanonicalUUID
+    meeting_id: CanonicalUUID
+    transcript_id: CanonicalUUID | None
+    # Enum values arrive as JSON strings; allow value lookup in Python mode.
+    reason: Annotated[TranscriptIndexCleanupReason, Field(strict=False)]
     cleanup_generation: str = Field(min_length=1, max_length=180)
     schema_version: int = Field(default=1, ge=1, le=1)
 
@@ -133,10 +135,10 @@ class TranscriptIndexCleanupResult(BaseModel):
     """No-count receipt; avoids disclosing whether other scoped points existed."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    event_id: UUID
-    job_id: UUID
-    meeting_id: UUID
-    transcript_id: UUID | None
+    event_id: CanonicalUUID
+    job_id: CanonicalUUID
+    meeting_id: CanonicalUUID
+    transcript_id: CanonicalUUID | None
     reason: TranscriptIndexCleanupReason
     status: Literal["deleted"]
 

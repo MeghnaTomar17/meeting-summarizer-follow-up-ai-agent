@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Literal
 from uuid import UUID
 
+from shared.schemas.strict_types import CanonicalUUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -20,9 +21,9 @@ class AIProcessingJobEnvelope(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    job_id: UUID
-    meeting_id: UUID
-    transcript_id: UUID
+    job_id: CanonicalUUID
+    meeting_id: CanonicalUUID
+    transcript_id: CanonicalUUID
     requested_operations: list[QueueOperation] = Field(min_length=1)
 
     @field_validator("requested_operations")

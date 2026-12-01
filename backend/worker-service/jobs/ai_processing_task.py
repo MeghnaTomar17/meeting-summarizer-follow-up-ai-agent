@@ -170,7 +170,9 @@ def execute_job_envelope(payload: object) -> dict[str, str]:
 
 async def _execute_with_lifecycle(runtime, envelope, job, owner_id) -> dict[str, str]:
     lifecycle = runtime.lifecycle
-    operations = [item.value for item in envelope.requested_operations]
+    # The wire envelope carries plain operation strings (QueueOperation
+    # literals); accept enum members too for in-process callers.
+    operations = [getattr(item, "value", item) for item in envelope.requested_operations]
     identity = dict(
         job_id=envelope.job_id,
         meeting_id=envelope.meeting_id,

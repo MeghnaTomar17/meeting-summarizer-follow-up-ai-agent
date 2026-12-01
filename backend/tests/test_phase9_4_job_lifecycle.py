@@ -583,6 +583,40 @@ class Phase9_4WorkerBoundaryTests(unittest.TestCase):
         self.assertTrue(lifecycle.rejected)
         self.assertFalse(lifecycle.claimed)
 
+    def test_real_wire_envelope_operations_reach_lifecycle_as_strings(self):
+        # Regression: the wire envelope carries QueueOperation *strings*; the
+        # task previously called ``.value`` on them and crashed every job.
+        from types import SimpleNamespace
+
+        while str(WORKER_ROOT) in sys.path:
+            sys.path.remove(str(WORKER_ROOT))
+        sys.path.insert(0, str(WORKER_ROOT))
+        task = __import__("jobs.ai_processing_task", fromlist=["_execute_with_lifecycle"])
+        from shared.jobs.lifecycle import ClaimResult, JobStatus
+        from shared.schemas.ai_job_envelope import AIProcessingJobEnvelope
+
+        seen = {}
+
+        class Lifecycle:
+            async def validate_registered(self, **kwargs):
+                seen.update(kwargs)
+                return ClaimResult("registered", JobStatus.COMPLETED, 1)
+
+        runtime = SimpleNamespace(lifecycle=Lifecycle())
+        envelope = AIProcessingJobEnvelope.model_validate_json(
+            AIProcessingJobEnvelope(
+                job_id=JOB_ID,
+                meeting_id=MEETING_ID,
+                transcript_id=TRANSCRIPT_ID,
+                requested_operations=["summary", "tasks"],
+            ).model_dump_json()
+        )
+        result = asyncio.run(
+            task._execute_with_lifecycle(runtime, envelope, SimpleNamespace(), OWNER_ID)
+        )
+        self.assertEqual(seen["requested_operations"], ["summary", "tasks"])
+        self.assertEqual(result["outcome"], "already_terminal")
+
 
 class Phase9_4SubmissionCoordinatorTests(unittest.IsolatedAsyncioTestCase):
     async def test_persistent_record_is_registered_before_transport_publish(self):
