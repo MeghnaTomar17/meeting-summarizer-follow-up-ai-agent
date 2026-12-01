@@ -5,6 +5,7 @@ Service ownership: Shared module (cross-cutting configuration only).
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
@@ -19,6 +20,12 @@ from pydantic_settings import (
 from pydantic_settings.sources import DotEnvSettingsSource
 
 _REPO_ROOT_MARKERS = (".env.example", "requirements.txt")
+
+# Set while a settings object is constructed with an explicit ``_env_file=None``
+# so the repository .env source honours pydantic-settings' documented opt-out.
+_REPOSITORY_ENV_FILE_DISABLED: ContextVar[bool] = ContextVar(
+    "repository_env_file_disabled", default=False
+)
 
 
 class AppEnv(str, Enum):
@@ -90,6 +97,14 @@ class SharedSettings(BaseSettings):
     internal_principal_issuer: str = "gateway-service"
     internal_principal_expire_seconds: int = Field(default=60, ge=1, le=300)
 
+    def __init__(self, **values: object) -> None:
+        disabled = "_env_file" in values and values["_env_file"] is None
+        token = _REPOSITORY_ENV_FILE_DISABLED.set(disabled)
+        try:
+            super().__init__(**values)
+        finally:
+            _REPOSITORY_ENV_FILE_DISABLED.reset(token)
+
     @field_validator("log_level")
     @classmethod
     def validate_log_level(cls, value: str) -> str:
@@ -113,7 +128,9 @@ class SharedSettings(BaseSettings):
             init_settings,
             env_settings,
         ]
-        env_path = repository_env_file()
+        env_path = (
+            None if _REPOSITORY_ENV_FILE_DISABLED.get() else repository_env_file()
+        )
         if env_path is not None:
             sources.append(
                 DotEnvSettingsSource(

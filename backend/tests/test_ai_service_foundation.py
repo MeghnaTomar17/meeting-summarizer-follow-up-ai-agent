@@ -47,6 +47,7 @@ class AIServiceConfigurationTestCase(unittest.TestCase):
         module = _load_ai_module("app.config.settings")
 
         settings = module.AISettings(
+            _env_file=None,
             app_env="testing",
             openai_api_key=None,
             gemini_api_key=None,

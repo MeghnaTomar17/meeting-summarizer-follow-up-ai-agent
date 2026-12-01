@@ -250,7 +250,14 @@ class MeetingOutboxDispatchOnceTests(unittest.TestCase):
 
         self.assertNotIn("outbox_publication_auth_private_key", worker_settings.model_fields)
         self.assertNotIn("background_job_signing_private_key", worker_settings.model_fields)
-        self.assertEqual(tuple(worker_celery.conf.include), ("jobs.ai_processing_task",))
+        self.assertEqual(
+            tuple(worker_celery.conf.include),
+            (
+                "jobs.ai_processing_task",
+                "jobs.transcript_indexing_task",
+                "jobs.transcript_cleanup_task",
+            ),
+        )
 
     def test_meeting_api_lifespan_does_not_dispatch_outbox_on_startup(self) -> None:
         _load_service(MEETING_ROOT)

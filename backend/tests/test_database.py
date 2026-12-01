@@ -238,6 +238,8 @@ class DatabaseFoundationTestCase(unittest.TestCase):
                 "processing_jobs",
                 "meeting_submission_idempotency",
                 "job_outbox_events",
+                "transcript_index_jobs",
+                "transcript_index_cleanup_jobs",
                 "organizations",
                 "organization_memberships",
             },

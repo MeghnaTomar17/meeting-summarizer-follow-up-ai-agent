@@ -27,6 +27,7 @@ class InMemoryQdrant:
         self.collection = None
         self.points = {}
         self.calls = []
+        self.timeline = []
 
     async def collection_exists(self, collection_name):
         return self.collection == collection_name

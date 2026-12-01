@@ -82,12 +82,16 @@ class Phase9_3BrokerConfigurationTests(unittest.TestCase):
         self.assertFalse(any(name == "openai" or name.startswith("openai.") for name in sys.modules))
         self.assertFalse(any(name == "shared.database" or name.startswith("shared.database.") for name in sys.modules))
         # Building another app is configuration-only; no broker ping is made.
+        # Compare against a snapshot: other tests in the same process may have
+        # imported redis already, which says nothing about this app factory.
+        redis_loaded_before = {name for name in sys.modules if name == "redis" or name.startswith("redis.")}
         self.celery_module.create_celery_app(
             self.settings_module.WorkerSettings(
                 _env_file=None, celery_broker_url="redis://127.0.0.1:1/9"
             )
         )
-        self.assertNotIn("redis", {name.split(".")[0] for name in sys.modules if name.startswith("redis")})
+        redis_loaded_after = {name for name in sys.modules if name == "redis" or name.startswith("redis.")}
+        self.assertEqual(redis_loaded_after, redis_loaded_before)
 
     def test_broker_timeout_settings_reject_invalid_values(self):
         for value in (0, -1, 61):
