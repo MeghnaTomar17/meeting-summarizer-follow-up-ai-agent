@@ -338,7 +338,7 @@ class MeetingServiceClient:
         return SummaryInDB.model_validate(await self._request("GET", path, None, user_id, request_id))
 
     async def create_task(self, meeting_id: str, payload: TaskBase, *, user_id: UUID, request_id: str | None) -> TaskInDB:
-        return TaskInDB.model_validate(await self._request("POST", f"/meetings/{meeting_id}/tasks", payload.model_dump(exclude={"meeting_id"}, mode="json"), user_id, request_id))
+        return TaskInDB.model_validate(await self._request("POST", f"/meetings/{meeting_id}/tasks", payload.model_dump(exclude={"meeting_id", "suggested_assignee_name"}, mode="json"), user_id, request_id))
 
     async def list_tasks(self, meeting_id: str, *, task_status: str | None = None, page: int = 1, page_size: int = 20, user_id: UUID, request_id: str | None) -> PaginatedResponse[TaskInDB]:
         path = f"/meetings/{meeting_id}/tasks?page={page}&page_size={page_size}" + (f"&status={task_status}" if task_status else "")
@@ -361,7 +361,7 @@ class MeetingServiceClient:
         return DecisionInDB.model_validate(await self._request("GET", f"/meetings/{meeting_id}/decisions/{decision_id}", None, user_id, request_id))
 
     async def create_followup(self, meeting_id: str, payload: FollowupBase, *, user_id: UUID, request_id: str | None) -> FollowupInDB:
-        return FollowupInDB.model_validate(await self._request("POST", f"/meetings/{meeting_id}/followups", payload.model_dump(exclude={"meeting_id"}, mode="json"), user_id, request_id))
+        return FollowupInDB.model_validate(await self._request("POST", f"/meetings/{meeting_id}/followups", payload.model_dump(exclude={"meeting_id", "suggested_recipients"}, mode="json"), user_id, request_id))
 
     async def list_followups(self, meeting_id: str, *, followup_status: str | None = None, page: int = 1, page_size: int = 20, user_id: UUID, request_id: str | None) -> PaginatedResponse[FollowupInDB]:
         path = f"/meetings/{meeting_id}/followups?page={page}&page_size={page_size}" + (f"&status={followup_status}" if followup_status else "")

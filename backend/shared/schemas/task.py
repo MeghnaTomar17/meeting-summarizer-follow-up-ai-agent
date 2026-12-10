@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class TaskStatus(str, Enum):
@@ -23,7 +23,11 @@ class TaskBase(BaseModel):
     meeting_id: str
     title: str
     description: str | None = None
+    # Owner-confirmed user identity. Must be an eligible member of the
+    # meeting's organization; AI results never populate it.
     assignee_id: str | None = None
+    # Unverified transcript-level name proposed by the AI (display-only).
+    suggested_assignee_name: str | None = Field(default=None, max_length=200)
     due_at: datetime | None = None
 
 

@@ -20,7 +20,7 @@ from agents.insight_agent import InsightAgentOutput
 from agents.summary_agent import SummaryAgentOutput
 from agents.task_agent import TaskAgentOutput
 from shared.schemas.decision import DecisionBase
-from shared.schemas.followup import FollowupBase
+from shared.schemas.followup import FollowupBase, SuggestedRecipient
 from shared.schemas.meeting_insight import MeetingInsightBase
 from shared.schemas.summary import SummaryBase
 from shared.schemas.task import TaskBase
@@ -93,14 +93,17 @@ def map_task_output(
                 raise AIOutputMappingError(
                     "Task due date or meeting timezone cannot be represented."
                 ) from None
-        # assignee_name remains available on the typed AI result; the current
-        # domain accepts only a resolved assignee_id, so it remains unset here.
+        # Participant identity policy: a transcript-level name is never
+        # resolved to a user. It is kept only as an unverified suggestion;
+        # assignee_id is set exclusively by the meeting owner through the
+        # eligibility-checked task API.
         tasks.append(
             TaskBase(
                 meeting_id=trusted_id,
                 title=item.title,
                 description=item.description,
                 assignee_id=None,
+                suggested_assignee_name=item.assignee_name,
                 due_at=due_at,
             )
         )
@@ -130,18 +133,20 @@ def map_followup_output(
     trusted_id = _trusted_meeting_id(meeting_id)
     followups: list[FollowupBase] = []
     for item in value.followups:
-        if any(recipient.email is None for recipient in item.recipients):
-            raise AIOutputMappingError(
-                "Follow-up recipient names cannot map to the email-only domain contract."
-            )
-        # Only exact model-supplied addresses are used. Names are not converted
-        # into addresses, and lifecycle fields are absent from FollowupBase.
+        # Participant identity policy: model-suggested names and addresses are
+        # never authorized recipients. They are preserved as review-only
+        # suggestions (names are never turned into addresses) and the
+        # confirmed recipient list stays empty until the meeting owner sets it.
         followups.append(
             FollowupBase(
                 meeting_id=trusted_id,
                 subject=item.subject,
                 body_html=item.body_html,
-                recipients=[recipient.email for recipient in item.recipients],
+                recipients=[],
+                suggested_recipients=[
+                    SuggestedRecipient(name=recipient.name, email=recipient.email)
+                    for recipient in item.recipients
+                ],
             )
         )
     return followups

@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, EmailStr, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 
 class FollowupStatus(str, Enum):
@@ -19,11 +19,34 @@ class FollowupStatus(str, Enum):
     FAILED = "failed"
 
 
+class SuggestedRecipient(BaseModel):
+    """Untrusted model-suggested recipient kept for owner review only.
+
+    A suggestion never authorizes delivery; only ``recipients`` confirmed by
+    the meeting owner can be used by a future sending workflow.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, max_length=200)
+    email: EmailStr | None = None
+
+    @model_validator(mode="after")
+    def require_name_or_email(self) -> "SuggestedRecipient":
+        if self.name is not None and not self.name.strip():
+            raise ValueError("Suggested recipient name must not be blank.")
+        if self.name is None and self.email is None:
+            raise ValueError("A suggested recipient needs a name or an email.")
+        return self
+
+
 class FollowupBase(BaseModel):
     meeting_id: str
     subject: str
     body_html: str
+    # Owner-confirmed addresses only.
     recipients: list[EmailStr]
+    suggested_recipients: list[SuggestedRecipient] = Field(default_factory=list)
 
 
 class FollowupCreate(BaseModel):
@@ -39,6 +62,7 @@ class FollowupCreate(BaseModel):
 class FollowupInDB(FollowupBase):
     id: str
     status: FollowupStatus = FollowupStatus.DRAFT
+    recipients_confirmed_at: datetime | None = None
     scheduled_at: datetime | None = None
     sent_at: datetime | None = None
     created_at: datetime

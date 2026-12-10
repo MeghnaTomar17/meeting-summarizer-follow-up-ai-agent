@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +15,11 @@ from shared.exceptions.common import ValidationError as AppValidationError
 from shared.schemas.followup import FollowupBase, FollowupInDB
 from shared.schemas.followup import FollowupStatus as SchemaFollowupStatus
 from shared.schemas.followup import FollowupUpdate
+
+
+DELIVERY_UNAVAILABLE_MESSAGE = (
+    "Follow-up delivery is not available; drafts remain review-only."
+)
 
 
 class FollowUpService:
@@ -37,11 +43,16 @@ class FollowUpService:
         meeting = await self._meeting_service.require_owned_meeting(
             payload.meeting_id, authenticated_user_id
         )
+        recipients = [str(recipient) for recipient in payload.recipients]
+        # The authenticated owner supplying recipients is the confirmation.
+        # Owner-created drafts carry no model suggestions.
         followup = Followup(
             meeting_id=meeting.id,
             subject=payload.subject,
             body_html=payload.body_html,
-            recipients=[str(recipient) for recipient in payload.recipients],
+            recipients=recipients,
+            suggested_recipients=[],
+            recipients_confirmed_at=self._now() if recipients else None,
             status=ORMFollowupStatus.DRAFT,
         )
         created = await self._followup_repository.create(followup)
@@ -99,14 +110,25 @@ class FollowUpService:
             return self._to_in_db(followup)
         if "recipients" in changes:
             changes["recipients"] = [str(item) for item in changes["recipients"]]
+            changes["recipients_confirmed_at"] = (
+                self._now() if changes["recipients"] else None
+            )
         if "status" in changes:
             changes["status"] = self._to_orm_status(changes["status"])
+            if changes["status"] is not ORMFollowupStatus.DRAFT:
+                # No delivery workflow exists (Phase 16); a draft must not be
+                # marked scheduled, sent or failed without one.
+                raise AppValidationError(DELIVERY_UNAVAILABLE_MESSAGE)
         for field_name, value in changes.items():
             setattr(followup, field_name, value)
 
         updated = await self._followup_repository.update(followup)
         await self._session.commit()
         return self._to_in_db(updated)
+
+    @staticmethod
+    def _now() -> datetime:
+        return datetime.now(timezone.utc)
 
     @staticmethod
     def _parse_uuid(value: str, field_name: str) -> UUID:
@@ -133,6 +155,8 @@ class FollowUpService:
             subject=followup.subject,
             body_html=followup.body_html,
             recipients=followup.recipients,
+            suggested_recipients=followup.suggested_recipients or [],
+            recipients_confirmed_at=followup.recipients_confirmed_at,
             status=SchemaFollowupStatus(followup.status.value),
             scheduled_at=followup.scheduled_at,
             sent_at=followup.sent_at,

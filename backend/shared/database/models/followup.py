@@ -40,7 +40,20 @@ class Followup(UUIDPrimaryKeyMixin, Base):
     )
     subject: Mapped[str] = mapped_column(Text, nullable=False)
     body_html: Mapped[str] = mapped_column(Text, nullable=False)
+    # Owner-confirmed addresses only. Model output never lands here.
     recipients: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    # Untrusted {"name", "email"} suggestions from the AI, shown for review.
+    suggested_recipients: Mapped[list[dict[str, str | None]]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
+    # Set when the meeting owner confirms the recipient list; NULL means the
+    # list is unconfirmed (including all rows created before migration 0017).
+    recipients_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     status: Mapped[FollowupStatus] = mapped_column(
         SQLEnum(
             FollowupStatus,

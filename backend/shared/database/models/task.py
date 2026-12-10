@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from enum import Enum
 
-from sqlalchemy import DateTime, Enum as SQLEnum, ForeignKey, Index, Text
+from sqlalchemy import CheckConstraint, DateTime, Enum as SQLEnum, ForeignKey, Index, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -30,6 +30,11 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         Index("ix_tasks_meeting_status", "meeting_id", "status"),
         Index("ix_tasks_assignee_status", "assignee_id", "status"),
+        CheckConstraint(
+            "suggested_assignee_name IS NULL "
+            "OR char_length(suggested_assignee_name) <= 200",
+            name="ck_tasks_suggested_assignee_name_length",
+        ),
     )
 
     meeting_id: Mapped[uuid.UUID] = mapped_column(
@@ -52,6 +57,9 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         nullable=True,
     )
+    # Transcript-level name proposed by the AI. Display-only and never an
+    # identity: only an owner-confirmed, eligibility-checked assignee_id is.
+    suggested_assignee_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     due_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

@@ -102,7 +102,10 @@ async def _persist_operation(
                     meeting_id=meeting_id,
                     title=item.title,
                     description=item.description,
-                    assignee_id=_uuid(item.assignee_id) if item.assignee_id else None,
+                    # AI results never grant identity: any assignee_id in the
+                    # result is ignored and only the unverified name is kept.
+                    assignee_id=None,
+                    suggested_assignee_name=item.suggested_assignee_name,
                     due_at=item.due_at,
                 )
             )
@@ -131,7 +134,12 @@ async def _persist_operation(
                     meeting_id=meeting_id,
                     subject=item.subject,
                     body_html=item.body_html,
-                    recipients=[str(address) for address in item.recipients],
+                    # AI results never confirm recipients. Addresses in a
+                    # result (including results mapped before the identity
+                    # policy) are kept only as review-only suggestions.
+                    recipients=[],
+                    suggested_recipients=_suggested_recipients(item),
+                    recipients_confirmed_at=None,
                 )
             )
         return
@@ -151,6 +159,19 @@ async def _persist_operation(
         return
 
     raise ValueError("Processing result contains an unsupported operation.")
+
+
+def _suggested_recipients(item: FollowupBase) -> list[dict[str, str | None]]:
+    suggestions = [
+        {"name": entry.name, "email": str(entry.email) if entry.email else None}
+        for entry in item.suggested_recipients
+    ]
+    known = {entry["email"] for entry in suggestions if entry["email"]}
+    for address in item.recipients:
+        if str(address) not in known:
+            suggestions.append({"name": None, "email": str(address)})
+            known.add(str(address))
+    return suggestions
 
 
 def _validated_items(output: dict[str, Any], schema) -> list[Any]:

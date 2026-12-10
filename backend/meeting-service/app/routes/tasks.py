@@ -8,9 +8,11 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import get_authenticated_user_id
+from app.repositories.organization_repository import OrganizationRepository
 from app.repositories.task_repository import TaskRepository
 from app.routes.meetings import get_meeting_service
 from app.services.meeting_service import MeetingService
+from app.services.participant_identity import AssigneeEligibility
 from app.services.task_service import TaskService
 from shared.database.session import get_db_session
 from shared.exceptions.common import NotFoundError
@@ -21,7 +23,12 @@ router = APIRouter(prefix="/meetings/{meeting_id}/tasks", tags=["tasks"])
 
 
 async def get_task_service(session: AsyncSession = Depends(get_db_session), meeting_service: MeetingService = Depends(get_meeting_service)) -> TaskService:
-    return TaskService(session, TaskRepository(session), meeting_service)
+    return TaskService(
+        session,
+        TaskRepository(session),
+        meeting_service,
+        AssigneeEligibility(OrganizationRepository(session)),
+    )
 
 
 @router.post("", response_model=TaskInDB, status_code=status.HTTP_201_CREATED)
