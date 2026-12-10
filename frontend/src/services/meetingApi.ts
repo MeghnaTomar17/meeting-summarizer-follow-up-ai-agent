@@ -25,10 +25,11 @@ export interface MeetingDetails extends Omit<MeetingListItem, "processing_status
 export interface TranscriptSegment { index: number; speaker: string | null; text: string; start_ms: number | null; end_ms: number | null }
 export interface TranscriptRecord { id: string; meeting_id: string; segments: TranscriptSegment[]; language: string; created_at: string; updated_at: string }
 export interface SummaryRecord { id: string; meeting_id: string; content: string; key_topics: string[]; model_provider: string | null; model_name: string | null; version: number; created_at: string }
-export interface TaskRecord { id: string; meeting_id: string; title: string; description: string | null; assignee_id: string | null; due_at: string | null; status: "open" | "in_progress" | "done" | "cancelled"; created_at: string; updated_at: string }
+export interface TaskRecord { id: string; meeting_id: string; title: string; description: string | null; assignee_id: string | null; suggested_assignee_name?: string | null; due_at: string | null; status: "open" | "in_progress" | "done" | "cancelled"; created_at: string; updated_at: string }
 export interface DecisionRecord { id: string; meeting_id: string; statement: string; context: string | null; participants: string[]; created_at: string }
 export interface InsightRecord { id: string; meeting_id: string; category: string; title: string; description: string; created_at: string }
-export interface FollowupRecord { id: string; meeting_id: string; subject: string; body_html: string; recipients: string[]; status: "draft" | "scheduled" | "sent" | "failed"; scheduled_at: string | null; sent_at: string | null; created_at: string }
+export interface SuggestedRecipient { name: string | null; email: string | null }
+export interface FollowupRecord { id: string; meeting_id: string; subject: string; body_html: string; recipients: string[]; suggested_recipients?: SuggestedRecipient[]; recipients_confirmed_at?: string | null; status: "draft" | "scheduled" | "sent" | "failed"; scheduled_at: string | null; sent_at: string | null; created_at: string }
 export interface Page<T> { items: T[]; pagination: { page: number; page_size: number; total: number; total_pages: number } }
 type JobStatus = "queued" | "running" | "completed" | "partial" | "failed";
 export type TranscriptIndexingStatus = "pending" | "running" | "completed" | "failed" | "superseded";

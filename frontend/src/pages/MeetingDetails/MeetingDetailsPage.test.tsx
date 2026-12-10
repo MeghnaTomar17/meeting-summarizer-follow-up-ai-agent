@@ -119,11 +119,54 @@ describe("MeetingDetailsPage", () => {
 
     expect(await screen.findByText("Launch follow-up")).toBeInTheDocument();
     expect(screen.getByRole("note", { name: "Draft message" })).toHaveTextContent("Hello team & partners.");
-    expect(screen.getByText("Suggested recipients — confirm before sending:")).toBeInTheDocument();
+    expect(screen.getByText("Unconfirmed recipients — review before any use:")).toBeInTheDocument();
     expect(screen.getByText("suggested@example.test")).toBeInTheDocument();
+    expect(screen.getByText("None suggested")).toBeInTheDocument();
     expect(container.querySelector("script, img")).toBeNull();
     expect(screen.getByRole("note", { name: "Draft message" })).not.toHaveTextContent("doNotRun");
     expect(screen.getByText("Draft message")).toBeInTheDocument();
+  });
+
+  it("separates model-suggested recipients from owner-confirmed recipients", async () => {
+    vi.mocked(meetingApi.listFollowups).mockResolvedValue({
+      items: [
+        {
+          id: "followup-ai", meeting_id: "meeting-1", subject: "AI draft", body_html: "<p>Hi</p>",
+          recipients: [], suggested_recipients: [{ name: "Ravi", email: "ravi@example.com" }, { name: "Partner team", email: null }],
+          recipients_confirmed_at: null, status: "draft", scheduled_at: null, sent_at: null, created_at: "2026-10-20T10:00:00Z",
+        },
+        {
+          id: "followup-confirmed", meeting_id: "meeting-1", subject: "Confirmed draft", body_html: "<p>Hi</p>",
+          recipients: ["asha@example.com"], suggested_recipients: [], recipients_confirmed_at: "2026-10-21T10:00:00Z",
+          status: "draft", scheduled_at: null, sent_at: null, created_at: "2026-10-20T10:00:00Z",
+        },
+      ],
+      pagination: { page: 1, page_size: 20, total: 2, total_pages: 1 },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("tab", { name: "Follow-up" }));
+    expect(await screen.findByText("AI draft")).toBeInTheDocument();
+    expect(screen.getByText("Ravi <ravi@example.com>, Partner team")).toBeInTheDocument();
+    expect(screen.getByText("Confirmed recipients:")).toBeInTheDocument();
+    expect(screen.getByText("asha@example.com")).toBeInTheDocument();
+    expect(screen.queryByText("Unconfirmed recipients — review before any use:")).toBeNull();
+  });
+
+  it("labels an AI assignee name as an unverified suggestion, not a linked user", async () => {
+    vi.mocked(meetingApi.listTasks).mockResolvedValue({
+      items: [
+        { id: "task-1", meeting_id: "meeting-1", title: "Send plan", description: null, assignee_id: null,
+          suggested_assignee_name: "Ravi", due_at: null, status: "open", created_at: "2026-10-20T10:00:00Z", updated_at: "2026-10-20T10:00:00Z" },
+        { id: "task-2", meeting_id: "meeting-1", title: "Book room", description: null, assignee_id: "user-2",
+          suggested_assignee_name: "Asha", due_at: null, status: "open", created_at: "2026-10-20T10:00:00Z", updated_at: "2026-10-20T10:00:00Z" },
+      ],
+      pagination: { page: 1, page_size: 20, total: 2, total_pages: 1 },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("tab", { name: "Tasks" }));
+    expect(await screen.findByText("Suggested assignee (unverified): Ravi")).toBeInTheDocument();
+    expect(screen.getByText("Assignee linked")).toBeInTheDocument();
+    expect(screen.queryByText("Suggested assignee (unverified): Asha")).toBeNull();
   });
 
   it("shows loading and retries section failures", async () => {

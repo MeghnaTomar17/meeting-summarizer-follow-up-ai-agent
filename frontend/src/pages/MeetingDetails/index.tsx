@@ -226,7 +226,7 @@ function SectionContent({ tab, data }: { tab: Tab; data: SectionData }) {
   if (tab === "Tasks") return <ul className="detail-list task-list">{(data as TaskRecord[]).map((item) => <li key={item.id}>
     <div className="record-title-line"><strong>{item.title}</strong><StatusBadge status={item.status} /></div>
     {item.description && <p>{item.description}</p>}
-    <div className="task-meta">{item.assignee_id && <span className="task-assignee">Assignee linked</span>}{item.due_at && <span>Due <time dateTime={item.due_at}>{formatDate(item.due_at)}</time></span>}</div>
+    <div className="task-meta">{item.assignee_id ? <span className="task-assignee">Assignee linked</span> : item.suggested_assignee_name && <span className="task-assignee-suggested">Suggested assignee (unverified): {item.suggested_assignee_name}</span>}{item.due_at && <span>Due <time dateTime={item.due_at}>{formatDate(item.due_at)}</time></span>}</div>
   </li>)}</ul>;
   if (tab === "Decisions") return <ul className="detail-list decision-list">{(data as DecisionRecord[]).map((item) => <li key={item.id}><span className="record-marker" aria-hidden="true" /><div><strong>{item.statement}</strong>{item.context && <p>{item.context}</p>}{item.participants.length > 0 && <small>Participants: {item.participants.join(", ")}</small>}</div></li>)}</ul>;
   if (tab === "Insights") return <ul className="detail-list insight-list">{(data as InsightRecord[]).map((item) => <li key={item.id}><StatusBadge status={item.category} /><strong>{item.title}</strong><p>{item.description}</p></li>)}</ul>;
@@ -235,7 +235,14 @@ function SectionContent({ tab, data }: { tab: Tab; data: SectionData }) {
     <p className="draft-owner-note">Draft for owner review. Recipients and content need confirmation before any use.</p>
     <h3>Draft message</h3>
     <p className="followup-draft-body" role="note" aria-label="Draft message">{draftHtmlToText(item.body_html) || "No draft content."}</p>
-    <p className="draft-recipients"><strong>Suggested recipients — confirm before sending:</strong> {item.recipients.join(", ") || "None listed"}</p>
+    {item.recipients_confirmed_at && item.recipients.length > 0
+      ? <p className="draft-recipients"><strong>Confirmed recipients:</strong> {item.recipients.join(", ")}</p>
+      : item.recipients.length > 0 && <p className="draft-recipients"><strong>Unconfirmed recipients — review before any use:</strong> {item.recipients.join(", ")}</p>}
+    <p className="draft-recipients"><strong>Suggested recipients (unverified, from the transcript):</strong> {formatSuggestedRecipients(item.suggested_recipients) || "None suggested"}</p>
     {item.scheduled_at && <small>Scheduled <time dateTime={item.scheduled_at}>{formatDate(item.scheduled_at)}</time></small>}
   </li>)}</ul>;
+}
+
+function formatSuggestedRecipients(items: FollowupRecord["suggested_recipients"]): string {
+  return (items ?? []).map((item) => item.name && item.email ? `${item.name} <${item.email}>` : item.name ?? item.email ?? "").filter(Boolean).join(", ");
 }

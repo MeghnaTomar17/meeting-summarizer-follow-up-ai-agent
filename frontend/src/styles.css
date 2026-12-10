@@ -404,6 +404,7 @@ textarea:focus-visible, input:focus-visible, select:focus-visible { border-color
 .task-meta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 13px; color: var(--muted); font-size: .78rem; }
 .task-assignee { display: inline-flex; align-items: center; gap: 5px; }
 .task-assignee::before { width: 7px; height: 7px; border-radius: 50%; background: var(--info); content: ""; }
+.task-assignee-suggested { color: var(--muted); font-style: italic; }
 .decision-list li { display: flex; gap: 13px; }
 .record-marker { width: 9px; height: 9px; flex: 0 0 auto; margin-top: 6px; border-radius: 3px; background: var(--brand); }
 .decision-list li > div { min-width: 0; }
