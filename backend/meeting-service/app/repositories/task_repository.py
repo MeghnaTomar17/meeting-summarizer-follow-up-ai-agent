@@ -42,4 +42,8 @@ class TaskRepository:
     async def update(self, task: Task) -> Task:
         self._session.add(task)
         await self._session.flush()
+        # updated_at uses a SQL onupdate expression, which SQLAlchemy expires
+        # after the UPDATE. Reload it here, inside the async context, so that
+        # serializing the task never triggers implicit (sync) lazy IO.
+        await self._session.refresh(task, attribute_names=["updated_at"])
         return task
