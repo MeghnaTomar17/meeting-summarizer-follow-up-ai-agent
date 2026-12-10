@@ -1129,9 +1129,10 @@ converted to UTC. The timezone is optional and persisted on Meeting; existing
 meetings remain `NULL`. Owner-authorized transcript resolution supplies this
 persisted value to the Worker/AI processing path. Missing or invalid timezone
 and unrepresentable dates produce the existing sanitized domain-mapping
-failure. Due-date mapping is complete. Phase 7.3 remains in progress until the
-assignee and follow-up recipient identity boundaries are decided and
-implemented; Phase 7 remains in progress while Phase 7.1 is parked.
+failure. Due-date mapping is complete. The assignee and follow-up recipient
+identity boundaries are implemented (see below), so Phase 7.3 is complete for
+the current scope. Phase 7 remains in progress while Phase 7.1 generation
+evidence has not been recorded against a real Ollama runtime.
 
 ### Assignee mapping
 
@@ -1139,34 +1140,51 @@ Transcript-level `assignee_name` must not be treated as a User UUID.
 
 Resolution should occur through an explicit application/domain boundary.
 
-**Current identity-data checkpoint:** Resolution is not safely implementable
-from the current records. `User` has a unique email but no display name or
-alias; meeting participants and transcript speakers are unverified strings,
-not user-linked attendee records. Organization membership proves membership,
-not that a transcript name identifies a particular member. Keep mapped task
-`assignee_id` unset. Do not infer identity from an email local-part or accept a
-model-provided UUID. Before resolving names, define a trusted participant to
-user link (or an explicit owner-confirmed assignment) and the authorization
-rule for eligible assignees. Ambiguous and unmatched names must remain
-unresolved.
+**Implementation checkpoint — participant identity policy (2026-12-10):**
+`User` still has no display name or alias, and transcript speakers and meeting
+participants remain unverified strings, so no automatic name→user resolution
+exists or is attempted. The adopted rule is the explicit owner-confirmed
+assignment option:
+
+* The AI `assignee_name` is persisted as `tasks.suggested_assignee_name`
+  (migration `0017_participant_identity_policy`, max 200 characters). It is a
+  display-only suggestion and never an identity. AI results never set
+  `assignee_id`; the persistence path ignores any `assignee_id` in a result.
+* Only the authenticated meeting owner can set `assignee_id` (task create or
+  `PATCH`), and only to a user holding a current `owner`, `admin` or `member`
+  membership in the meeting's organization
+  (`meeting-service/app/services/participant_identity.py`). Unknown users,
+  non-members and users of other organizations receive the same generic
+  validation error, so the API does not reveal which accounts exist. Without an
+  eligibility checker every assignment is rejected (fail closed). Clearing an
+  assignee is always allowed.
+* Because nothing is resolved automatically, there is no ambiguous-match
+  case: two members with the same spoken name can only be told apart by the
+  owner choosing a user ID. A membership removed later does not unassign
+  existing tasks.
 
 ### Follow-up recipient mapping
 
 Recipient names/emails must be resolved/validated outside the agent.
 
-**Current recipient-data checkpoint:** The user model and organization
-membership can identify an account and establish membership, but no trusted
-attendee identity link or product rule says follow-up recipients must be
-organization members. Meeting participants are client-supplied strings, and
-the agent's email is model output, even though its schema validates email
-syntax. Follow-ups are persisted as drafts; no send authorization is implied.
-Keep drafts unsent and require the meeting owner to confirm recipients. Do not
-turn a transcript mention or model-provided address into an authorized
-recipient. If automatic resolution is desired, first define whether external
-recipients are allowed, the required consent/verification source, and how a
-trusted attendee identity is linked to a user or email. Phase 7.3 remains
-partially complete until these identity and recipient policies have a trusted
-data source and are implemented; Phase 7.1 remains parked.
+**Implementation checkpoint — recipient policy (2026-12-10):** Model-suggested
+recipients are never authorized recipients.
+
+* AI follow-up drafts store the model's `{name, email}` pairs in
+  `followups.suggested_recipients` (JSONB, default `[]`). Names are never
+  converted into addresses. Name-only suggestions no longer fail the whole
+  follow-up operation; the draft is kept for review (partial success).
+* `followups.recipients` holds owner-confirmed addresses only. AI drafts start
+  with an empty list; addresses found in an AI result (including results mapped
+  before this policy) are moved into the suggestions.
+* `followups.recipients_confirmed_at` is set when the meeting owner supplies a
+  non-empty recipient list (create or `PATCH`), and cleared when the owner
+  empties it. Rows created before migration 0017 keep their recipients but stay
+  unconfirmed (`NULL`), because their provenance is unknown.
+* External addresses may be confirmed, since nothing is sent. Drafts stay
+  review-only: `PATCH` rejects `scheduled`, `sent` and `failed` until a
+  delivery workflow with explicit owner confirmation exists (Phase 16). A
+  future sender must require `recipients_confirmed_at`.
 
 ---
 
@@ -1898,8 +1916,9 @@ Advanced analytics:
 Authenticated React/TypeScript login and signup, dashboard, meetings list,
 meeting details, transcript import, semantic search, and analytics pages are
 implemented. Meeting details displays persisted follow-up draft content as
-escaped plain text and labels model-suggested recipient addresses for owner
-review; no email is sent. The latest frontend validation passed 69 tests across
+escaped plain text and shows model-suggested recipients separately from
+owner-confirmed recipients (legacy unconfirmed lists are labelled for review);
+AI assignee names are labelled as unverified suggestions. No email is sent. The latest frontend validation passed 69 tests across
 11 files, typecheck, and production build. Twelve deterministic backend tests
 cover transcript-index query scope, current-revision status projection,
 backward-compatible status fields, and atomic submission registration using a
@@ -2191,6 +2210,11 @@ Send Email
 ```
 
 Never automatically send generated emails without explicit user confirmation.
+
+Prerequisite already in place (Phase 7.3 recipient policy): only
+owner-confirmed `recipients` with a non-null `recipients_confirmed_at` may be
+used; `suggested_recipients` must never be sent to. Delivery states are
+currently rejected by the follow-up API.
 
 Track:
 

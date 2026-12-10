@@ -457,6 +457,27 @@ Service. Meeting Service checks ownership through its domain services. No public
 organization-wide Meeting list is exposed; see the authorization decision
 above.
 
+### Task assignees and follow-up recipients
+
+Transcript names, meeting participants and AI output are never turned into
+user identities or recipients automatically.
+
+**Tasks** (`/meetings/{meeting_id}/tasks`)
+
+| Field | Set by | Meaning |
+|-------|--------|---------|
+| `assignee_id` | Meeting owner only (`POST` / `PATCH`) | Must be a user with a current `owner`, `admin` or `member` membership in the meeting's organization. Anything else returns `422` with the generic message "Assignee is not eligible for this meeting." `null` clears it. |
+| `suggested_assignee_name` | AI processing only (read-only) | Unverified transcript-level name. Display only. Not accepted in request bodies. |
+
+**Follow-ups** (`/meetings/{meeting_id}/followups`)
+
+| Field | Set by | Meaning |
+|-------|--------|---------|
+| `recipients` | Meeting owner only | Owner-confirmed addresses. AI drafts start empty. |
+| `recipients_confirmed_at` | Server (read-only) | Set when the owner supplies a non-empty `recipients` list, cleared when it is emptied. `null` means unconfirmed, including drafts created before migration 0017. |
+| `suggested_recipients` | AI processing only (read-only) | List of `{ "name": string \| null, "email": string \| null }` taken from the transcript. Never used for delivery. Not accepted in request bodies. |
+| `status` | Owner (`PATCH`) | Only `draft` is accepted. `scheduled`, `sent` and `failed` return `422` because no delivery workflow exists yet (Phase 16). |
+
 ## Pagination
 
 List endpoints will accept:

@@ -1660,3 +1660,74 @@ focused protected-route command passed 3 tests. `npm test -- --run
 `npm run build`, and `git diff --check` passed. Browser access was unavailable,
 and no rendered responsive screenshots or assistive-technology testing are
 claimed. No backend, database, live service, or model behavior changed.
+
+## PS-057 — Participant identity and follow-up recipient policy (execution Phase 3)
+
+### Problem
+
+AI task assignee names were dropped, and model-supplied follow-up addresses
+were written straight into `followups.recipients`, where nothing showed that
+the owner had never confirmed them. A follow-up with a name-only recipient
+failed its whole operation. The task API accepted any user UUID as
+`assignee_id` (only the foreign key constrained it), and the follow-up API let
+a draft be marked `sent` although nothing sends email. While verifying against
+PostgreSQL, `PATCH /meetings/{id}/tasks/{task_id}` also failed with
+`MissingGreenlet`: `updated_at` uses a SQL `onupdate` expression, SQLAlchemy
+expires it after the UPDATE, and serializing the task then attempted implicit
+synchronous IO. Mocked repositories had hidden this.
+
+### Decision and implementation
+
+The adopted rule is the explicit owner-confirmed option already allowed by
+roadmap Phase 7.3. No automatic name→user or name→address resolution exists.
+
+* Migration `0017_participant_identity_policy` adds
+  `tasks.suggested_assignee_name`, `followups.suggested_recipients` and
+  `followups.recipients_confirmed_at`. It is additive and does not rewrite
+  existing rows.
+* AI mapping keeps `assignee_name` as `suggested_assignee_name` and model
+  recipients as `suggested_recipients`; confirmed `recipients` stay empty.
+  Name-only recipients now survive as suggestions (partial success). Result
+  persistence ignores any AI `assignee_id` and moves any addresses in an AI
+  result into the suggestions.
+* `AssigneeEligibility` allows an owner-chosen assignee only with a current
+  membership in the meeting's organization. Unknown, non-member and
+  cross-organization users get the same generic `422`. `TaskService` rejects
+  every assignment when no checker is configured.
+* `FollowUpService` stamps `recipients_confirmed_at` when the owner supplies
+  recipients and rejects any status other than `draft`.
+* The Gateway client no longer forwards the AI-only fields on create (they
+  would fail the Meeting Service `extra="forbid"` contracts).
+* `TaskRepository.update` refreshes `updated_at` inside the async session.
+* The meeting workspace shows suggested and confirmed recipients separately
+  and labels AI assignee names as unverified.
+
+### Validation and boundary
+
+`backend/tests/test_participant_identity_policy.py` (24 tests) covers schema
+injection, mapping, persistence, eligibility for each role, unknown,
+non-member and cross-owner callers, fail-closed behavior, unchanged rows on
+rejection, recipient confirmation and revocation, rejected delivery states,
+route wiring, the Gateway payload and migration DDL. Eight existing tests were
+updated to the new policy. Full backend discovery on Linux: 1037 tests passed,
+37 skipped. Frontend: 84 tests across 15 files, typecheck and build passed.
+
+On a disposable PostgreSQL 16 database (`*_disposable_test`, created and
+deleted in the sandbox for this check only): `alembic upgrade head` from empty
+through 0017, downgrade to 0016 and re-upgrade; a follow-up inserted at 0016
+kept its recipients with `recipients_confirmed_at` NULL after upgrade; the
+200-character check rejected a longer name. The new guarded
+`test_participant_identity_postgres_integration` passed and reproduced, then
+confirmed the fix for, the task `PATCH` failure. Existing guarded suites
+`test_processing_result_persistence_integration` (8),
+`test_organization_migration_integration` (5),
+`test_phase5_postgres_integration` (1) and
+`test_analytics_postgres_integration` (1) passed against fresh disposable
+databases. `alembic check` reports one existing difference not related to this
+change: the model has no `ix_job_outbox_events_transcript_index_job_id` index
+that migrations create. No persistent or deployed database was touched, and no
+rendered screenshots are claimed.
+
+Other models using `TimestampMixin.updated_at` may have the same
+expire-after-update pattern in their update paths; only the task path was
+reproduced and fixed here.

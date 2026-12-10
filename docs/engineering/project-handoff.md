@@ -43,6 +43,21 @@ docs/architecture/model-context-budgeting.md.
   is required).
 - Phase 3 (assignee and recipient policy) has not started.
 
+## Update — execution-plan Phase 3 completed (2026-12-10)
+
+- Rule: no automatic name→identity or name→address resolution. The meeting
+  owner assigns tasks only to current members of the meeting's organization;
+  AI names are stored as `suggested_assignee_name`. Model recipients are stored
+  as `suggested_recipients`; only owner-supplied `recipients` count, stamped
+  with `recipients_confirmed_at`. Follow-ups cannot leave `draft`.
+- Migration `0017_participant_identity_policy` (additive). Verified only on a
+  disposable PostgreSQL 16; persistent and deployed databases are not migrated.
+  Owner action: apply 0017 to the local database with approval.
+- Fixed `PATCH` task failing with `MissingGreenlet` on real PostgreSQL.
+- Evidence and limits: roadmap Phase 7.3, docs/api/README.md and PS-057.
+- Next per plan: Phase 4 (verify Phase 10 indexing/reconciliation safely),
+  pending owner approval.
+
 ## Current checkpoint
 
 Phases 0–6 are recorded complete. Phases 7–14 remain in progress; Phase 15 is partially complete; Phase 16 Gmail is not implemented; Phase 17 is partial; Phase 18 ongoing; Phase 19 deferred; Phase 20–21 not started; Phases 22–23 ongoing; Phase 24 not started. Do not invent Phase 25.

@@ -104,6 +104,8 @@ Do not print secrets, signed principals, task payloads or transcript contents. P
 
 ### Phase 3 — Resolve trusted identity and recipient policy
 
+**Status (2026-12-10): COMPLETE FOR CURRENT SCOPE** — owner-confirmed assignment to current organization members; model suggestions stored separately; owner-confirmed recipients with `recipients_confirmed_at`; drafts review-only. See roadmap Phase 7.3 and docs/engineering/problems-and-solutions.md PS-057.
+
 **Priority:** High | **Complexity:** Medium | **Type:** Product decision, domain feature, auth tests
 **Blocking dependency:** owner-approved participant→user link and recipient rule.
 
