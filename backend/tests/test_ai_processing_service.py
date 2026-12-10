@@ -216,7 +216,11 @@ class AIProcessingServiceTests(unittest.TestCase):
         self.assertEqual(tasks.items[0].title, "Send launch plan")
         self.assertIsNone(tasks.items[0].assignee_id)
         self.assertEqual(decisions.items[0].participants, ["Ravi"])
-        self.assertEqual(followups.items[0].recipients, ["ravi@example.com"])
+        self.assertEqual(followups.items[0].recipients, [])
+        self.assertEqual(
+            [str(item.email) for item in followups.items[0].suggested_recipients],
+            ["ravi@example.com"],
+        )
         self.assertEqual(insights.items[0].title, "Launch timing risk")
         for output in (tasks, decisions, followups, insights):
             self.assertTrue(

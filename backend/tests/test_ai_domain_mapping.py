@@ -102,7 +102,7 @@ class AIDomainMappingTests(unittest.TestCase):
         self.assertEqual(results[1].participants, [])
         self.assertEqual(results[0].meeting_id, str(MEETING_ID))
 
-    def test_followup_maps_explicit_email_only_and_has_no_lifecycle_fields(self) -> None:
+    def test_followup_keeps_model_email_as_suggestion_only_and_has_no_lifecycle_fields(self) -> None:
         output = self.followup.FollowUpAgentOutput(
             followups=[
                 self.followup.FollowUpDraft(
@@ -117,13 +117,18 @@ class AIDomainMappingTests(unittest.TestCase):
             ]
         )
         result = self.mapping.map_followup_output(output, meeting_id=MEETING_ID)[0]
-        self.assertEqual(result.recipients, ["ravi@example.com"])
+        # Model output never becomes a confirmed recipient.
+        self.assertEqual(result.recipients, [])
+        self.assertEqual(
+            [(item.name, item.email) for item in result.suggested_recipients],
+            [("Ravi", "ravi@example.com")],
+        )
         self.assertEqual(result.subject, "Notes")
         self.assertEqual(result.body_html, "<p>Here are the notes.</p>")
         self.assertNotIn("status", result.model_fields)
         self.assertNotIn("sent_at", result.model_fields)
 
-    def test_followup_name_without_email_is_rejected_not_discarded_or_invented(self) -> None:
+    def test_followup_name_without_email_is_kept_as_suggestion_not_invented(self) -> None:
         output = self.followup.FollowUpAgentOutput(
             followups=[
                 self.followup.FollowUpDraft(
@@ -133,10 +138,12 @@ class AIDomainMappingTests(unittest.TestCase):
                 )
             ]
         )
-        with self.assertRaisesRegex(
-            self.mapping.AIOutputMappingError, "email-only domain contract"
-        ):
-            self.mapping.map_followup_output(output, meeting_id=MEETING_ID)
+        result = self.mapping.map_followup_output(output, meeting_id=MEETING_ID)[0]
+        self.assertEqual(result.recipients, [])
+        self.assertEqual(len(result.suggested_recipients), 1)
+        self.assertEqual(result.suggested_recipients[0].name, "Ravi")
+        # No address is derived from the name.
+        self.assertIsNone(result.suggested_recipients[0].email)
 
     def test_insights_remain_typed_application_results(self) -> None:
         output = self.insight.InsightAgentOutput(

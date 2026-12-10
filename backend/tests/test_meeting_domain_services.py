@@ -276,6 +276,17 @@ class MeetingDomainServiceTestCase(unittest.TestCase):
         self._assert_no_commit()
 
     def test_task_creation_maps_optional_assignee_and_commits_once(self) -> None:
+        from app.services.participant_identity import AssigneeEligibility
+        from shared.database.models.organization_membership import OrganizationRole
+
+        membership = MagicMock()
+        membership.get_role = AsyncMock(return_value=OrganizationRole.MEMBER)
+        self.task_service = self.TaskService(
+            self.session,
+            self.task_repository,
+            self.meeting_service,
+            AssigneeEligibility(membership),
+        )
         assignee_id = uuid.uuid4()
         task = self._task()
         task.assignee_id = assignee_id
@@ -292,6 +303,9 @@ class MeetingDomainServiceTestCase(unittest.TestCase):
         self.assertEqual(submitted.meeting_id, self.meeting.id)
         self.assertEqual(submitted.assignee_id, assignee_id)
         self.assertEqual(result.assignee_id, str(assignee_id))
+        membership.get_role.assert_awaited_once_with(
+            self.meeting.organization_id, assignee_id
+        )
         self.session.commit.assert_awaited_once()
 
     def test_task_creation_rejects_invalid_assignee_without_commit(self) -> None:
@@ -447,18 +461,29 @@ class MeetingDomainServiceTestCase(unittest.TestCase):
         result = asyncio.run(
             self.followup_service.update_followup(
                 str(followup.id),
-                self.FollowupUpdate(subject="Updated recap", status="sent"),
+                self.FollowupUpdate(subject="Updated recap", status="draft"),
                 self.user_id,
             )
         )
 
         self.assertEqual(followup.subject, "Updated recap")
-        self.assertEqual(followup.status, self.FollowupStatus.SENT)
-        self.assertEqual(result.status, self.SchemaFollowupStatus.SENT)
+        self.assertEqual(followup.status, self.FollowupStatus.DRAFT)
+        self.assertEqual(result.status, self.SchemaFollowupStatus.DRAFT)
         self.followup_repository.update.assert_awaited_once_with(followup)
         self.session.commit.assert_awaited_once()
 
         self.session.commit.reset_mock()
+        # Drafts are review-only: no delivery state without a send workflow.
+        with self.assertRaises(self.AppValidationError):
+            asyncio.run(
+                self.followup_service.update_followup(
+                    str(followup.id),
+                    self.FollowupUpdate(status="sent"),
+                    self.user_id,
+                )
+            )
+        self.assertEqual(followup.status, self.FollowupStatus.DRAFT)
+        self._assert_no_commit()
         with self.assertRaises(PydanticValidationError):
             self.FollowupUpdate(status="unknown")
         with self.assertRaises(PydanticValidationError):

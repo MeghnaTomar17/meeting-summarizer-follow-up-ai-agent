@@ -359,7 +359,11 @@ class AIApplicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.meeting_id, MEETING_ID)
         self.assertEqual(result.transcript_id, TRANSCRIPT_ID)
         self.assertEqual(outputs[1].items[0].assignee_id, None)
-        self.assertEqual(outputs[3].items[0].recipients, ["partner@example.com"])
+        self.assertEqual(outputs[3].items[0].recipients, [])
+        self.assertEqual(
+            [str(item.email) for item in outputs[3].items[0].suggested_recipients],
+            ["partner@example.com"],
+        )
         self.assertEqual(outputs[4].items[0].category.value, "risk")
 
         transcript_payload = json.loads(provider.requests[0].input_text.split("\n", 1)[1])
@@ -412,7 +416,7 @@ class AIApplicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "DecisionAgentOutput", "FollowUpAgentOutput",
         ])
 
-    async def test_unsafe_task_date_and_name_only_followup_fail_without_fabrication(self):
+    async def test_unsafe_task_date_fails_and_name_only_followup_is_review_only(self):
         unsafe = {
             "TaskAgentOutput": json.dumps({"tasks": [{"title": "Send plan", "description": None,
                 "assignee_name": "Ravi", "due_date": "2026-10-08"}]}),
@@ -422,13 +426,19 @@ class AIApplicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
         result = await self._service(self._provider(responses=unsafe)).process(
             self._request(["tasks", "follow_ups"]), self._transcript()
         )
-        self.assertEqual(result.status, self.contracts.ProcessingStatus.FAILED)
-        for item in result.results:
-            self.assertEqual(item.status, "failed")
-            self.assertEqual(item.error.code, self.results.ProcessingErrorCode.DOMAIN_MAPPING_FAILED)
-            self.assertIsNone(item.output)
-            self.assertNotIn("2026-10-08", item.error.message)
-            self.assertNotIn("@", item.error.message)
+        # The date-only task still fails without a meeting timezone, while the
+        # name-only follow-up survives as a review-only draft (partial success).
+        self.assertEqual(result.status, self.contracts.ProcessingStatus.PARTIALLY_FAILED)
+        tasks, followups = result.results
+        self.assertEqual(tasks.status, "failed")
+        self.assertEqual(tasks.error.code, self.results.ProcessingErrorCode.DOMAIN_MAPPING_FAILED)
+        self.assertIsNone(tasks.output)
+        self.assertNotIn("2026-10-08", tasks.error.message)
+        self.assertEqual(followups.status, "completed")
+        draft = followups.output.items[0]
+        self.assertEqual(draft.recipients, [])
+        self.assertEqual(draft.suggested_recipients[0].name, "Partner team")
+        self.assertIsNone(draft.suggested_recipients[0].email)
 
     async def test_provider_cannot_replace_trusted_result_identity(self):
         # Model contracts have no identity fields; mapped records take meeting_id

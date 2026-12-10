@@ -166,7 +166,12 @@ class ProcessingResultPersistenceTests(unittest.TestCase):
         self.assertEqual(summary.version, 3)
         self.assertEqual(task.assignee_id, None)
         self.assertEqual(task.due_at, None)
-        self.assertEqual(followup.recipients, ["person@example.com"])
+        # Addresses in an AI result are never confirmed recipients.
+        self.assertEqual(followup.recipients, [])
+        self.assertEqual(
+            followup.suggested_recipients, [{"name": None, "email": "person@example.com"}]
+        )
+        self.assertIsNone(followup.recipients_confirmed_at)
         self.assertEqual(self.session.flush_count, 1)
         self.assertEqual(self.session.commits, 0)
 
