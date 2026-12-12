@@ -910,12 +910,13 @@ class AtomicMeetingSubmissionIntegrationTestCase(unittest.IsolatedAsyncioTestCas
             cleanup_event.published_at = now - timedelta(minutes=1)
             await session.commit()
 
-        result = await TranscriptWorkReconciliationService(
-            self.sessions, clock=lambda: now
-        ).run_once(batch_size=2)
-        self.assertEqual(result.examined, 2)
-        self.assertEqual(result.indexing_requeued, 1)
-        self.assertEqual(result.cleanup_requeued, 1)
+        service = TranscriptWorkReconciliationService(self.sessions, clock=lambda: now)
+        first = await service.run_once(batch_size=1)
+        second = await service.run_once(batch_size=1)
+        replay = await service.run_once(batch_size=1)
+        self.assertEqual((first.examined, second.examined, replay.examined), (1, 1, 0))
+        self.assertEqual(first.indexing_requeued + second.indexing_requeued, 1)
+        self.assertEqual(first.cleanup_requeued + second.cleanup_requeued, 1)
 
         async with self.sessions() as session:
             index_job = await session.get(TranscriptIndexJobRecord, index_job.job_id)

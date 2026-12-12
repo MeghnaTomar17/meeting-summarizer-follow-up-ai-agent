@@ -249,11 +249,13 @@ class QdrantLiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         async def create_owned_collection(*args, **kwargs):
             result = await create_collection(*args, **kwargs)
-            self._owns_temporary_collection = True
+            self._owns_temporary_collection = result is True
             return result
 
         client.create_collection = create_owned_collection
         await self.repository.initialize_collection()
+        self.assertTrue(self._owns_temporary_collection,
+                        "Collection creation was not acknowledged; refusing fixture writes.")
 
 
 if __name__ == "__main__":

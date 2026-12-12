@@ -6,6 +6,7 @@ import importlib
 import os
 import sys
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -48,6 +49,9 @@ class QdrantQwenCollectionIntegrationTests(unittest.IsolatedAsyncioTestCase):
         _prepare_search_imports()
         settings_module = importlib.import_module("app.config.settings")
         collection = f"phase103_{uuid4().hex}_qwen3_v1"
+        embedding_options = {}
+        if os.getenv("RUN_OLLAMA_QDRANT_ROUNDTRIP") == "1":
+            embedding_options["ollama_base_url"] = os.environ["OLLAMA_INTEGRATION_URL"]
         self.settings = settings_module.SearchSettings(
             _env_file=None,
             qdrant_url=validate_qdrant_target(
@@ -62,6 +66,10 @@ class QdrantQwenCollectionIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 else None
             ),
             qdrant_collection_name=collection,
+            embedding_provider="ollama",
+            embedding_model=settings_module.OLLAMA_EMBEDDING_MODEL,
+            embedding_dimensions=settings_module.OLLAMA_EMBEDDING_DIMENSIONS,
+            **embedding_options,
         )
         assert_qdrant_collection_isolated(
             collection,
@@ -220,6 +228,44 @@ class QdrantQwenCollectionIntegrationTests(unittest.IsolatedAsyncioTestCase):
             {str(point_ids["other_owner"])},
         )
 
+    @unittest.skipUnless(
+        os.getenv("RUN_OLLAMA_QDRANT_ROUNDTRIP") == "1",
+        "Enable the real embedding round trip with an explicit Ollama test endpoint.",
+    )
+    async def test_application_indexes_and_retrieves_real_qwen_embedding(self):
+        from embeddings.factory import create_embedding_service
+        from indexing.service import TranscriptIndexingService
+        from retrieval.contracts import SearchAuthorizationScope, SemanticSearchRequest
+        from retrieval.semantic_search import SemanticSearch
+        from shared.schemas.transcript import TranscriptInDB
+        from shared.schemas.transcript_indexing import TranscriptIndexSource
+
+        await self._initialize_owned_collection()
+        embeddings = create_embedding_service(self.settings)
+        self.addAsyncCleanup(embeddings.aclose)
+        indexer = TranscriptIndexingService(embeddings, self.repository, self.settings)
+        search = SemanticSearch(embeddings, self.repository, self.settings)
+        owner, meeting, revision = uuid4(), uuid4(), uuid4()
+        now = datetime.now(timezone.utc)
+        sentence = "The team approved the lighthouse maintenance budget."
+        source = TranscriptIndexSource(
+            organization_id=uuid4(),
+            transcript=TranscriptInDB(
+                id=str(revision), meeting_id=str(meeting), language="en",
+                created_at=now, updated_at=now,
+                segments=[{"index": 0, "speaker": "Chair", "text": sentence}],
+            ),
+        )
+        indexed = await indexer.index(source, meeting_id=meeting, owner_id=owner)
+        self.assertEqual(indexed.chunk_count, 1)
+        request = SemanticSearchRequest(query="Which budget did the team approve?")
+        hits = await search.search(request, scope=SearchAuthorizationScope(owner_id=owner))
+        self.assertEqual([(hit.meeting_id, hit.transcript_id) for hit in hits.results],
+                         [(meeting, revision)])
+        self.assertIn(sentence, hits.results[0].text)
+        hidden = await search.search(request, scope=SearchAuthorizationScope(owner_id=uuid4()))
+        self.assertEqual(hidden.results, [])
+
     async def _assert_temporary_collection_absent(self) -> None:
         if await self.repository._client.collection_exists(self.settings.qdrant_collection_name):
             self.fail("Generated Qdrant test collection already exists; refusing to use or delete it.")
@@ -230,7 +276,7 @@ class QdrantQwenCollectionIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         async def create_owned_collection(*args, **kwargs):
             result = await create_collection(*args, **kwargs)
-            self._owns_temporary_collection = True
+            self._owns_temporary_collection = result is True
             return result
 
         client.create_collection = create_owned_collection
@@ -239,6 +285,8 @@ class QdrantQwenCollectionIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self._assert_temporary_collection_absent()
         self._track_collection_creation()
         await self.repository.initialize_collection()
+        self.assertTrue(self._owns_temporary_collection,
+                        "Collection creation was not acknowledged; refusing fixture writes.")
 
 
 if __name__ == "__main__":
