@@ -338,6 +338,14 @@ class AnalyticsRepository:
         is never returned to the application result. Duplicate segment indexes
         within one transcript are counted once (first JSON array occurrence).
         """
+        latest_transcript_id = (
+            select(Transcript.id)
+            .where(Transcript.meeting_id == Meeting.id)
+            .order_by(Transcript.revision_number.desc())
+            .limit(1)
+            .correlate(Meeting)
+            .scalar_subquery()
+        )
         owner_transcripts = (
             select(
                 Meeting.id.label("meeting_id"),
@@ -346,7 +354,8 @@ class AnalyticsRepository:
                 Transcript.segments.label("segments"),
                 func.count(Transcript.id).over().label("total_transcripts"),
             )
-            .join(Transcript, Transcript.meeting_id == Meeting.id)
+            .select_from(Meeting)
+            .join(Transcript, Transcript.id == latest_transcript_id)
             .where(Meeting.created_by == owner_id, Meeting.deleted_at.is_(None))
             .order_by(Meeting.created_at.desc(), Meeting.id.asc())
             .limit(meetings_limit)

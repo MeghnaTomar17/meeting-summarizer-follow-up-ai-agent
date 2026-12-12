@@ -140,6 +140,31 @@ class GatewaySearchTests(unittest.TestCase):
         ), user_id)
         self.assertEqual(kwargs["headers"]["X-Request-ID"], "month-filter-request")
 
+    def test_client_rejects_results_outside_requested_meetings_or_top_k(self):
+        import asyncio
+        from shared.exceptions.common import ServiceUnavailableError
+        from shared.schemas.semantic_search import SemanticSearchRequest
+
+        _, _, _, module = _load_gateway_app()
+        client = module.SearchServiceClient(module.GatewaySettings(
+            _env_file=None, internal_principal_private_key=SecretStr(self.private_pem)
+        ))
+        meeting_id = uuid.uuid4()
+        hit = dict(meeting_id=str(meeting_id), transcript_id=str(uuid.uuid4()),
+                   chunk_id=str(uuid.uuid4()), chunk_index=0, text="Budget approved.",
+                   source_segments=[{"index": 0}], score=0.9)
+        for requested, hits in (([uuid.uuid4()], [hit]), ([meeting_id], [hit, hit])):
+            with self.subTest(requested=requested), patch("httpx.AsyncClient") as http:
+                downstream = http.return_value.__aenter__.return_value
+                downstream.post.return_value = SimpleNamespace(
+                    status_code=200, json=lambda: {"results": hits}
+                )
+                with self.assertRaises(ServiceUnavailableError):
+                    asyncio.run(client.search(
+                        SemanticSearchRequest(query="budget", meeting_ids=requested, top_k=1),
+                        user_id=uuid.uuid4(), request_id=None,
+                    ))
+
     def test_index_client_signs_search_audience_and_forwards_source_without_owner(self):
         _app, _route, _auth, client_module = _load_gateway_app()
         from shared.schemas.transcript_indexing import TranscriptIndexSource

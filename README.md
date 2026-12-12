@@ -1,10 +1,10 @@
 # MannerAI Meetings Platform
 
-Meeting intelligence platform project: transcript processing and typed AI summaries, action items, decisions, follow-ups, with semantic search and analytics planned for later phases.
+MannerAI processes meeting transcripts into summaries, action items, decisions and follow-up drafts. The workspace supports owner-scoped transcript search, cross-meeting evidence and analytics.
 
 ## Status
 
-**Current checkpoint: execution-plan Phases 1–2 complete.** Queued meetings now reach a dedicated Celery consumer (`run-service celery` / Compose `celery-worker`) through the outbox dispatcher. AI generation is enabled through an exact, fail-closed token-budget gate once operator parity evidence has been recorded. See [Running background processing and unblocking AI generation](docs/operations/run-and-unblock-processing.md), the [API reference](docs/api/README.md), [AI processing architecture](docs/architecture/overview.md), [model context budgeting](docs/architecture/model-context-budgeting.md) and the [database guide](docs/database/README.md).
+**Execution-plan checkpoint.** Phase 5 search and evidence contracts have regression coverage, and the analytics fixture passed on disposable PostgreSQL. Live Qwen/Qdrant verification remains open under Phase 4. Queued meetings now reach a dedicated Celery consumer (`run-service celery` / Compose `celery-worker`) through the outbox dispatcher. AI generation is enabled through an exact, fail-closed token-budget gate once operator parity evidence has been recorded. See [Running background processing and unblocking AI generation](docs/operations/run-and-unblock-processing.md), the [API reference](docs/api/README.md), [AI processing architecture](docs/architecture/overview.md), [model context budgeting](docs/architecture/model-context-budgeting.md) and the [database guide](docs/database/README.md).
 
 **Development mode:** test in a Python virtual environment. Full Docker stack testing is deferred to the final phase.
 

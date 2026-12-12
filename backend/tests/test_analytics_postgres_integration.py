@@ -330,6 +330,12 @@ class AnalyticsPostgresIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
                     for index in range(8)
                 ]
             )
+            current_revision_id = uuid.uuid4()
+            session.add(Transcript(
+                id=current_revision_id, meeting_id=self.meeting_ids[0], revision_number=2,
+                segments=[{"index": 0, "speaker": "Riya", "text": "Updated agenda."}],
+                language="en",
+            ))
             await session.commit()
 
             service = AnalyticsService(
@@ -373,7 +379,13 @@ class AnalyticsPostgresIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(overview.open_tasks, 8)
         self.assertEqual(overview.completed_tasks, 4)
         self.assertEqual(len(upcoming.items), 2)
-        self.assertTrue(speakers.meetings)
+        self.assertEqual(speakers.total_transcripts, 8)
+        self.assertEqual({row.meeting_id for row in speakers.meetings}, set(self.meeting_ids[:8]))
+        revised = next(row for row in speakers.meetings if row.meeting_id == self.meeting_ids[0])
+        self.assertEqual(revised.transcript_id, current_revision_id)
+        self.assertEqual(revised.segment_count, 1)
+        self.assertEqual([(item.speaker, item.segment_count) for item in revised.speakers],
+                         [("Riya", 1)])
         self.assertFalse(task_completion.available)
         self.assertEqual(blockers.recurring_blockers, [])
 

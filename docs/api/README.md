@@ -177,7 +177,7 @@ The response contains `results`, each exposing meeting, transcript and chunk
 IDs; chunk index and text; optional language and source timing metadata; and the
 Qdrant similarity score. Scores are raw metric scores (higher is more similar),
 not probabilities. Owner and organization IDs, embedding metadata, raw payloads
-and vectors are omitted. Search filters Qdrant by the verified owner's ID.
+and vectors are omitted. Meeting titles and meeting dates require a meeting lookup. Search filters Qdrant by the verified owner's ID. Gateway rejects downstream results that exceed the requested limit or fall outside the explicit meeting filter, then retains only revisions that Meeting Service confirms are current for this owner.
 
 This text-query top-k operation is also the current chunk-level similarity
 search contract; it does not need a renamed duplicate endpoint. A caller that
@@ -279,7 +279,7 @@ historical completion-event buckets. `updated_at` is not treated as completion
 time. No date filters or historical counts are returned.
 
 `GET /analytics/speaker-participation` reports per-meeting counts for the most
-recent persisted transcripts by meeting creation time. `meetings_limit` defaults
+recent meetings by creation time, using the highest transcript revision number per meeting. The total counts meetings with a current transcript before the limit is applied. `meetings_limit` defaults
 to 50 and is bounded to 1–100. It includes transcripts with no valid segments
 as zero-count entries and excludes meetings without a transcript. A segment
 counts once per unique nonnegative integer `index` within its transcript; for

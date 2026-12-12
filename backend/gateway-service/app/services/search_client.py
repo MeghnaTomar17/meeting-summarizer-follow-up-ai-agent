@@ -58,7 +58,14 @@ class SearchServiceClient:
         if not 200 <= response.status_code < 300:
             raise ServiceUnavailableError("Search service is unavailable.")
         try:
-            return SemanticSearchResponse.model_validate(response.json())
+            result = SemanticSearchResponse.model_validate(response.json())
+            if len(result.results) > payload.top_k:
+                raise ValueError("Search exceeded the requested result limit.")
+            if payload.meeting_ids is not None:
+                allowed = set(payload.meeting_ids)
+                if any(hit.meeting_id not in allowed for hit in result.results):
+                    raise ValueError("Search returned a meeting outside the requested scope.")
+            return result
         except Exception:
             raise ServiceUnavailableError("Search service returned an invalid response.") from None
 

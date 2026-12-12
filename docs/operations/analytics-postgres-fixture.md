@@ -87,3 +87,23 @@ COMMIT;
 Never run the cleanup against an application or persistent database. The
 unittest teardown is the normal cleanup path; the SQL is only for a confirmed
 interrupted fixture on the dedicated disposable target.
+
+
+## Phase 5 verification on 2026-12-12
+
+The fixture ran on a fresh PostgreSQL 18 loopback cluster migrated through
+`0017_participant_identity_policy`. It includes two transcript revisions for
+one meeting. Previously that fixture returned nine transcripts for eight
+owned meetings. The corrected query selects the latest revision before
+applying the meeting limit or aggregating speaker labels.
+
+| Measure | Expected | Observed |
+| --- | --- | --- |
+| Owner meetings / decisions | 8 / 4 | 8 / 4 |
+| Open / completed tasks | 8 / 4 | 8 / 4 |
+| Upcoming follow-ups | 2 | 2 |
+| Meetings with a current transcript | 8 | 8 |
+| Revised meeting | Riya, 1 segment | Riya, 1 segment |
+| First fixture week | launch readiness 2, roadmap 1 | launch readiness 2, roadmap 1 |
+| Historical task completion | unavailable | unavailable |
+| Fixture users / meetings after teardown | 0 / 0 | 0 / 0 |

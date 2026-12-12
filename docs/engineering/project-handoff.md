@@ -77,6 +77,19 @@ Desktop's engine was unavailable and the Python environment lacked
 vector path. The operations runbook records the target requirements and the
 proposed audited recovery procedure for terminal jobs.
 
+## Update - execution-plan Phase 5 (2026-12-12)
+
+| Boundary | Verified behavior | Evidence |
+| --- | --- | --- |
+| Gateway to Search | Signed owner, bounded result count, requested meeting filter, empty results and sanitized errors | Gateway search HTTP/client tests |
+| Gateway to Meeting | Current owner-authorized revisions survive validation; stale or deleted source references drop out | Gateway search and cross-meeting evidence tests |
+| Cross-meeting evidence | Structured pages retain entity and meeting IDs; semantic chunks retain revision, segment index and score | Repository, route and service fixture tests |
+| Cross-meeting answers | Fabricated citation IDs and model-supplied provenance are rejected; unverified Ollama budget blocks provider HTTP | Answer service and Ollama provider tests |
+| Analytics | Latest revision supplies speaker counts; owner-scoped summaries, tasks and follow-ups match fixture expectations | Disposable PostgreSQL 18 fixture, analytics service and route tests |
+
+Phase 5 contract and database checks passed. See the [fixture results](../operations/analytics-postgres-fixture.md).
+Live embedding quality and deployed Qdrant integration still require the Phase 4 vector run.
+
 ## Current checkpoint
 
 Phases 0–6 are recorded complete. Phases 7–14 remain in progress; Phase 15 is partially complete; Phase 16 Gmail is not implemented; Phase 17 is partial; Phase 18 ongoing; Phase 19 deferred; Phase 20–21 not started; Phases 22–23 ongoing; Phase 24 not started. Do not invent Phase 25.
