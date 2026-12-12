@@ -58,6 +58,25 @@ docs/architecture/model-context-budgeting.md.
 - Next per plan: Phase 4 (verify Phase 10 indexing/reconciliation safely),
   pending owner approval.
 
+## Update - execution-plan Phase 4 verification (2026-12-12)
+
+The Phase 3 project checkpoint immediately preceding the Phase 4 verification record is the baseline. Phase 4 remains open for
+live vector verification. A fresh PostgreSQL 18 cluster on loopback passed
+all 15 atomic submission/outbox tests with a schema migrated through
+`0017_participant_identity_policy`. A separate run of the strengthened
+mixed index/cleanup reconciliation test passed with batch size one and zero
+eligible jobs on replay. The transcript revision migration suite passed 3/3 and processing-result
+persistence passed 8/8. Each database returned to an empty Alembic bookkeeping
+table. The temporary clusters were shut down.
+
+The live Qwen fixture now exercises Search indexing and owner-scoped retrieval
+through the Ollama embedding adapter when explicitly enabled. The Phase 4 run
+could not execute the Qdrant suites or the real embedding round trip. Docker
+Desktop's engine was unavailable and the Python environment lacked
+`qdrant-client`. Two composed Worker/Search tests returned HTTP 503 on the
+vector path. The operations runbook records the target requirements and the
+proposed audited recovery procedure for terminal jobs.
+
 ## Current checkpoint
 
 Phases 0–6 are recorded complete. Phases 7–14 remain in progress; Phase 15 is partially complete; Phase 16 Gmail is not implemented; Phase 17 is partial; Phase 18 ongoing; Phase 19 deferred; Phase 20–21 not started; Phases 22–23 ongoing; Phase 24 not started. Do not invent Phase 25.

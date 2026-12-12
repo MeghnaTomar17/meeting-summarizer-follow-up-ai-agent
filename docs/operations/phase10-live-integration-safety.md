@@ -146,3 +146,57 @@ verified. They do not establish live verification merely by existing in this
 document. Review unittest counts, confirm migration cleanup leaves only empty
 Alembic bookkeeping, and confirm the generated Qdrant collection is absent
 after each run.
+
+## Execution-plan Phase 4 terminal recovery design
+
+A failed index or cleanup job remains inspectable with its attempt count,
+failure category and completion time. The automatic reconciler selects pending
+or expired running work. Terminal recovery is a proposed operator operation.
+
+1. A preview would load the job, typed outbox event and current source state.
+   It would show the failure category, attempts, generation and intended
+   owner/meeting/revision scope. A superseded or deleted index source, a current
+   revision selected for cleanup, or an inconsistent envelope would be rejected.
+2. Execution would require an authenticated operator, a reason and an idempotency
+   key bound to the job and observed failure. Inside one database transaction,
+   lock the job and its event, repeat the eligibility checks, and compare the
+   observed state. A competing recovery or changed source invalidates the preview.
+3. Record the previous terminal state and attempt history in an append-only audit
+   row before granting a new bounded attempt budget. Reuse the deterministic
+   job/event identity and typed scope. Require fresh signed publication and a new
+   worker lease. Commit the audit and publication eligibility atomically.
+4. Return the recorded outcome for repeated execution with the same key.
+   Report whether the worker ultimately completed, failed again or found the
+   source obsolete. Test rollback, concurrent requests and stale-token fencing
+   before exposing an operator command.
+
+### Real embedding round trip
+
+The Qwen collection module includes an additional opt-in test. On the isolated
+Qdrant endpoint described above, set `RUN_QDRANT_QWEN3_COLLECTION_INTEGRATION=1`,
+`RUN_OLLAMA_QDRANT_ROUNDTRIP=1` and `OLLAMA_INTEGRATION_URL` to the explicit
+Ollama test origin serving `qwen3-embedding:0.6b`. Run the Qwen module using
+the existing command. The fixture indexes a synthetic sentence through Search,
+embeds a query, checks the meeting and revision returned to the owner, and
+checks an unrelated owner sees zero hits. Its generated collection must be
+acknowledged as newly created before indexing starts.
+
+### Verification on 2026-12-12
+
+| Check | Result |
+| --- | --- |
+| PostgreSQL 18, atomic submission/outbox | 15/15 passed |
+| PostgreSQL 18, strengthened mixed-batch regression in a separate run | 1/1 passed |
+| PostgreSQL 18, transcript revision migration | 3/3 passed |
+| PostgreSQL 18, processing-result persistence | 8/8 passed |
+| Target guards, reconciliation, cleanup execution, indexing lifecycle/outbox, composed Worker/Search | 70/72 passed. Two composed vector-path assertions failed with Search unavailable in an environment missing the Qdrant SDK. |
+| Embedding provider, indexing pipeline/service and cleanup foundation | 47/47 passed |
+| Live Qdrant and Ollama | Pending. Docker engine unavailable, Qdrant SDK absent, package download failed DNS resolution. |
+
+PostgreSQL used fresh loopback clusters, random ports, SCRAM authentication,
+and a dedicated database per module with the required disposable suffix.
+The comparison application identity came from the checked-in example.
+The migration head was `0017_participant_identity_policy`. Post-suite SQL
+checks found only `alembic_version` with zero rows. The temporary servers
+were stopped. Persistent schema state and deployed vector behavior remain
+unverified.
