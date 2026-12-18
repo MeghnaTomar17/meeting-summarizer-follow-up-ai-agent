@@ -480,3 +480,13 @@ textarea:focus-visible, input:focus-visible, select:focus-visible { border-color
   .transcript-reading-region { max-height: 68vh; }
 }
 @media (prefers-reduced-motion: reduce) { .meeting-library-skeleton i { animation: none; } }
+
+/* Phase 6: responsive and accessibility hardening */
+#main-content:focus { outline: none; }
+.page-container, .page-container * { overflow-wrap: anywhere; }
+.page-container pre, .page-container code { max-width: 100%; white-space: pre-wrap; }
+.page-container table { display: block; max-width: 100%; overflow-x: auto; }
+.page-container img, .page-container svg { max-width: 100%; }
+button, a, input, select, textarea { touch-action: manipulation; }
+@media (max-width: 430px) { .page-container { padding-inline: 14px; } button, .button, select, input { min-height: 44px; } }
+@media (forced-colors: active) { :focus-visible { outline: 3px solid Highlight; } .skip-link { border: 2px solid CanvasText; } }

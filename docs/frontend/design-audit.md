@@ -331,3 +331,14 @@ Validation: the protected-route module passed 3 tests, and the full frontend
 suite passed 82 tests across 15 files. `npm run typecheck`, `npm run build`,
 and `git diff --check` passed. These are mock/in-process frontend checks;
 deployed service integration and rendered browser review remain unverified.
+
+## Phase 6 completion update (2026-12-18)
+
+Code changes: a route announcer updates `document.title` per route and moves
+focus to `#main-content` after in-app navigation; long text, code, tables and
+media are constrained to avoid horizontal overflow; touch targets are at least
+44px at 430px and below; forced-colors focus styles were added.
+
+Not run in this pass (by owner request): unit tests, typecheck, build, browser
+screenshots, screen-reader testing. Rendered visual evidence and real Gateway
+integration remain open; no WCAG-compliance claim is made.

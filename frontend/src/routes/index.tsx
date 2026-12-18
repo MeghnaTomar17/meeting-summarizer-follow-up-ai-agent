@@ -1,4 +1,5 @@
-import { Link, NavLink, Navigate, Outlet, createBrowserRouter } from "react-router-dom";
+import { useEffect, useRef } from "react";
+import { Link, NavLink, Navigate, Outlet, createBrowserRouter, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import AuthPage from "../pages/Auth";
 import AnalyticsPage from "../pages/Analytics";
@@ -12,11 +13,31 @@ import SettingsPage from "../pages/Settings";
 import { Button } from "../components/ui/Button";
 import { Icon } from "../components/ui/Icon";
 
+const ROUTE_TITLES: Array<[string, string]> = [
+  ["/meetings/upload", "Upload transcript"], ["/upload", "Upload transcript"], ["/meetings", "Meetings"],
+  ["/search", "Search"], ["/intelligence", "Intelligence"], ["/analytics", "Analytics"],
+  ["/settings", "Settings"], ["/dashboard", "Dashboard"],
+];
+
+/** Keeps the tab title current and moves focus to the page content after in-app navigation. */
+function RouteAnnouncer() {
+  const { pathname } = useLocation();
+  const first = useRef(true);
+  useEffect(() => {
+    const match = ROUTE_TITLES.find(([prefix]) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+    document.title = `${match ? match[1] : "Workspace"} · MannerAI Meetings`;
+    if (first.current) { first.current = false; return; }
+    document.getElementById("main-content")?.focus({ preventScroll: false });
+  }, [pathname]);
+  return null;
+}
+
 export function ProtectedLayout() {
   const { user, isAuthenticated, logout } = useAuth();
   if (!isAuthenticated) return <Navigate to="/login" replace />;
   return (
     <div className="app-shell">
+      <RouteAnnouncer />
       <a className="skip-link" href="#main-content">Skip to content</a>
       <header className="topbar">
         <div className="topbar-inner">
