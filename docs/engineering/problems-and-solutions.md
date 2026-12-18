@@ -1731,3 +1731,61 @@ rendered screenshots are claimed.
 Other models using `TimestampMixin.updated_at` may have the same
 expire-after-update pattern in their update paths; only the task path was
 reproduced and fixed here.
+
+## PS-058 — Close the offline regression checkpoint and preserve the local workflow guide
+
+### Evidence
+
+The owner ran the complete backend unittest discovery in a normal local
+Windows PowerShell terminal using the repository `.venv`: 1,039 tests
+discovered, 1,001 passed, 38 skipped, zero failures, in 204.342 seconds. The
+previous managed-runner stall during Python 3.12 Windows Proactor
+`socket.socketpair()` initialization did not reproduce locally. This is
+owner-provided terminal evidence, not a test run performed in this checkpoint.
+
+The owner also reported 85 frontend tests passed across 15 files, plus
+successful TypeScript typecheck and production build. The combined passing
+backend and frontend count is 1,086. No durations were supplied for those
+frontend commands.
+
+### Skip classification
+
+Static inspection of the guarded test classes accounts for all 38 skips:
+
+* 30 PostgreSQL integration tests across `test_analytics_postgres_integration.py`,
+  `test_atomic_meeting_submission_integration.py`,
+  `test_auth_postgres_integration.py`, `test_database.py`,
+  `test_organization_migration_integration.py`,
+  `test_participant_identity_postgres_integration.py`,
+  `test_phase5_postgres_integration.py`,
+  `test_phase9_4_postgres_integration.py`,
+  `test_processing_result_persistence_integration.py`, and
+  `test_transcript_revision_migration_integration.py`. Their explicit opt-ins
+  and disposable PostgreSQL target requirements were not enabled for the
+  reported offline run.
+* One Redis/Celery integration test in `test_phase9_3_redis_celery.py`, which
+  requires its explicit integration opt-in and operator-approved target.
+* Six Qdrant integration tests across `test_qdrant_integration.py` and
+  `test_qdrant_qwen3_collection_integration.py`, which require the explicit
+  Qdrant test-target opt-ins. The Qwen collection module also has a separate
+  Ollama round-trip opt-in for its real embedding case.
+* One real GGUF/reference-tokenizer parity test in
+  `test_ai_token_parity_counter.py`, which requires
+  `MANNERAI_LLAMA_TOKENIZER_PARITY_DIR` to point to the reference artifacts.
+
+These tests are skipped because their required external target or local
+reference artifacts are not authorized/configured for the offline run; they
+are not passing evidence. PostgreSQL migration/locking, Redis/Celery delivery,
+Qdrant persistence, real embedding round-trip, and local Ollama tokenizer
+parity remain separate verification items.
+
+### Preserved operator guide
+
+Restored `docs/operations/manual-local-workflow.md` from the verified
+Task 02B rehearsal copy after SHA-256 verification. The restored bytes match
+the source (`3394ae984fcd948c0e49f834e6f7627eb3887db4219c203d5124e56b39b82441`).
+Review against current scripts confirmed the guide distinguishes the Worker
+HTTP API from the separate Celery consumer and outbox dispatcher, identifies
+the local Compose stores as persistent, and warns that `AI Queued` is not
+proof of broker acceptance or consumption. It does not authorize live model
+generation.

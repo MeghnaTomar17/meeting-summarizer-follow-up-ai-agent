@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { ProtectedLayout, router } from "./index";
 
@@ -30,5 +31,24 @@ describe("intelligence navigation access", () => {
     expect(workspace && "children" in workspace && workspace.children?.some((child) =>
       "path" in child && child.path === "/settings" && "element" in child && child.element != null,
     )).toBe(true);
+  });
+  it("updates the page title and focuses main content after in-app navigation", async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/dashboard"]}>
+        <Routes>
+          <Route element={<ProtectedLayout />}>
+            <Route path="/dashboard" element={<h1>Dashboard</h1>} />
+            <Route path="/intelligence" element={<h1>Evidence workspace</h1>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await user.click(screen.getByRole("link", { name: "Intelligence" }));
+
+    const main = screen.getByRole("main");
+    await waitFor(() => expect(document.activeElement).toBe(main));
+    expect(document.title).toBe("Intelligence · MannerAI Meetings");
   });
 });

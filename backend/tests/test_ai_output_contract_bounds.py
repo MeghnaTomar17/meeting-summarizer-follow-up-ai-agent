@@ -12,13 +12,22 @@ from pydantic import ValidationError
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 AI_SERVICE_ROOT = BACKEND_ROOT / "ai-service"
-for _service in ("gateway-service", "meeting-service", "ai-service", "search-service"):
-    _path = str(BACKEND_ROOT / _service)
-    while _path in sys.path:
-        sys.path.remove(_path)
-if str(BACKEND_ROOT) not in sys.path:
-    sys.path.insert(0, str(BACKEND_ROOT))
-sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+
+def _prepare_ai_imports() -> None:
+    for module_name in list(sys.modules):
+        if any(
+            module_name == package or module_name.startswith(f"{package}.")
+            for package in ("app", "agents", "llm", "pipelines")
+        ):
+            del sys.modules[module_name]
+    for service in ("gateway-service", "meeting-service", "ai-service", "search-service"):
+        path = str(BACKEND_ROOT / service)
+        while path in sys.path:
+            sys.path.remove(path)
+    if str(BACKEND_ROOT) not in sys.path:
+        sys.path.insert(0, str(BACKEND_ROOT))
+    sys.path.insert(0, str(AI_SERVICE_ROOT))
 
 
 class AIOutputContractBoundsTestCase(unittest.TestCase):
@@ -26,6 +35,10 @@ class AIOutputContractBoundsTestCase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
+        # Other service tests intentionally swap service roots on sys.path.
+        # Re-establish the AI package path when this class is reached so full
+        # discovery does not depend on whichever test module ran beforehand.
+        _prepare_ai_imports()
         cls.summary = importlib.import_module("agents.summary_agent").SummaryAgentOutput
         task = importlib.import_module("agents.task_agent")
         cls.task = task.TaskAgentOutput

@@ -482,7 +482,6 @@ textarea:focus-visible, input:focus-visible, select:focus-visible { border-color
 @media (prefers-reduced-motion: reduce) { .meeting-library-skeleton i { animation: none; } }
 
 /* Phase 6: responsive and accessibility hardening */
-#main-content:focus { outline: none; }
 .page-container, .page-container * { overflow-wrap: anywhere; }
 .page-container pre, .page-container code { max-width: 100%; white-space: pre-wrap; }
 .page-container table { display: block; max-width: 100%; overflow-x: auto; }
