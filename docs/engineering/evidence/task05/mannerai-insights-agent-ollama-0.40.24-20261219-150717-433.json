@@ -1,0 +1,142 @@
+{
+  "agent_results": [
+    {
+      "completion_tokens": 9,
+      "done_reason": "stop",
+      "elapsed_seconds": 14.929,
+      "observed_runtime_context_lengths": [
+        10240,
+        10240,
+        4096,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240,
+        10240
+      ],
+      "operation": "insights",
+      "output": {
+        "insights": []
+      },
+      "prompt_count_equal": true,
+      "prompt_tokens_counted": 651,
+      "runtime_prompt_eval_count": 651,
+      "schema_valid": true
+    }
+  ],
+  "budget_matrix": [],
+  "completed_at": "2026-12-19T09:37:36.253890+00:00",
+  "context_generation_probes": [],
+  "context_probe_tokens": [
+    8192,
+    10240,
+    12288
+  ],
+  "elapsed_seconds": 17.234,
+  "errors": [
+    {
+      "error_type": "VerificationFailure",
+      "message": "unresolved_vendor_insight_missing",
+      "probe": "insights"
+    }
+  ],
+  "generation_context_tokens": 10240,
+  "model": "llama3.2:3b",
+  "rendered_request_counts": [
+    {
+      "counted_tokens": 651,
+      "probe": "insights"
+    }
+  ],
+  "runtime_identity": {
+    "architecture_context_tokens": 131072,
+    "model": "llama3.2:3b",
+    "model_digest": "a80c4f17acd55265feec403c7aef86be0c25983ab279d83f3bcd3abbcb5b8b72",
+    "ollama_version": "0.40.24",
+    "tokenizer_fingerprint": "sha256:80fdaa56f068d7a6021e6aadb06479e53979ce0d5edc0c2a1b7cebfb4d528ed0"
+  },
+  "runtime_usage": [
+    {
+      "done_reason": "stop",
+      "eval_count": 9,
+      "eval_duration": 560412000,
+      "http_status": 200,
+      "missing_response_fields": [],
+      "probe": "insights",
+      "prompt_eval_count": 651,
+      "prompt_eval_duration": 6214768000,
+      "total_duration": 10676944800
+    }
+  ],
+  "safety_policy": {
+    "max_output_tokens": 4096,
+    "no_database_or_broker_access": true,
+    "no_email_sending": true,
+    "no_prompt_or_transcript_persistence": true,
+    "safety_margin_tokens": 256
+  },
+  "schema_version": 1,
+  "started_at": "2026-12-19T09:37:19.017915+00:00",
+  "status": "failed",
+  "targeted_agents": [
+    "insights"
+  ],
+  "verification_type": "synthetic_local_model_generation"
+}

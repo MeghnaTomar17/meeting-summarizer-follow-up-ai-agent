@@ -119,10 +119,13 @@ As of the current project state:
 * Meeting Service, Gateway authentication, organization authorization,
   authenticated service boundaries, and the React frontend are implemented.
 * AI Service has five typed agents, transcript mapping, output validation,
-  domain mapping, and transactional result persistence. Ollama generation for
-  `llama3.2:3b` remains fail-closed because exact complete-request token
-  accounting, runtime context, output reserves, and tokenizer parity are not
-  established.
+  domain mapping, and transactional result persistence. The owner-provided
+  Ollama 0.40.24 calibration matches the production tokenizer counter on 16
+  synthetic structured requests for the recorded `llama3.2:3b` digest. The
+  earlier 0.40.21 calibration is retained as historical evidence. Task 05
+  is closed for all six live synthetic paths across separate runs. Application
+  repeatability, effective context and resource suitability remain open.
+  Neither candidate is installed at the normal gate path.
 * Durable Meeting submission, outbox retries/recovery, the Meeting-owned
   dispatcher, Celery publication, Worker job lifecycle, and transcript
   indexing/cleanup paths are implemented. Guarded disposable PostgreSQL and
@@ -976,7 +979,9 @@ This issue is documented in the engineering/problem-solving log.
 
 ## Status: IN PROGRESS
 
-### Current implementation checkpoint — Block 2C
+### Historical implementation checkpoint — Block 2C
+
+This checkpoint records the state before the later owner-run parity calibration.
 
 The local Ollama provider/model boundary and mock-only adapter tests are
 implemented for `ollama` / `llama3.2:3b`. Structured agent outputs have finite
@@ -988,13 +993,72 @@ validate template rendering and a runtime snapshot only. They do not pin the
 application's effective `num_ctx`, establish tokenizer parity, or count the
 complete structured request.
 
-Generation remains fail-closed. No exact counter is registered for the exact
-installed artifact and Ollama `b11901` tokenizer/runtime; the considered
+Generation remains fail-closed. At that historical checkpoint no exact counter
+was registered for the exact installed artifact and Ollama `b11901`
+tokenizer/runtime; the considered
 `llama-cpp-python==0.3.36` candidate bundles a different llama.cpp revision.
 There is no verified maximum output limit, per-agent `num_predict` reserve, or
 justified safety margin. The mock budget tests exercise arithmetic and ensure
 unknown/inexact accounting cannot report a fit; they do not validate the local
 tokenizer. No paid fallback or live generation is enabled.
+
+### Historical calibration checkpoint — Ollama 0.40.21 (2026-12-19)
+
+The owner completed the existing calibration on Ollama 0.40.21 for
+`llama3.2:3b`, manifest digest
+`a80c4f17acd55265feec403c7aef86be0c25983ab279d83f3bcd3abbcb5b8b72`, and
+tokenizer fingerprint
+`sha256:80fdaa56f068d7a6021e6aadb06479e53979ce0d5edc0c2a1b7cebfb4d528ed0`.
+All 16 synthetic request shapes (five agents at three transcript sizes and a
+cross-meeting answer, each with its structured schema) matched Ollama's
+`prompt_eval_count`. The 2,297-byte candidate artifact's SHA-256 is
+`248f2659b093127c8348d8eb13e658a2b7d3c2c1217a36414c1c5a2b5f7b6ef5`; the
+production evidence loader and identity matcher accepted it. A durable copy is
+kept at `docs/engineering/evidence/ollama-token-parity-llama3.2-3b-ollama-0.40.21.json`,
+separate from `.mannerai/ollama-token-parity.json`.
+
+The owner-reported large 160-segment profiles require 8,161 tokens for
+summary, 8,757 for tasks, 8,769 for decisions, 9,907 for follow-ups, and 8,877
+for insights, each including its configured output reserve and 256-token
+margin. At context 8,192, only the summary profile fits (31 tokens to spare);
+the other four fail closed. 10,240 is the smallest of the proposed candidate
+contexts that fits all five profiles, with 333 tokens beyond the follow-up
+profile. It is a probe candidate, not an approved setting. The owner reported
+15.43 GB usable RAM with about 5.25 GB free at calibration startup; context
+allocation and memory under the application workload still require live
+measurement. 12,288 has not been runtime-tested.
+
+The new operator harness uses the production provider, agents, structured
+schemas, exact runtime renderer/tokenizer, and cross-meeting citation service.
+It is restricted to loopback Ollama, requires explicit `--allow-generation`,
+an exact candidate checksum, and a separate report path. It checks budget fit
+for the calibrated large request shapes at candidate contexts, observes
+`/api/ps` context while a large summary is generated at 8,192 and six synthetic
+operation paths plus a large follow-up are generated at the selected candidate
+context, and records prompt/completion counts, latency, schemas and provenance.
+Generated probe outputs contain synthetic data only. The harness has not been
+run against Ollama. It does not force truncation; deterministic provider tests
+cover `done_reason=length` rejection. The real run and output review are still
+pending. Phase 7.1 remains partial, Phase 7 remains in progress, and the normal
+generation gate remains fail-closed.
+
+### Updated calibration checkpoint — Ollama 0.40.24
+
+The owner subsequently recalibrated against Ollama 0.40.24. The updated
+2,297-byte artifact has SHA-256
+`afd91a9831e5207dc716c0656cf0919780d95dbb04fc07b656ee87b80e221b5d`, with
+16/16 exact token-count matches and zero mismatches. The model digest,
+tokenizer fingerprint, and architecture context remain unchanged from the
+0.40.21 evidence. The durable 0.40.24 artifact is stored at
+`docs/engineering/evidence/ollama-token-parity-llama3.2-3b-ollama-0.40.24.json`;
+the earlier artifact remains unchanged and historical. The operator harness
+now pins its reviewed evidence identity to 0.40.24 and the new checksum.
+
+**Task 05 closed at synthetic scope.** All six paths have live evidence,
+including a passing targeted Insights run. See the [review and application
+acceptance risks](docs/engineering/problems-and-solutions.md#task-05--closed-for-synthetic-verification-only-2026-12-19)
+and [archived reports](docs/engineering/evidence/task05/). The application
+gate remains fail-closed.
 
 Phase 7 builds the **actual meeting intelligence pipeline on top of the completed Phase 6 AI foundation**.
 
@@ -1053,6 +1117,17 @@ Requirements:
 The provider implementation must preserve the existing provider-neutral contracts.
 
 Do not couple the agents directly to an SDK.
+
+**Verification checkpoint:** 0.40.24 tokenizer parity evidence is accepted and
+the opt-in synthetic verification harness performs strict runtime identity
+checks. Its response hook now records actual generation usage separately from
+debug-render counts. Over-budget context candidates are recorded as expected
+preflight rejections without sending them, while 8192, 10240, and 12288 are
+evaluated independently when safe. The harness preserves partial results and
+marks unsuccessful runs as failed. The targeted decision run passed after an
+earlier schema failure whose rejected field remains unknown. The synthetic
+verification checkpoint is complete. Phase 7.1 remains in progress for
+application integration and workload testing.
 
 ---
 
@@ -1131,8 +1206,8 @@ persisted value to the Worker/AI processing path. Missing or invalid timezone
 and unrepresentable dates produce the existing sanitized domain-mapping
 failure. Due-date mapping is complete. The assignee and follow-up recipient
 identity boundaries are implemented (see below), so Phase 7.3 is complete for
-the current scope. Phase 7 remains in progress while Phase 7.1 generation
-evidence has not been recorded against a real Ollama runtime.
+the current scope. Phase 7 remains in progress while Phase 7.1 application context,
+output budgets and repeatability under service load remain unverified.
 
 ### Assignee mapping
 

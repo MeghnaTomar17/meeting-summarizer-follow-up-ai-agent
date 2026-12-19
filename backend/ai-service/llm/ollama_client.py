@@ -180,10 +180,27 @@ class OllamaModelProvider(ModelProvider):
                 extra={"event": "ollama_budget_unverified", "reason": str(error)},
             )
             raise ModelBudgetUnverifiedError() from None
-        if evidence is None or not evidence.matches(identity):
+        if evidence is None:
             logger.warning(
                 "ollama_budget_unverified",
-                extra={"event": "ollama_budget_unverified", "reason": "token_parity_evidence_mismatch"},
+                extra={"event": "ollama_budget_unverified", "reason": "token_parity_evidence_unavailable"},
+            )
+            raise ModelBudgetUnverifiedError()
+        identity_mismatch_fields = evidence.identity_mismatch_fields(identity)
+        sample_mismatch_indices = evidence.sample_mismatch_indices()
+        if not evidence.matches(identity):
+            logger.warning(
+                "ollama_budget_unverified",
+                extra={
+                    "event": "ollama_budget_unverified",
+                    "reason": (
+                        "token_parity_identity_mismatch"
+                        if identity_mismatch_fields
+                        else "token_parity_sample_mismatch"
+                    ),
+                    "identity_mismatch_fields": list(identity_mismatch_fields),
+                    "sample_mismatch_indices": list(sample_mismatch_indices),
+                },
             )
             raise ModelBudgetUnverifiedError()
         metadata = replace(

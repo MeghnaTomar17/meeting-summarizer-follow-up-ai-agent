@@ -265,17 +265,21 @@ class OllamaVerifiedBudgetTests(unittest.IsolatedAsyncioTestCase):
         await client.aclose()
 
     async def test_evidence_for_another_digest_or_tokenizer_blocks_generation(self) -> None:
-        for identity in (
-            self._identity(model_digest="0" * 64),
-            self._identity(tokenizer_fingerprint="sha256:other"),
-            self._identity(ollama_version="0.40.13"),
+        for identity, mismatch_field in (
+            (self._identity(model_digest="0" * 64), "model_digest"),
+            (self._identity(tokenizer_fingerprint="sha256:other"), "tokenizer_fingerprint"),
+            (self._identity(ollama_version="0.40.13"), "ollama_version"),
         ):
             with self.subTest(identity=identity):
                 self._write_evidence(identity)
                 fake = FakeOllama(model_info=self.info, rendered=self.rendered)
                 provider, client = self._provider(fake)
-                with self.assertRaises(self.errors.ModelBudgetUnverifiedError):
-                    await provider.generate(self.request)
+                with self.assertLogs(level="WARNING") as captured:
+                    with self.assertRaises(self.errors.ModelBudgetUnverifiedError):
+                        await provider.generate(self.request)
+                records = [record for record in captured.records if record.name == self.client_module.logger.name]
+                self.assertTrue(any(mismatch_field in record.identity_mismatch_fields for record in records))
+                self.assertTrue(any(record.reason == "token_parity_identity_mismatch" for record in records))
                 self.assertEqual(fake.generation_calls, [])
                 await client.aclose()
 
@@ -283,8 +287,12 @@ class OllamaVerifiedBudgetTests(unittest.IsolatedAsyncioTestCase):
         self._write_evidence(counted=40, runtime=41)
         fake = FakeOllama(model_info=self.info, rendered=self.rendered)
         provider, client = self._provider(fake)
-        with self.assertRaises(self.errors.ModelBudgetUnverifiedError):
-            await provider.generate(self.request)
+        with self.assertLogs(level="WARNING") as captured:
+            with self.assertRaises(self.errors.ModelBudgetUnverifiedError):
+                await provider.generate(self.request)
+        records = [record for record in captured.records if record.name == self.client_module.logger.name]
+        self.assertTrue(any(record.reason == "token_parity_sample_mismatch" for record in records))
+        self.assertTrue(any(record.sample_mismatch_indices == [0] for record in records))
         self.assertEqual(fake.generation_calls, [])
         await client.aclose()
 

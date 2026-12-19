@@ -1789,3 +1789,245 @@ HTTP API from the separate Celery consumer and outbox dispatcher, identifies
 the local Compose stores as persistent, and warns that `AI Queued` is not
 proof of broker acceptance or consumption. It does not authorize live model
 generation.
+
+## PS-059 — Isolate owner-provided Ollama token-parity evidence and prepare a synthetic generation check
+
+### Evidence and policy
+
+The owner-provided Ollama 0.40.21 calibration artifact was verified at 2,297
+bytes with SHA-256
+`248f2659b093127c8348d8eb13e658a2b7d3c2c1217a36414c1c5a2b5f7b6ef5`. Its
+identity names `llama3.2:3b`, manifest digest
+`a80c4f17acd55265feec403c7aef86be0c25983ab279d83f3bcd3abbcb5b8b72`, and
+tokenizer fingerprint
+`sha256:80fdaa56f068d7a6021e6aadb06479e53979ce0d5edc0c2a1b7cebfb4d528ed0`.
+All 16 recorded synthetic request shapes matched the reported Ollama
+`prompt_eval_count`. The production evidence loader and identity matcher
+accepted the artifact. A byte-identical copy is stored at
+`docs/engineering/evidence/ollama-token-parity-llama3.2-3b-ollama-0.40.21.json`.
+It is deliberately separate from `.mannerai/ollama-token-parity.json`, the
+configured normal gate path; the gate remains fail-closed.
+
+For owner-reported large 160-segment requests, input tokens plus current output
+reserve and 256-token margin are: summary 8,161; tasks 8,757; decisions 8,769;
+follow-ups 9,907; insights 8,877. At 8,192 tokens only summary fits. 10,240 is
+the smallest proposed probe context fitting all five profiles, with 333 tokens
+of headroom for follow-ups. This calculation does not establish effective
+runtime context, output quality, sufficient output ceilings, memory safety,
+or an approved context setting. The reported startup memory observation is
+point-in-time evidence only.
+
+### Prepared verification and limits
+
+`backend/scripts/ollama_real_generation_verify.py` is an opt-in local operator
+harness using the production Ollama provider, agents, structured schemas,
+token counter, budget assessment, and cross-meeting citation service with
+fixed synthetic fixtures. It requires an explicit generation flag, loopback
+endpoint, candidate checksum and separate non-existing report path. Its
+report captures safe token/timing/context metadata and synthetic outputs; it
+does not persist rendered prompts or transcript content. It does not call
+application services, databases, brokers, Qdrant, or Gmail, and does not
+process queued meetings. Ollama may keep the model loaded after the run until
+its configured idle timeout. The harness does not force output truncation;
+existing provider tests cover rejection of `done_reason=length`.
+
+The live harness has not been run. Offline validation:
+`backend.tests.test_ollama_real_generation_verify` — 8 passed; `git diff
+--check` passed. These tests validate the harness guards and synthetic
+assertions, not runtime behavior. Phase 7.1 remains partial and the ordinary
+generation gate remains closed pending owner-run runtime context and
+schema-valid generation evidence plus review of its synthetic report.
+
+## PS-060 — Keep tokenizer evidence bound to the exact Ollama runtime
+
+The owner reports the installed Ollama runtime changed from 0.40.21 to
+0.40.24. The 0.40.21 calibration remains preserved as historical evidence;
+it must not be used to authorize generation on 0.40.24. The identity gate is
+unchanged and strict. Runtime rejection diagnostics now identify which safe
+identity fields differ and which calibration sample indices fail, without
+logging prompts, output text, credentials, or raw HTTP data. The same field
+names are included in the opt-in synthetic harness's mismatch result.
+
+For local acceptance, Ollama's [official FAQ](https://github.com/ollama/ollama/blob/main/docs/faq.mdx)
+says the Windows app downloads updates automatically and the tray app can be
+used to apply a ready update. The [Ollama 0.40.24 tagged Windows/macOS app
+source](https://github.com/ollama/ollama/blob/v0.40.24/app/cmd/app/app.go)
+checks its persisted `AutoUpdateEnabled` setting before applying a pending
+update at startup; the [official settings UI
+source](https://github.com/ollama/ollama/blob/main/app/ui/app/src/components/Settings.tsx)
+exposes **Auto-download updates**. For acceptance, turn that setting off in
+Ollama Settings before the window, then verify the running version and model
+identity again immediately before calibration. It is an update-download
+preference, not a cryptographic runtime lock, and the installer/manual update
+path remains available.
+
+For eventual container deployment, use an explicit Ollama release tag during
+initial testing, then pin the selected platform's immutable OCI image digest
+in deployment configuration and review upgrades deliberately. A version tag
+alone is less durable than a digest. The [official Docker Hub listing](https://hub.docker.com/r/ollama/ollama/tags)
+publishes separate platform digests for the official `ollama/ollama:0.40.24`
+tag; no digest is selected here because the deployment architecture and
+platform have not been approved. Windows desktop auto-update settings do not
+govern a container.
+
+At the time this entry was written, the 0.40.24 change was owner-reported and
+recalibration was pending. See PS-061 for the accepted calibration evidence.
+No setting, installed runtime, or model was changed.
+
+## PS-061 — Accept Ollama 0.40.24 calibration without activating the application gate
+
+The owner-provided candidate at
+`%LOCALAPPDATA%\Temp\mannerai-token-parity-ollama-0.40.24.json` was verified
+at 2,297 bytes with SHA-256
+`afd91a9831e5207dc716c0656cf0919780d95dbb04fc07b656ee87b80e221b5d`. The
+production evidence loader and harness identity/schema checks accepted all 16
+samples: 16 exact matches, zero mismatches, exit code 0. Identity is Ollama
+0.40.24, `llama3.2:3b`, digest
+`a80c4f17acd55265feec403c7aef86be0c25983ab279d83f3bcd3abbcb5b8b72`,
+tokenizer fingerprint
+`sha256:80fdaa56f068d7a6021e6aadb06479e53979ce0d5edc0c2a1b7cebfb4d528ed0`,
+and architecture context 131,072. The durable current artifact is
+`docs/engineering/evidence/ollama-token-parity-llama3.2-3b-ollama-0.40.24.json`.
+The 0.40.21 artifact remains byte-identical historical evidence with its
+original SHA-256.
+
+The opt-in synthetic generation harness now accepts only the reviewed
+0.40.24 candidate/checksum. It still verifies runtime identity before
+generation and rejects every differing field; the prior version evidence is
+not accepted as the current candidate. The normal application evidence path,
+AI configuration, and context policy were not changed. No real-generation
+harness run was performed here. Effective runtime context and schema-valid
+generation remain to be verified at the owner execution checkpoint; Phase 7.1
+remains partial and generation remains fail-closed.
+
+## PS-062 — Capture real-generation probe usage and isolate context candidates
+
+The first owner-run synthetic verification with the accepted 0.40.24 evidence
+passed runtime identity preflight but reported
+`runtime_counts_unavailable_or_exceeded_at_8192`. Source inspection found the
+harness created its `httpx.AsyncClient` without registering the response hook
+that captures `/api/chat` runtime counts and the corresponding rendered-count
+observation. The old combined condition therefore could not distinguish
+missing instrumentation from a real counter overage. It did not establish a
+context overflow, prompt-cache effect, or runtime allocation mismatch.
+
+The harness now installs the response hook on the same client used by the
+production provider. Debug render-only replies feed the rendered-token count
+channel and are excluded from runtime usage; generation replies retain only
+token counts, timings, completion reason, and missing-field names. Context
+probes first consult the exact production budget assessment: an over-budget
+candidate is recorded as `expected_budget_rejection` and is not sent. Each
+candidate and both 160-segment summary/follow-up shapes are evaluated
+independently unless the failure indicates a shared safety-integrity problem.
+Reports retain completed probes when a later check fails and remain marked
+unsuccessful. Strict model/runtime identity checks and the production
+fail-closed budget gate are unchanged.
+
+Offline validation: `backend.tests.test_ollama_real_generation_verify` — 16
+passed; `backend.tests.test_ai_token_parity_counter` and
+`backend.tests.test_ai_ollama_provider` — 29 tests, 28 passed and 1 optional
+reference-tokenizer test skipped. These are deterministic/unit and mock
+checks; no Ollama request or generation was made. The updated synthetic
+verification harness has not yet been run by the owner. Phase 7.1 remains
+partial and the ordinary application gate remains fail-closed.
+
+## PS-063 — Diagnose decision-agent structured-output failures safely
+
+The owner's 0.40.24 synthetic report confirms the decision operation returned
+HTTP 200 with prompt/completion counts and `done_reason=stop`, after runtime
+identity, parity, and all five context-generation probes succeeded. The report
+does not retain the returned JSON, so the exact rejected field/value cannot be
+identified from that evidence. Source inspection found no confirmed mismatch:
+`DecisionAgent.execute` uses the common structured-output boundary, supplies
+`DecisionAgentOutput.model_json_schema()` through Ollama's `format` field, and
+strictly validates the returned JSON. The separate legacy
+`backend/ai-service/prompts/decision.txt` is not referenced by this agent and
+is not evidence of the request used in the failed run. No prompt or schema was
+changed.
+
+Pydantic validation failures now carry only schema-whitelisted field paths and
+validator error codes internally; rejected values, raw validation messages,
+model text, and transcript content are excluded. The synthetic verification
+harness includes those safe diagnostics in its failure report and has an
+`--only-agent decisions` mode that performs runtime identity preflight and one
+decision-agent operation at the selected context without rerunning context
+candidate probes or the other agents. The normal strict validation, identity
+checks, and budget gate are unchanged.
+
+Offline regression validation: 93 tests run, 92 passed and 1 optional
+reference-tokenizer test skipped; `git diff --check` and Python compilation
+passed. No Ollama call or generation was made. Since neither the decision
+prompt nor schema/request shape changed, the accepted calibration artifacts
+remain applicable and unchanged. The exact malformed-field diagnosis and
+decision output validity remain pending the targeted owner-run verification;
+Phase 7.1 remains in progress and fail-closed.
+
+## Task 05 — Closed for synthetic verification only (2026-12-19)
+
+The [original reports](evidence/task05/) and [SHA-256 manifest](evidence/task05/SHA256SUMS)
+preserve all eight available generation runs. The offline archive test loads
+the reviewed parity artifact, checks report hashes and runtime identity, and
+revalidates the selected outputs together against the existing schemas,
+meeting canaries and cross-meeting citations. No failed status was changed.
+
+| File suffix | Original result | Evidence |
+| --- | --- | --- |
+| 142341 | Failed | Summary and tasks passed offline review. Decisions failed schema validation after HTTP 200. Rejected field unknown. |
+| 144742-454 | Failed | RuntimeError before any recorded generation usage. Cause unknown. |
+| 145804-534 | Passed | Decisions passed separately. |
+| 150247-028 | Failed | Follow-ups and cross-meeting answer passed review. Insights returned an empty list. |
+| 150717-433 | Failed | Empty Insights list, missing vendor approval uncertainty. |
+| 54cbd702… | Failed | Supported observation rejected by the earlier category check. It passes offline with the revised canary. |
+| final-0059fbee… | Failed | Legal approval was labelled opportunity, outside the accepted categories. |
+| fresh-c4f41118… | Passed | Insights only. The observation explicitly identifies the unanswered legal approval question about the vendor contract. |
+
+The fresh report is 6,457 bytes, SHA-256
+`336c2bd72777721f7f109a009d77063b9681bdc178814058c796c752b0ef1de2`.
+One HTTP 200 generation, 651 rendered and evaluated prompt tokens, 244
+completion tokens, 225 context observations all at 10,240, five schema-valid
+items, normal stop, no errors. Agent time was 33.381 s, total 35.234 s.
+The fresh PowerShell session was an execution detail. No controlled comparison
+isolated shell state or established a common cause for the failures.
+
+Each accepted operation had schema-valid output, `done_reason=stop`, and equal
+counted and runtime prompt tokens. The cross-meeting answer cited the expected
+decision and insight from distinct meetings. The first and third reports failed
+overall due to later operations, which were verified separately. This is a
+consolidation of synthetic checks, not a successful single full-workflow run.
+
+The 0.40.24 runtime, model digest and tokenizer fingerprint matched the reviewed
+identity. The 160-segment budget profiles require 8,161 summary, 8,757 task,
+8,769 decision, 9,907 follow-up and 8,877 insight tokens including reserves
+and the 256-token margin. 10,240 is the smallest tested context fitting all
+five. The harness recorded five successful generation probes and one expected
+8192 rejection. The configured output ceiling is 4096, with per-agent reserves
+of 1536, 2048, 2048, 3072, 2048 and 2048 for summary, tasks, decisions,
+follow-ups, insights and cross-meeting answers respectively. These are bounded
+policy values, not proof that every valid maximum-size output will fit.
+
+Application defaults still select 8192 and the default evidence location is
+`.mannerai/ollama-token-parity.json`. Local integration requires an approved
+10240 context and explicit path to the reviewed 0.40.24 evidence in both AI and
+worker settings, plus confirmation of the runtime and available memory. Retain
+identity checks, per-request exact accounting and fail-closed behavior. Full
+application integration and sustained resource behavior remain unverified.
+
+### Application acceptance still required
+
+- Exercise cold and warm worker jobs with distinct synthetic meeting IDs and
+  repeat equivalent inputs. Keep every outcome, including empty results,
+  malformed decisions and category changes. Verify idempotent persistence
+  separately on redelivery. Do not retry until a pass hides the failure rate.
+- Review claims against source text. The passing output repeated the vendor
+  issue and titled a request “Release notes not sent” without evidence of
+  non-delivery. Check for duplicates, invented status, deadlines, recipients
+  and owners, and ensure later answers suppress resolved questions.
+- This run did not exercise the optional second Insights call. Trace usage,
+  latency, budget and schema independently for both calls when triggered.
+  Check missed and falsely matched evidence windows. Confirm fail-closed
+  handling without partial writes, duplicate results or email delivery.
+- Earlier summary and decision polls also saw other context sizes. Record
+  model identity, effective context, exact counts, truncation, timeouts and
+  peak memory under service load. The earlier 160-segment matrix predates
+  the revised Insights request (small prompt changed from 597 to 651).
+  Treat it as historical sizing. Account for the actual request each time.

@@ -522,7 +522,8 @@ class OllamaProviderTestCase(unittest.IsolatedAsyncioTestCase):
 
         for agent_class, expected_scope in cases:
             with self.subTest(agent=agent_class.__name__):
-                generated = AsyncMock(return_value=None)
+                result = agent_class(object()).output_model(insights=[]) if agent_class is InsightAgent else None
+                generated = AsyncMock(return_value=result)
                 with patch("agents.base.generate_structured_output", generated):
                     await agent_class(object()).execute(agent_input)
                 self.assertEqual(generated.await_args.kwargs["budget_scope"], expected_scope)

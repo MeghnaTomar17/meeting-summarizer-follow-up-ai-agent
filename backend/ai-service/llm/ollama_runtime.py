@@ -96,16 +96,28 @@ class TokenParityEvidence:
     verified_at: str
     samples: tuple[dict[str, Any], ...]
 
-    def matches(self, identity: OllamaRuntimeIdentity) -> bool:
+    def identity_mismatch_fields(self, identity: OllamaRuntimeIdentity) -> tuple[str, ...]:
+        """Return mismatched identity field names without exposing evidence values."""
         expected = identity.as_dict()
+        return tuple(
+            key for key in expected
+            if self.identity.get(key) != expected[key]
+        )
+
+    def sample_mismatch_indices(self) -> tuple[int, ...]:
+        """Return indices of malformed or nonmatching calibration samples."""
+        return tuple(
+            index
+            for index, sample in enumerate(self.samples)
+            if type(sample.get("counted_tokens")) is not int
+            or sample.get("counted_tokens") != sample.get("runtime_prompt_eval_count")
+        )
+
+    def matches(self, identity: OllamaRuntimeIdentity) -> bool:
         return (
-            all(self.identity.get(key) == value for key, value in expected.items())
+            not self.identity_mismatch_fields(identity)
             and len(self.samples) > 0
-            and all(
-                type(sample.get("counted_tokens")) is int
-                and sample.get("counted_tokens") == sample.get("runtime_prompt_eval_count")
-                for sample in self.samples
-            )
+            and not self.sample_mismatch_indices()
         )
 
     @classmethod

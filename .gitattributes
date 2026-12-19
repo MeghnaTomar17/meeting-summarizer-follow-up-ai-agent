@@ -7,6 +7,9 @@
 *.yml text eol=lf
 *.yaml text eol=lf
 *.json text eol=lf
+# Reviewed evidence is hashed over the original bytes, including line endings.
+docs/engineering/evidence/**/*.json -text whitespace=cr-at-eol
+docs/engineering/evidence/task05/SHA256SUMS text eol=lf
 *.sh text eol=lf
 *.Dockerfile text eol=lf
 *.conf text eol=lf

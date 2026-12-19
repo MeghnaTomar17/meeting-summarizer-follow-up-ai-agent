@@ -53,6 +53,21 @@ class FakeModelProvider:
         return contracts.ModelResponse(content=self.content)
 
 
+class SequencedModelProvider:
+    """Return deterministic responses for the primary and bounded fallback calls."""
+
+    def __init__(self, *contents: str):
+        self.contents = list(contents)
+        self.requests = []
+
+    async def generate(self, request):
+        self.requests.append(request)
+        contracts = importlib.import_module("app.contracts")
+        if not self.contents:
+            raise AssertionError("Unexpected additional provider request.")
+        return contracts.ModelResponse(content=self.contents.pop(0))
+
+
 class InsightAgentTestCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         _prepare_ai_imports()
@@ -120,6 +135,11 @@ class InsightAgentTestCase(unittest.IsolatedAsyncioTestCase):
             "preserve tentative wording",
             "current obstacle",
             "not a hypothetical possibility",
+            "material question",
+            "remains unanswered",
+            "state only what is unknown",
+            "do not infer the answer",
+            "answered elsewhere in the transcript as unresolved",
             "summary",
             "task",
             "decision",
@@ -184,10 +204,136 @@ class InsightAgentTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result.insights), 2)
         self.assertNotEqual(result.insights[0].title, result.insights[1].title)
 
-        empty = await self._agent(FakeModelProvider('{"insights":[]}')).execute(
-            self.agent_input
-        )
+        empty_input = self._agent_input([{
+            "index": 0,
+            "speaker": "Ari",
+            "text": "The team reviewed the meeting agenda and welcomed the new format.",
+            "start_ms": 100,
+            "end_ms": 900,
+        }])
+        empty_provider = FakeModelProvider('{"insights":[]}')
+        empty = await self._agent(empty_provider).execute(empty_input)
         self.assertEqual(empty.insights, [])
+        self.assertEqual(len(empty_provider.requests), 1)
+
+    async def test_empty_primary_output_gets_one_bounded_unresolved_approval_review(self) -> None:
+        agent_input = self._agent_input([{
+            "index": 0,
+            "speaker": "Ari",
+            "text": "The group asked whether legal had approved the vendor contract; nobody had that answer.",
+            "start_ms": 100,
+            "end_ms": 900,
+        }])
+        provider = SequencedModelProvider(
+            '{"insights":[]}',
+            '{"insights":[{"category":"unresolved",'
+            '"title":"Vendor contract approval remains unresolved",'
+            '"description":"Nobody had an answer about whether legal approved the vendor contract."}]}',
+        )
+
+        result = await self._agent(provider).execute(agent_input)
+
+        self.assertEqual(len(provider.requests), 2)
+        self.assertEqual(result.insights[0].category, self.insight_module.InsightCategory.UNRESOLVED)
+        focused = provider.requests[1]
+        self.assertIn("BOUNDED TRANSCRIPT EVIDENCE", focused.input_text)
+        self.assertIn("vendor contract", focused.input_text)
+        self.assertEqual(focused.budget_scope, self.contracts.AgentKind.INSIGHT.value)
+        self.assertEqual(focused.response_schema, self.insight_module.InsightAgentOutput.model_json_schema())
+
+    async def test_resolved_question_does_not_trigger_fallback(self) -> None:
+        agent_input = self._agent_input([
+            {
+                "index": 0,
+                "speaker": "Ari",
+                "text": "The team asked whether legal had approved the vendor contract; nobody knew yet.",
+                "start_ms": 100,
+                "end_ms": 900,
+            },
+            {
+                "index": 1,
+                "speaker": "Sam",
+                "text": "Legal approved the vendor contract this morning.",
+                "start_ms": 950,
+                "end_ms": 1500,
+            },
+        ])
+        provider = FakeModelProvider('{"insights":[]}')
+
+        result = await self._agent(provider).execute(agent_input)
+
+        self.assertEqual(result.insights, [])
+        self.assertEqual(len(provider.requests), 1)
+
+    async def test_fallback_rejects_fabricated_claims_and_resolved_classification(self) -> None:
+        agent_input = self._agent_input([{
+            "index": 0,
+            "speaker": "Ari",
+            "text": "The group asked whether legal had approved the vendor contract; nobody had that answer.",
+            "start_ms": 100,
+            "end_ms": 900,
+        }])
+        provider = SequencedModelProvider(
+            '{"insights":[]}',
+            '{"insights":['
+            '{"category":"unresolved","title":"Vendor contract causes launch losses",'
+            '"description":"Unresolved approval will delay launch and create losses."},'
+            '{"category":"unresolved","title":"Vendor approval is confirmed",'
+            '"description":"Legal approved the vendor contract."}]}',
+        )
+
+        result = await self._agent(provider).execute(agent_input)
+
+        self.assertEqual(result.insights, [])
+        self.assertEqual(len(provider.requests), 2)
+
+    async def test_fallback_deduplicates_repeated_grounded_insights(self) -> None:
+        agent_input = self._agent_input([{
+            "index": 0,
+            "speaker": "Ari",
+            "text": "The group asked whether legal had approved the vendor contract; nobody had that answer.",
+            "start_ms": 100,
+            "end_ms": 900,
+        }])
+        duplicate = (
+            '{"category":"unresolved","title":"Vendor approval remains unresolved",'
+            '"description":"Nobody had an answer about legal approval for the vendor contract."}'
+        )
+        provider = SequencedModelProvider('{"insights":[]}', f'{{"insights":[{duplicate},{duplicate}]}}')
+
+        result = await self._agent(provider).execute(agent_input)
+
+        self.assertEqual(len(result.insights), 1)
+
+    async def test_empty_transcript_is_rejected_before_provider_call(self) -> None:
+        provider = FakeModelProvider('{"insights":[]}')
+        with self.assertRaises(ValidationError):
+            self._agent_input([])
+        self.assertEqual(provider.requests, [])
+
+    async def test_material_unanswered_status_question_can_be_reported_as_unresolved(self) -> None:
+        agent_input = self._agent_input([
+            {
+                "index": 0,
+                "speaker": "Ari",
+                "text": "Has the external supplier completed the required security review? No one could confirm its status.",
+                "start_ms": 100,
+                "end_ms": 900,
+            }
+        ])
+        provider = FakeModelProvider(
+            '{"insights":[{"category":"unresolved",'
+            '"title":"Supplier security review status is unknown",'
+            '"description":"The meeting did not establish whether the external supplier completed the required security review."}]}'
+        )
+
+        result = await self._agent(provider).execute(agent_input)
+
+        self.assertEqual(len(result.insights), 1)
+        self.assertEqual(result.insights[0].category, self.insight_module.InsightCategory.UNRESOLVED)
+        self.assertIn("did not establish whether", result.insights[0].description)
+        request_transcript = json.loads(provider.requests[0].input_text.split("\n", 1)[1])
+        self.assertIn("No one could confirm its status", request_transcript["segments"][0]["text"])
 
     def test_controlled_categories_and_nonblank_title_description(self) -> None:
         insight = self.insight_module.InsightCandidate
@@ -250,9 +396,16 @@ class InsightAgentTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_orchestrator_uses_existing_common_agent_delegation(self) -> None:
         provider = FakeModelProvider('{"insights":[]}')
         agent = self._agent(provider)
+        neutral_input = self._agent_input([{
+            "index": 0,
+            "speaker": "Ari",
+            "text": "The team reviewed the agenda and welcomed the new format.",
+            "start_ms": 100,
+            "end_ms": 900,
+        }])
 
         result = await self.orchestrator_module.AIProcessingOrchestrator().execute_agent(
-            agent, self.agent_input
+            agent, neutral_input
         )
 
         self.assertEqual(agent.kind, self.contracts.AgentKind.INSIGHT)

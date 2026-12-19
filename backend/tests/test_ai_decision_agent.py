@@ -233,6 +233,24 @@ class DecisionAgentTestCase(unittest.IsolatedAsyncioTestCase):
                         self.agent_input
                     )
 
+    async def test_malformed_decision_output_exposes_only_safe_field_diagnostics(self) -> None:
+        secret_like_value = "synthetic-private-transcript-fragment"
+        provider = FakeModelProvider(json.dumps({
+            "decisions": [{"statement": 17, "unexpected-private-key": secret_like_value}]
+        }))
+
+        with self.assertRaises(self.errors.MalformedModelOutputError) as raised:
+            await self._agent(provider).execute(self.agent_input)
+
+        self.assertEqual(raised.exception.safe_message, self.errors.MalformedModelOutputError.safe_message)
+        self.assertIn(
+            {"field_path": "decisions[0].statement", "error_type": "string_type"},
+            raised.exception.validation_issues,
+        )
+        serialized_diagnostics = json.dumps(raised.exception.validation_issues)
+        self.assertNotIn(secret_like_value, serialized_diagnostics)
+        self.assertNotIn("unexpected-private-key", serialized_diagnostics)
+
     async def test_provider_configuration_timeout_and_failure_are_controlled(
         self,
     ) -> None:

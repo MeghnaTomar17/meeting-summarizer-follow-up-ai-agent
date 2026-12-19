@@ -1,0 +1,41 @@
+{
+  "agent_results": [],
+  "budget_matrix": [],
+  "completed_at": "2026-12-19T09:17:46.430136+00:00",
+  "context_generation_probes": [],
+  "context_probe_tokens": [
+    8192,
+    10240,
+    12288
+  ],
+  "elapsed_seconds": 1.781,
+  "errors": [
+    {
+      "error_type": "RuntimeError",
+      "message": "Verification failed; see error_type."
+    }
+  ],
+  "generation_context_tokens": 10240,
+  "model": "llama3.2:3b",
+  "rendered_request_counts": [],
+  "runtime_identity": {
+    "architecture_context_tokens": 131072,
+    "model": "llama3.2:3b",
+    "model_digest": "a80c4f17acd55265feec403c7aef86be0c25983ab279d83f3bcd3abbcb5b8b72",
+    "ollama_version": "0.40.24",
+    "tokenizer_fingerprint": "sha256:80fdaa56f068d7a6021e6aadb06479e53979ce0d5edc0c2a1b7cebfb4d528ed0"
+  },
+  "runtime_usage": [],
+  "safety_policy": {
+    "max_output_tokens": 4096,
+    "no_database_or_broker_access": true,
+    "no_email_sending": true,
+    "no_prompt_or_transcript_persistence": true,
+    "safety_margin_tokens": 256
+  },
+  "schema_version": 1,
+  "started_at": "2026-12-19T09:17:44.641322+00:00",
+  "status": "failed",
+  "targeted_agent": "decisions",
+  "verification_type": "synthetic_local_model_generation"
+}

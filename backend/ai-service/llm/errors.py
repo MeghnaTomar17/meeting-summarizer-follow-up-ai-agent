@@ -27,6 +27,18 @@ class ModelTimeoutError(ModelExecutionError):
 class MalformedModelOutputError(ModelExecutionError):
     safe_message = "The model returned output that did not match the required structure."
 
+    def __init__(self, *, validation_issues: tuple[dict[str, str], ...] = ()) -> None:
+        # These diagnostics contain only sanitized field paths and validator
+        # error codes. Never retain rejected values or Pydantic error text.
+        self.validation_issues = tuple(
+            {"field_path": item["field_path"], "error_type": item["error_type"]}
+            for item in validation_issues
+            if isinstance(item, dict)
+            and isinstance(item.get("field_path"), str)
+            and isinstance(item.get("error_type"), str)
+        )
+        super().__init__()
+
 
 class ModelRequestRejectedError(ModelExecutionError):
     safe_message = "The model provider rejected the request."
