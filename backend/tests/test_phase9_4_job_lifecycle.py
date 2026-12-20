@@ -508,6 +508,34 @@ class Phase9_4WorkerBoundaryTests(unittest.TestCase):
         finally:
             task.configure_job_execution(None)
 
+    def test_solo_pool_outer_deadline_returns_fenced_recoverable_failure(self):
+        from celery.concurrency.solo import TaskPool
+        from unittest.mock import patch
+        from shared.jobs import processing_deadline
+        from jobs.ai_processing_task import _execute_with_lifecycle
+
+        token = uuid4()
+        lifecycle = SimpleNamespace(
+            validate_registered=AsyncMock(return_value=SimpleNamespace(status=JobStatus.QUEUED, retry_after_seconds=None)),
+            claim=AsyncMock(return_value=SimpleNamespace(outcome="claimed", attempt=1, lease_token=token)),
+            fail=AsyncMock(return_value=SimpleNamespace(attempt=1, status=JobStatus.QUEUED, retry=True, retry_after_seconds=2)),
+        )
+
+        async def blocked(_):
+            await asyncio.Event().wait()
+
+        envelope = SimpleNamespace(job_id=JOB_ID, meeting_id=MEETING_ID, transcript_id=TRANSCRIPT_ID,
+                                   requested_operations=["summary"])
+        runtime = SimpleNamespace(lifecycle=lifecycle, authorize_target=AsyncMock(),
+                                  executor=SimpleNamespace(execute=blocked))
+        outcomes = []
+        with patch.object(processing_deadline, "JOB_SECONDS", 0.02):
+            TaskPool(limit=1).apply_async(asyncio.run, callback=outcomes.append,
+                args=(_execute_with_lifecycle(runtime, envelope, object(), OWNER_ID),))
+        self.assertEqual(outcomes[0]["outcome"], "deferred")
+        lifecycle.fail.assert_awaited_once_with(JOB_ID, token, category=FailureCategory.TRANSIENT_INFRASTRUCTURE,
+                                                retryable=True)
+
     def test_provider_transient_failure_is_retryable_only_for_full_failure(self):
         from types import SimpleNamespace
 

@@ -41,6 +41,8 @@ class AnalyticsRouteTests(unittest.TestCase):
         self.service.task_completion_trends = AsyncMock()
         self.service.speaker_participation = AsyncMock()
         self.service.upcoming_followups = AsyncMock()
+        self.service.overview_records = AsyncMock()
+        self.service.attention_followups = AsyncMock()
         self.app.dependency_overrides[self.route.get_analytics_service] = lambda: self.service
         self.app.dependency_overrides[self.auth.get_authenticated_user_id] = lambda: self.owner_id
         self.client = TestClient(self.app, raise_server_exceptions=False)
@@ -91,6 +93,23 @@ class AnalyticsRouteTests(unittest.TestCase):
             422,
         )
         self.assertEqual(self.service.upcoming_followups.await_count, 1)
+
+    def test_overview_record_routes_keep_owner_and_pagination_server_derived(self):
+        from shared.schemas.analytics import OverviewRecordsResponse, AttentionFollowupsResponse
+        self.service.overview_records.return_value = OverviewRecordsResponse(
+            items=[], pagination={"page": 2, "page_size": 4, "total": 8, "total_pages": 2})
+        response = self.client.get("/analytics/overview-records/open_tasks?page=2&page_size=4&owner_id=" + str(uuid.uuid4()))
+        self.assertEqual(response.status_code, 200, response.text)
+        self.service.overview_records.assert_awaited_once_with(self.owner_id, category="open_tasks", page=2, page_size=4)
+        self.assertEqual(self.client.get("/analytics/overview-records/all").status_code, 422)
+
+        self.service.attention_followups.return_value = AttentionFollowupsResponse(
+            items=[], pagination={"page": 1, "page_size": 5, "total": 0, "total_pages": 0})
+        followup_id = uuid.uuid4()
+        response = self.client.get(f"/analytics/followups-requiring-attention?page_size=5&exclude_ids={followup_id}&owner_id=" + str(uuid.uuid4()))
+        self.assertEqual(response.status_code, 200, response.text)
+        self.service.attention_followups.assert_awaited_once_with(
+            self.owner_id, page=1, page_size=5, exclude_ids=[followup_id])
 
     def test_missing_or_invalid_internal_principal_is_rejected(self):
         self.app.dependency_overrides.pop(self.auth.get_authenticated_user_id)

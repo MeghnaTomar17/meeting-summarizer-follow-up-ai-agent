@@ -39,6 +39,50 @@ class UpcomingFollowupItem(BaseModel):
 UpcomingFollowupsResponse = PaginatedResponse[UpcomingFollowupItem]
 
 
+class OverviewRecord(BaseModel):
+    """Read-only metadata used by the Overview metric previews."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: UUID
+    meeting_id: UUID
+    meeting_title: str
+    title: str
+    description: str | None = None
+    scheduled_at: datetime | None = None
+    processing_status: str | None = None
+    indexing_status: str | None = None
+    status: str | None = None
+    assignee_id: UUID | None = None
+    assignee_email: str | None = None
+    suggested_assignee_name: str | None = None
+    due_at: datetime | None = None
+    completed_at: datetime | None = None
+    context: str | None = None
+    participants: list[str] = Field(default_factory=list)
+    created_at: datetime | None = None
+
+
+OverviewRecordsResponse = PaginatedResponse[OverviewRecord]
+
+
+class AttentionFollowupItem(BaseModel):
+    """Follow-up metadata requiring explicit owner review or resolution."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: UUID
+    meeting_id: UUID
+    meeting_title: str
+    subject: str
+    status: FollowupStatus
+    delivery_uncertain: bool = False
+    recipients_confirmed: bool = False
+
+
+AttentionFollowupsResponse = PaginatedResponse[AttentionFollowupItem]
+
+
 class WeeklyMeetingCount(BaseModel):
     """Count of meetings scheduled during a UTC calendar week."""
 

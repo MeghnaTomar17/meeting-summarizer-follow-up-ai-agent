@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query, Request
 
 from app.auth.dependencies import get_current_user
+from app.services import active_deliveries
 from app.routes.meetings import _request_id, get_meeting_client
 from shared.database.models.user import User
 from shared.schemas.analytics import (
@@ -20,10 +23,35 @@ from shared.schemas.analytics import (
     SpeakerParticipationResponse,
     TaskCompletionTrendsResponse,
     UpcomingFollowupsResponse,
+    OverviewRecordsResponse,
+    AttentionFollowupsResponse,
 )
 from shared.schemas.pagination import PaginationParams
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
+
+
+@router.get("/overview-records/{category}", response_model=OverviewRecordsResponse)
+async def overview_records(category: Literal["meetings", "open_tasks", "completed_tasks", "decisions"], request: Request, pagination: PaginationParams = Depends(),
+    current_user: User = Depends(get_current_user), client=Depends(get_meeting_client)) -> OverviewRecordsResponse:
+    """Proxy bounded rows for an authenticated owner's overview metric."""
+    return await client.get_overview_records(category=category, page=pagination.page, page_size=pagination.page_size,
+        user_id=current_user.id, request_id=_request_id(request))
+
+
+@router.get("/followups-requiring-attention", response_model=AttentionFollowupsResponse)
+async def followups_requiring_attention(request: Request, pagination: PaginationParams = Depends(),
+    current_user: User = Depends(get_current_user), client=Depends(get_meeting_client)) -> AttentionFollowupsResponse:
+    """Proxy bounded reviewable follow-ups for the authenticated owner."""
+    active = active_deliveries.for_owner(current_user.id)
+    for _ in range(3):
+        response = await client.get_attention_followups(page=pagination.page, page_size=pagination.page_size,
+            user_id=current_user.id, request_id=_request_id(request), exclude_ids=[followup_id for _, followup_id in active])
+        latest = active_deliveries.for_owner(current_user.id)
+        if latest == active:
+            return response
+        active = latest
+    return response
 
 
 @router.get("/overview", response_model=AnalyticsOverviewResponse)

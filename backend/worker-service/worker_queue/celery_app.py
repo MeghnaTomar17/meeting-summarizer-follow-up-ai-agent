@@ -34,6 +34,8 @@ def create_celery_app(settings: WorkerSettings | None = None) -> Celery:
         broker_connection_timeout=settings.celery_broker_connection_timeout,
         broker_connection_retry_on_startup=True,
         broker_transport_options={
+            **({"visibility_timeout": settings.celery_visibility_timeout_seconds}
+               if settings.celery_visibility_timeout_seconds is not None else {}),
             "socket_connect_timeout": settings.celery_broker_socket_connect_timeout,
             "socket_timeout": settings.celery_broker_socket_timeout,
             "retry_on_timeout": True,

@@ -16,6 +16,8 @@ from shared.database.models.processing_job import ProcessingJobRecord
 from shared.database.models.summary import Summary
 from shared.database.models.task import Task, TaskCompletionEvent, TaskStatus
 from shared.database.models.transcript import Transcript
+from shared.database.models.transcript_index_job import TranscriptIndexJobRecord
+from shared.database.models.user import User
 from shared.jobs.lifecycle import JobStatus
 from shared.schemas.followup import FollowupStatus
 from shared.schemas.meeting import MeetingStatus
@@ -34,6 +36,60 @@ class AnalyticsRepository:
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+
+    async def get_overview_records(self, owner_id: UUID, *, category: str, offset: int, limit: int):
+        """Return one bounded page whose filter matches the overview aggregate."""
+        latest_processing = (select(ProcessingJobRecord.status)
+            .where(ProcessingJobRecord.meeting_id == Meeting.id, ProcessingJobRecord.owner_id == owner_id)
+            .order_by(ProcessingJobRecord.created_at.desc(), ProcessingJobRecord.job_id.desc()).limit(1).scalar_subquery())
+        latest_index = (select(TranscriptIndexJobRecord.status)
+            .where(TranscriptIndexJobRecord.meeting_id == Meeting.id, TranscriptIndexJobRecord.owner_id == owner_id)
+            .order_by(TranscriptIndexJobRecord.created_at.desc(), TranscriptIndexJobRecord.job_id.desc()).limit(1).scalar_subquery())
+        base = Meeting.created_by == owner_id, Meeting.deleted_at.is_(None)
+        if category == "meetings":
+            filters = base
+            fields = (Meeting.id, Meeting.id, Meeting.title, Meeting.title, Meeting.description,
+                      Meeting.scheduled_at, latest_processing, latest_index, Meeting.status,
+                      literal(None), literal(None), literal(None), literal(None), literal(None),
+                      literal(None), literal(None), literal(None), Meeting.created_at)
+            statement = select(*fields).where(*filters).order_by(Meeting.scheduled_at.desc().nullslast(), Meeting.created_at.desc(), Meeting.id.desc())
+        elif category in ("open_tasks", "completed_tasks"):
+            statuses = (TaskStatus.OPEN, TaskStatus.IN_PROGRESS) if category == "open_tasks" else (TaskStatus.DONE,)
+            completed_at = (select(func.max(TaskCompletionEvent.completed_at))
+                .where(TaskCompletionEvent.task_id == Task.id).scalar_subquery())
+            statement = (select(Task.id, Meeting.id, Meeting.title, Task.title, Task.description,
+                Meeting.scheduled_at, latest_processing, latest_index, Task.status, Task.assignee_id,
+                User.email, Task.suggested_assignee_name, Task.due_at, completed_at,
+                literal(None), literal(None), Task.created_at)
+                .join(Meeting, Meeting.id == Task.meeting_id).outerjoin(User, User.id == Task.assignee_id)
+                .where(*base, Task.status.in_(statuses)))
+            statement = statement.order_by(Task.created_at.desc(), Task.id.desc())
+        elif category == "decisions":
+            statement = (select(Decision.id, Meeting.id, Meeting.title, Decision.statement,
+                Decision.context, Meeting.scheduled_at, latest_processing, latest_index,
+                literal(None), literal(None), literal(None), literal(None), literal(None), literal(None),
+                Decision.context, Decision.participants, Decision.created_at)
+                .join(Meeting, Meeting.id == Decision.meeting_id).where(*base)
+                .order_by(Decision.created_at.desc(), Decision.id.desc()))
+        else:
+            raise ValueError("Unsupported overview record category.")
+
+        count_source = statement.order_by(None).subquery()
+        total = await self._scalar(select(func.count()).select_from(count_source))
+        result = await self._session.execute(statement.offset(offset).limit(limit))
+        return list(result.all()), total
+
+    async def get_attention_followups(self, owner_id: UUID, *, offset: int, limit: int, exclude_ids: list[UUID] | None = None):
+        """Return drafts, uncertain attempts, and definitive failures only."""
+        filters = (Meeting.created_by == owner_id, Meeting.deleted_at.is_(None),
+                   ((Followup.status == FollowupStatus.DRAFT) | (Followup.status == FollowupStatus.FAILED)))
+        if exclude_ids:
+            filters = (*filters, Followup.id.notin_(exclude_ids))
+        total = await self._scalar(select(func.count(Followup.id)).join(Meeting, Followup.meeting_id == Meeting.id).where(*filters))
+        result = await self._session.execute(
+            select(Followup, Meeting.title).join(Meeting, Followup.meeting_id == Meeting.id)
+            .where(*filters).order_by(Followup.created_at.desc(), Followup.id.desc()).offset(offset).limit(limit))
+        return list(result.all()), total
 
     async def get_upcoming_followups(
         self,

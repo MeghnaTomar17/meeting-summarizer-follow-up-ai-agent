@@ -9,6 +9,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
@@ -109,6 +110,38 @@ class AIOrchestrationTestCase(unittest.IsolatedAsyncioTestCase):
             }
         )
 
+    def test_solo_deadline_preserves_summary_then_runs_next_meeting(self):
+        import asyncio
+        from celery.concurrency.solo import TaskPool
+        from shared.jobs import processing_deadline
+        from uuid import uuid4
+
+        class SlowTasks(FakeModelProvider):
+            async def generate(self, request):
+                if request.response_schema["title"] == "TaskAgentOutput":
+                    await asyncio.Event().wait()
+                return await super().generate(request)
+
+        async def process(provider, seconds, request, agent_input):
+            token = processing_deadline.deadline.set(asyncio.get_running_loop().time() + seconds)
+            try:
+                return await self.orchestrator_module.AIProcessingOrchestrator(provider).process(request, agent_input)
+            finally:
+                processing_deadline.deadline.reset(token)
+
+        pool = TaskPool(limit=1)
+        results = []
+        pool.apply_async(asyncio.run, args=(process(SlowTasks(), 1.2, self.request, self.agent_input),),
+                         callback=results.append)
+        second_id = uuid4()
+        pool.apply_async(asyncio.run, args=(process(FakeModelProvider(), 5,
+                         self.request.model_copy(update={"meeting_id":second_id}),
+                         self.agent_input.model_copy(update={"meeting_id":second_id})),),
+                         callback=results.append)
+        self.assertEqual(results[0].results[0].status, "completed")
+        self.assertTrue(all(item.error.code == "provider_timeout" for item in results[0].results[1:]))
+        self.assertEqual(results[1].status.value, "completed")
+
     async def test_each_requested_operation_routes_to_its_typed_agent_output(self):
         provider = FakeModelProvider()
         orchestrator = self.orchestrator_module.AIProcessingOrchestrator(provider)
@@ -199,11 +232,18 @@ class AIOrchestrationTestCase(unittest.IsolatedAsyncioTestCase):
             requested_operations=["summary", "tasks", "insights"],
         )
 
-        result = await self.orchestrator_module.AIProcessingOrchestrator(
-            provider
-        ).process(request, self.agent_input)
+        with patch.object(self.orchestrator_module.logger, "info") as info_log, patch.object(
+            self.orchestrator_module.logger, "warning"
+        ) as warning_log:
+            result = await self.orchestrator_module.AIProcessingOrchestrator(
+                provider
+            ).process(request, self.agent_input)
 
         self.assertEqual(result.status, self.contracts.ProcessingStatus.PARTIALLY_FAILED)
+        self.assertTrue(any(call.args[0] == "transcript_agent_operation_completed" for call in info_log.call_args_list))
+        self.assertTrue(any(call.args[0] == "transcript_agent_operation_failed" for call in warning_log.call_args_list))
+        self.assertTrue(all(call.kwargs["extra"]["duration_ms"] >= 0 for call in info_log.call_args_list))
+        self.assertTrue(all(call.kwargs["extra"]["duration_ms"] >= 0 for call in warning_log.call_args_list))
         self.assertIsNotNone(result.results[0].output)
         self.assertEqual(
             result.results[1].error.code,

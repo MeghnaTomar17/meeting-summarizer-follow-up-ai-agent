@@ -57,6 +57,13 @@ class MeetingSettings(SharedSettings):
         default=5.0, gt=0, le=300, allow_inf_nan=False
     )
     outbox_dispatch_batch_size: int = Field(default=10, ge=1, le=100)
+    transcript_work_reconciliation_enabled: bool = False
+    transcript_work_reconciliation_interval_seconds: float = Field(
+        default=60.0, gt=0, le=300, allow_inf_nan=False
+    )
+    transcript_work_reconciliation_grace_seconds: int = Field(
+        default=1800, ge=900, le=86400
+    )
     internal_principal_public_key: str = Field(
         default=_DEV_INTERNAL_PRINCIPAL_PUBLIC_KEY
     )

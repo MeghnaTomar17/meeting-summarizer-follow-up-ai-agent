@@ -57,6 +57,19 @@ export interface PaginatedUpcomingFollowups {
   items: UpcomingFollowup[];
   pagination: { page: number; page_size: number; total: number; total_pages: number };
 }
+export type OverviewCategory = "meetings" | "open_tasks" | "completed_tasks" | "decisions";
+export interface OverviewRecord {
+  id: string; meeting_id: string; meeting_title: string; title: string; description: string | null;
+  scheduled_at: string | null; processing_status: string | null; indexing_status: string | null; status: string | null;
+  assignee_id: string | null; assignee_email: string | null; suggested_assignee_name: string | null;
+  due_at: string | null; completed_at: string | null; context: string | null; participants: string[]; created_at: string | null;
+}
+export interface AttentionFollowup {
+  id: string; meeting_id: string; meeting_title: string; subject: string;
+  status: "draft" | "scheduled" | "sent" | "failed"; delivery_uncertain: boolean;
+  recipients_confirmed: boolean;
+}
+export interface OverviewRecordPage<T> { items: T[]; pagination: { page: number; page_size: number; total: number; total_pages: number } }
 
 export interface RecurringBlockerEvidence {
   meeting_id: string;
@@ -97,4 +110,8 @@ export const analyticsApi = {
   getSpeakerParticipation: () => apiClient.get<SpeakerParticipationResponse>("analytics/speaker-participation?meetings_limit=50"),
   getUpcomingFollowups: () =>
     apiClient.get<PaginatedUpcomingFollowups>("analytics/upcoming-followups?page=1&page_size=5"),
+  getOverviewRecords: (category: OverviewCategory, page = 1, pageSize = 10) =>
+    apiClient.get<OverviewRecordPage<OverviewRecord>>(`analytics/overview-records/${category}?page=${page}&page_size=${pageSize}`),
+  getAttentionFollowups: (page = 1, pageSize = 5) =>
+    apiClient.get<OverviewRecordPage<AttentionFollowup>>(`analytics/followups-requiring-attention?page=${page}&page_size=${pageSize}`),
 };

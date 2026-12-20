@@ -45,6 +45,8 @@ from shared.schemas.analytics import (
     SpeakerParticipationResponse,
     TaskCompletionTrendsResponse,
     UpcomingFollowupsResponse,
+    OverviewRecordsResponse,
+    AttentionFollowupsResponse,
 )
 from shared.security.internal_principal import create_internal_principal
 
@@ -268,6 +270,15 @@ class MeetingServiceClient:
             request_id,
         )
         return UpcomingFollowupsResponse.model_validate(response)
+
+    async def get_overview_records(self, *, category: str, page: int, page_size: int, user_id: UUID, request_id: str | None) -> OverviewRecordsResponse:
+        response = await self._request("GET", f"/analytics/overview-records/{category}?page={page}&page_size={page_size}", None, user_id, request_id)
+        return OverviewRecordsResponse.model_validate(response)
+
+    async def get_attention_followups(self, *, page: int, page_size: int, user_id: UUID, request_id: str | None, exclude_ids: list[UUID] | None = None) -> AttentionFollowupsResponse:
+        suffix = "".join(f"&exclude_ids={item}" for item in (exclude_ids or []))
+        response = await self._request("GET", f"/analytics/followups-requiring-attention?page={page}&page_size={page_size}{suffix}", None, user_id, request_id)
+        return AttentionFollowupsResponse.model_validate(response)
 
     async def get_analytics_trends(
         self,

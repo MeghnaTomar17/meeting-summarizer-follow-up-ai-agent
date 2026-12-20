@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.database.models.job_outbox_event import JobOutboxEvent
 from shared.database.models.meeting import Meeting
+from shared.database.models.processing_job import ProcessingJobRecord
 from shared.database.models.transcript import Transcript
 from shared.database.models.transcript_index_cleanup_job import TranscriptIndexCleanupJobRecord
 from shared.database.models.transcript_index_job import TranscriptIndexJobRecord
@@ -28,6 +29,7 @@ from shared.schemas.transcript_indexing_job import (
     TranscriptIndexingJobEnvelope,
     transcript_indexing_event_id,
 )
+from shared.schemas.ai_job_envelope import AIProcessingJobEnvelope
 
 _MAX_RECONCILIATION_BATCH = 100
 
@@ -35,6 +37,7 @@ _MAX_RECONCILIATION_BATCH = 100
 @dataclass(frozen=True)
 class TranscriptWorkReconciliationResult:
     examined: int = 0
+    processing_requeued: int = 0
     indexing_requeued: int = 0
     cleanup_requeued: int = 0
     outbox_events_repaired: int = 0
@@ -72,6 +75,9 @@ class TranscriptWorkReconciliationRepository:
         ):
             raise ValueError("Transcript work reconciliation parameters are invalid.")
 
+        processing_rows = await self._processing_candidates(
+            now=now, batch_size=batch_size, published_before=published_before
+        )
         indexing_rows = await self._indexing_candidates(
             now=now, batch_size=batch_size, published_before=published_before
         )
@@ -81,19 +87,25 @@ class TranscriptWorkReconciliationRepository:
         # Each indexed query is independently bounded. Merge by age so neither
         # lifecycle can starve when both have work; mutate no more than batch_size.
         candidates = [
+            ("processing", job, event) for job, event in processing_rows
+        ] + [
             ("index", job, event) for job, event in indexing_rows
         ] + [
             ("cleanup", job, event) for job, event in cleanup_rows
         ]
         candidates.sort(key=lambda item: (item[1].created_at, str(item[1].job_id)))
 
-        indexing_requeued = cleanup_requeued = repaired = terminalized = 0
+        processing_requeued = indexing_requeued = cleanup_requeued = repaired = terminalized = 0
         for kind, job, event in candidates[:batch_size]:
             if job.attempt_count >= job.max_attempts:
                 self._terminalize_exhausted(job, now)
                 terminalized += 1
                 continue
-            if kind == "index":
+            if kind == "processing":
+                self._ensure_processing_event(job, event, now)
+                processing_requeued += 1
+                repaired_now = True
+            elif kind == "index":
                 repaired_now = await self._ensure_index_event(job, event, now)
                 indexing_requeued += 1
             else:
@@ -104,11 +116,87 @@ class TranscriptWorkReconciliationRepository:
         await self._session.flush()
         return TranscriptWorkReconciliationResult(
             examined=min(len(candidates), batch_size),
+            processing_requeued=processing_requeued,
             indexing_requeued=indexing_requeued,
             cleanup_requeued=cleanup_requeued,
             outbox_events_repaired=repaired,
             terminalized=terminalized,
         )
+
+    async def _processing_candidates(
+        self, *, now: datetime, batch_size: int, published_before: datetime | None
+    ) -> list[tuple[ProcessingJobRecord, JobOutboxEvent]]:
+        """Recover stale publications with no live claim and remaining attempts."""
+        if published_before is None:
+            return []
+        job = ProcessingJobRecord
+        event = JobOutboxEvent
+        latest_revision = (
+            select(func.max(Transcript.revision_number))
+            .where(Transcript.meeting_id == job.meeting_id)
+            .correlate_except(Transcript)
+            .scalar_subquery()
+        )
+        statement = (
+            select(job, event)
+            .join(Meeting, Meeting.id == job.meeting_id)
+            .join(
+                Transcript,
+                and_(Transcript.id == job.transcript_id, Transcript.meeting_id == job.meeting_id),
+            )
+            .join(event, event.processing_job_id == job.job_id)
+            .where(
+                Meeting.created_by == job.owner_id,
+                Meeting.deleted_at.is_(None),
+                Transcript.revision_number == latest_revision,
+                job.attempt_count < job.max_attempts,
+                or_(
+                    and_(
+                        job.status == "queued",
+                        job.lease_token.is_(None),
+                        job.lease_expires_at.is_(None),
+                        or_(
+                            and_(job.attempt_count == 0, job.started_at.is_(None),
+                                 job.last_attempt_at.is_(None), job.next_attempt_at.is_(None)),
+                            and_(job.attempt_count > 0, job.next_attempt_at <= now,
+                                 job.failure_category == "transient_infrastructure"),
+                        ),
+                    ),
+                    and_(job.status == "running", job.attempt_count > 0,
+                         job.lease_token.is_not(None), job.lease_expires_at <= now),
+                ),
+                event.status == "published",
+                event.event_type == "ai.processing.requested.v1",
+                event.published_at <= published_before,
+            )
+            .order_by(job.created_at.asc(), job.job_id.asc())
+            .limit(batch_size)
+            .with_for_update(of=job, skip_locked=True)
+        )
+        rows = (await self._session.execute(statement)).all()
+        return [(row[0], row[1]) for row in rows]
+
+    @staticmethod
+    def _ensure_processing_event(
+        job: ProcessingJobRecord, event: JobOutboxEvent, now: datetime
+    ) -> None:
+        envelope = AIProcessingJobEnvelope(
+            job_id=job.job_id,
+            meeting_id=job.meeting_id,
+            transcript_id=job.transcript_id,
+            requested_operations=job.requested_operations,
+        )
+        if (
+            event.job_id != job.job_id
+            or event.processing_job_id != job.job_id
+            or event.transcript_index_job_id is not None
+            or event.cleanup_job_id is not None
+            or event.owner_id != job.owner_id
+            or event.event_type != "ai.processing.requested.v1"
+            or event.payload != envelope.model_dump(mode="json")
+        ):
+            raise ValueError("Persisted processing-job outbox identity is inconsistent.")
+        TranscriptWorkReconciliationRepository._reopen_published_event(event, now)
 
     async def _indexing_candidates(
         self, *, now: datetime, batch_size: int, published_before: datetime | None

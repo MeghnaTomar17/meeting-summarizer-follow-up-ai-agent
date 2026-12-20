@@ -101,6 +101,14 @@ class Phase9_2JobAuthorizationTests(unittest.TestCase):
             USER_ID,
         )
 
+    def test_delivery_delayed_180_seconds_expires_before_claim(self):
+        now = int(datetime.now(timezone.utc).timestamp())
+        old = self._signed(iat=now - 180, exp=now - 60)
+        with self.assertRaises(self.security.JobAuthorizationExpired):
+            self.security.verify_job_authorization(old, self.envelope, public_key=self.public_pem)
+        self.assertEqual(self.security.verify_job_authorization(
+            self.token, self.envelope, public_key=self.public_pem), USER_ID)
+
     def test_every_binding_field_mismatch_is_rejected(self):
         fields = {
             "job_id": uuid4(),

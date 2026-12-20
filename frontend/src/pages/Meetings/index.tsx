@@ -76,24 +76,24 @@ export default function MeetingsPage() {
   const pageCount = Math.max(1, result?.pagination.total_pages ?? 1);
 
   return (
-    <section className="meetings-page" aria-labelledby="meetings-title">
+    <section className="meetings-page" aria-labelledby="meetings-title" aria-busy={loading}>
       <PageHeader
         eyebrow="Workspace · Meeting library"
         title="Meetings"
         titleId="meetings-title"
         description="A searchable record of your conversations and the work they set in motion."
-        action={<div className="actions"><Button variant="quiet" icon={<Icon name="refresh" />} onClick={() => setAttempt((value) => value + 1)} type="button" disabled={loading}>Refresh</Button>{result && result.pagination.total > 0 && <Link className="button button-primary" to="/upload"><Icon name="plus" /> Add transcript</Link>}</div>}
+        action={<div className="actions"><Button variant="quiet" icon={<Icon name="refresh" />} onClick={() => setAttempt((value) => value + 1)} type="button" disabled={loading}>Refresh</Button>{loading ? <span className="meeting-action-skeleton" aria-hidden="true" /> : result && result.pagination.total > 0 && <Link className="button button-primary" to="/upload"><Icon name="plus" /> Add transcript</Link>}</div>}
       />
 
-      <div className="meeting-library-tools">
+      <div className={`meeting-library-tools${loading ? " is-loading" : ""}`}>
         <label className="meeting-search-field">
           <span className="sr-only">Search meeting titles on this page</span>
           <Icon name="search" />
-          <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search meeting titles on this page" />
+          <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={loading ? "Loading meeting search…" : "Search meeting titles on this page"} disabled={loading} />
         </label>
         <label className="meeting-filter-field">
           <span>Processing</span>
-          <select value={processingFilter} onChange={(event) => setProcessingFilter(event.target.value as ProcessingStatus | "all")}>
+          <select value={processingFilter} onChange={(event) => setProcessingFilter(event.target.value as ProcessingStatus | "all")} disabled={loading}>
             <option value="all">All statuses</option>
             {processingStatuses.map((status) => <option key={status.value} value={status.value}>{status.label}</option>)}
           </select>
@@ -101,7 +101,17 @@ export default function MeetingsPage() {
       </div>
       {result && <p className="meeting-library-count" aria-live="polite"><strong>{result.pagination.total.toLocaleString()}</strong> {result.pagination.total === 1 ? "meeting" : "meetings"} in your library <span>· Filters apply to this page of results{(query || processingFilter !== "all") && ` · ${meetings.length} matching on this page`}</span></p>}
 
-      {loading && <div className="meeting-library-skeleton" role="status" aria-busy="true"><span className="sr-only">Loading meetings…</span><i /><i /><i /></div>}
+      {loading && <div className="meeting-library-loading" role="status" aria-busy="true">
+        <span className="sr-only">Loading meetings…</span>
+        <div className="meeting-library-count-skeleton" aria-hidden="true"><span className="meeting-skeleton-block" /><span className="meeting-skeleton-block" /></div>
+        <ul className="meeting-library-list meeting-library-skeleton" aria-hidden="true">
+          {[0, 1, 2].map((row) => <li className="meeting-library-card meeting-library-skeleton-row" key={row}>
+            <div className="meeting-library-main"><span className="meeting-skeleton-monogram meeting-skeleton-block" /><div className="meeting-library-copy meeting-skeleton-copy"><span className="meeting-skeleton-title meeting-skeleton-block" /><span className="meeting-skeleton-date meeting-skeleton-block" /></div></div>
+            <div className="meeting-library-status"><span className="meeting-skeleton-status meeting-skeleton-block" /></div>
+            <span className="meeting-skeleton-open meeting-skeleton-block" />
+          </li>)}
+        </ul>
+      </div>}
       {!loading && error && <StatePanel kind="error" title="Your meetings couldn’t load" description={error} action={<Button variant="primary" icon={<Icon name="refresh" />} onClick={() => setAttempt((value) => value + 1)} type="button">Try again</Button>} />}
       {!loading && !error && result && result.pagination.total === 0 && <StatePanel kind="empty" title="Your library is ready" description="Add a transcript to create your first meeting record." action={<Link className="button button-primary" to="/upload"><Icon name="plus" /><span>Add transcript</span></Link>} />}
       {!loading && !error && result && result.pagination.total > 0 && meetings.length === 0 && <StatePanel kind="empty" title="No meetings match these filters" description="Try another title or processing status. Filters only search the current page." action={<Button variant="quiet" onClick={() => { setQuery(""); setProcessingFilter("all"); }} type="button">Clear filters</Button>} />}

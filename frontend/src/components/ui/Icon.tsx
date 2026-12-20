@@ -27,9 +27,9 @@ const paths: Record<IconName, string> = {
   settings: "M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.7 2.94-.09-.03a1.7 1.7 0 0 0-1.8.35l-.07.06h-3.4l-.02-.09a1.7 1.7 0 0 0-1.32-1.32l-.09-.02-1.7-2.94.06-.06A1.7 1.7 0 0 0 10 14.1l-.03-.09V10.6l.09-.02a1.7 1.7 0 0 0 1.32-1.32l.02-.09h3.4l.07.06a1.7 1.7 0 0 0 1.8.35l.09-.03 1.7 2.94-.06.06A1.7 1.7 0 0 0 19.4 15Z",
 };
 
-export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
+export function Icon({ name, size = 18, className }: { name: IconName; size?: number; className?: string }) {
   return (
-    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+    <svg aria-hidden="true" className={className} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
       <path d={paths[name]} />
     </svg>
   );

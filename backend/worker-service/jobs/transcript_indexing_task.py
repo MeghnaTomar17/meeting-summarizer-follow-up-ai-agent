@@ -83,7 +83,10 @@ def execute_transcript_index_job(payload: object) -> dict[str, str]:
         )
         raise ValueError("The transcript indexing authorization is invalid.") from None
     try:
-        return asyncio.run(runtime.execute(message.envelope, owner_id, message.authorization))
+        logger.info("index_execution_started job_id=%s", message.envelope.job_id)
+        result = asyncio.run(runtime.execute(message.envelope, owner_id, message.authorization))
+        logger.info("index_execution_finished job_id=%s outcome=%s", message.envelope.job_id, result.get("outcome"))
+        return result
     except Exception:
         logger.error(
             "transcript_indexing_runtime_failed",

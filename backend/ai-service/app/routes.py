@@ -94,9 +94,8 @@ async def answer_question(
     started = monotonic()
     try:
         # One deadline includes the slot, identity checks, rendering and validation.
-        # The isolated Gateway allows 120 seconds for this call.
         try:
-            async with asyncio.timeout(110):
+            async with asyncio.timeout(get_settings().answer_deadline_seconds):
                 return await service.answer(payload)
         except TimeoutError:
             logging.getLogger(__name__).warning("answer_timeout_service")

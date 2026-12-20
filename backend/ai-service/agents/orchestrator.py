@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from shared.jobs import processing_deadline
+import time
 from typing import TypeVar
 
 from pydantic import BaseModel
@@ -25,7 +29,7 @@ from app.processing_results import (
     ProcessingResult,
     failure_for_exception,
 )
-from llm.errors import ProviderNotConfiguredError
+from llm.errors import ModelTimeoutError, ProviderNotConfiguredError
 from llm.provider import ModelProvider
 from llm.structured_output import generate_structured_output
 
@@ -38,6 +42,7 @@ _AGENT_TYPES = {
 }
 
 TOutput = TypeVar("TOutput", bound=BaseModel)
+logger = logging.getLogger("ai.processing")
 
 
 class AIProcessingOrchestrator:
@@ -67,6 +72,7 @@ class AIProcessingOrchestrator:
 
         results: list[OperationResult] = []
         for operation in request.requested_operations:
+            started = time.perf_counter()
             try:
                 if self._model_provider is None:
                     raise ProviderNotConfiguredError()
@@ -74,13 +80,25 @@ class AIProcessingOrchestrator:
                 if agent_type is None:
                     raise ValueError("Unsupported processing operation.")
                 agent = agent_type(self._model_provider)
-                output = await self.execute_agent(agent, effective_input)
+                end = processing_deadline.deadline.get()
+                # Leave one second to assemble validated partial results before the outer deadline.
+                if end is not None and asyncio.get_running_loop().time() >= end - 1:
+                    raise ModelTimeoutError()
+                try:
+                    async with asyncio.timeout_at(None if end is None else end - 1):
+                        output = await self.execute_agent(agent, effective_input)
+                except TimeoutError:
+                    raise ModelTimeoutError() from None
                 results.append(
                     OperationResult(
                         operation=operation,
                         status=OperationStatus.COMPLETED,
                         output=output,
                     )
+                )
+                logger.info(
+                    "transcript_agent_operation_completed",
+                    extra={"operation": operation.value, "duration_ms": round((time.perf_counter() - started) * 1000, 2)},
                 )
             except Exception as error:
                 failure = failure_for_exception(error)
@@ -91,6 +109,19 @@ class AIProcessingOrchestrator:
                         error=failure,
                     )
                 )
+                logger.warning(
+                    "transcript_agent_operation_failed",
+                    extra={
+                        "operation": operation.value,
+                        "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                        "error_code": failure.code,
+                    },
+                )
+
+            item = results[-1]
+            logging.getLogger("ai.timing").info("agent_timing op=%s elapsed_ms=%d code=%s", operation.value,
+                        (time.perf_counter() - started) * 1000,
+                        item.error.code.value if item.error else "ok")
 
         successes = sum(result.status == OperationStatus.COMPLETED for result in results)
         failures = len(results) - successes

@@ -19,7 +19,7 @@ export interface CrossMeetingAnswer {
 }
 
 export const crossMeetingApi = {
-  answer: (question: string) => apiClient.post<CrossMeetingAnswer>("intelligence/questions", { question }, {signal: AbortSignal.timeout(215_000)}),
+  answer: (question: string) => apiClient.post<CrossMeetingAnswer>("intelligence/questions", { question }, {signal: AbortSignal.timeout(import.meta.env.VITE_TASK06_LONG_ANSWER === "1" ? 1_020_000 : 215_000)}),
   retrieveEvidence: (query: string) => apiClient.post<CrossMeetingEvidenceResponse>("intelligence/evidence", {
     semantic: { query, top_k: 10 },
     structured: { task_filter: "all", page: 1, page_size: 25 },

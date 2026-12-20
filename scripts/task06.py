@@ -85,7 +85,7 @@ def service_env(target, keys):
     env = local_env()
     if target == "frontend":
         env.update(VITE_GATEWAY_API_URL="/api/v1", VITE_DEV_GATEWAY_PROXY_TARGET="http://127.0.0.1:8000",
-                   VITE_LOCAL_ANSWERS="1")
+                   VITE_LOCAL_ANSWERS="1", VITE_TASK06_LONG_ANSWER="1")
         return env
     if hashlib.sha256(EVIDENCE.read_bytes()).hexdigest() != "afd91a9831e5207dc716c0656cf0919780d95dbb04fc07b656ee87b80e221b5d":
         raise SystemExit("Reviewed evidence checksum mismatch")
@@ -111,14 +111,21 @@ def service_env(target, keys):
         BACKGROUND_JOB_SIGNING_PRIVATE_KEY=keys["job"] if target == "ai" else "",
         OUTBOX_PUBLICATION_AUTH_PRIVATE_KEY=keys["publication"] if target == "dispatcher" else "",
     )
-    # Only the interactive AI service gets the answer deadline. The worker
-    # retains its existing per-agent timeout. Never edit the owner's .env.
-    if target == "ai":
-        env["OLLAMA_TIMEOUT_SECONDS"] = "90"
     if target in ("ai", "celery"):
+        env["OLLAMA_TIMEOUT_SECONDS"] = "180"
         env.update(MANNERAI_SHORT_RESIDENCY="1",
                    MANNERAI_LOCAL_GENERATION_LOCK=str(ROOT / ".mannerai/generation.lock"))
+    if target == "ai":
+        env.update(ANSWER_DEADLINE_SECONDS="720", TASK06_WAIT_FOR_GENERATION_SLOT="1")
+    if target == "search":
+        env["EMBEDDING_TIMEOUT_SECONDS"] = "120"
+    if target in ("worker", "celery"):
+        env.update(PROCESSING_DEADLINE_SECONDS="1800", CELERY_TASK_TIME_LIMIT_SECONDS="2100",
+                   PROCESSING_JOB_LEASE_SECONDS="2400", CELERY_VISIBILITY_TIMEOUT_SECONDS="3600",
+                   INDEX_REQUEST_TIMEOUT_SECONDS="300")
     if target == "gateway":
+        env.update(AI_SERVICE_TIMEOUT_SECONDS="750", SEARCH_SERVICE_TIMEOUT_SECONDS="150",
+                   SEARCH_SERVICE_INDEX_TIMEOUT_SECONDS="300")
         client_file = ROOT / ".mannerai/google-client.dpapi"
         if client_file.exists():
             config = json.loads(win32crypt.CryptUnprotectData(client_file.read_bytes(), None, None, None, 1)[1])
@@ -233,7 +240,13 @@ def inspect(*args):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("target", choices=["google", "infra", "migrate", "start", "diagnose", "frontend", "celery", "dispatcher", *PORTS])
-    target = parser.parse_args().target
+    parser.add_argument(
+        "--resume-eligible-work",
+        action="store_true",
+        help="Explicitly allow the isolated consumer to resume lifecycle-eligible work.",
+    )
+    args = parser.parse_args()
+    target = args.target
     if target == "google":
         configure_google()
         return
@@ -243,7 +256,7 @@ def main():
     label = "label=com.docker.compose.project=" + PROJECT
     if target in ("start", "diagnose"):
         from task06_stack import run
-        run(target)
+        run(target, resume_eligible_work=args.resume_eligible_work)
         return
     if target == "infra":
         if (inspect("ps", "-aq", "--filter", label) or

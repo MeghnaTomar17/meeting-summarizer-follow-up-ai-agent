@@ -19,6 +19,10 @@ from shared.schemas.analytics import (
     AnalyticsOverviewResponse,
     UpcomingFollowupItem,
     UpcomingFollowupsResponse,
+    OverviewRecord,
+    OverviewRecordsResponse,
+    AttentionFollowupItem,
+    AttentionFollowupsResponse,
     AnalyticsTrendsResponse,
     BlockerEvidenceReference,
     RecurringBlocker,
@@ -130,6 +134,41 @@ class AnalyticsService:
         return build_paginated_response(
             items, page=page, page_size=page_size, total=total
         )
+
+    async def overview_records(self, owner_id: UUID, *, category: str, page: int, page_size: int) -> OverviewRecordsResponse:
+        if category not in {"meetings", "open_tasks", "completed_tasks", "decisions"}:
+            raise ValueError("Unsupported overview record category.")
+        self._validate_page(page, page_size)
+        rows, total = await self._repository.get_overview_records(
+            owner_id, category=category, offset=(page - 1) * page_size, limit=page_size
+        )
+        names = ("id", "meeting_id", "meeting_title", "title", "description", "scheduled_at",
+                 "processing_status", "indexing_status", "status", "assignee_id", "assignee_email",
+                 "suggested_assignee_name", "due_at", "completed_at", "context", "participants", "created_at")
+        items = []
+        for row in rows:
+            record = dict(zip(names, row))
+            if record["participants"] is None:
+                record["participants"] = []
+            items.append(OverviewRecord(**record))
+        return build_paginated_response(items, page=page, page_size=page_size, total=total)
+
+    async def attention_followups(self, owner_id: UUID, *, page: int, page_size: int, exclude_ids: list[UUID] | None = None) -> AttentionFollowupsResponse:
+        self._validate_page(page, page_size)
+        rows, total = await self._repository.get_attention_followups(
+            owner_id, offset=(page - 1) * page_size, limit=page_size, exclude_ids=exclude_ids
+        )
+        items = [AttentionFollowupItem(id=row.id, meeting_id=row.meeting_id, meeting_title=title,
+            subject=row.subject, status=row.status,
+            delivery_uncertain=bool(row.delivery_attempt and row.status == FollowupStatus.DRAFT),
+            recipients_confirmed=row.recipients_confirmed_at is not None)
+            for row, title in rows]
+        return build_paginated_response(items, page=page, page_size=page_size, total=total)
+
+    @staticmethod
+    def _validate_page(page: int, page_size: int) -> None:
+        if page < 1 or page_size < 1 or page_size > MAX_PAGE_SIZE:
+            raise ValueError(f"page and page_size must be positive and page_size <= {MAX_PAGE_SIZE}.")
 
     async def trends(
         self,

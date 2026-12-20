@@ -199,6 +199,7 @@ def create_worker_job_runtime(settings: WorkerSettings) -> object:
         (),
         {
             "executor": executor,
+            "processing_deadline_seconds": settings.processing_deadline_seconds,
             "authorize_target": executor.authorize_target,
             "lifecycle": PostgresJobLifecycle(
                 settings,

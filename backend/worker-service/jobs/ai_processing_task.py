@@ -10,11 +10,12 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
+from shared.jobs import processing_deadline
 from shared.schemas.ai_job_envelope import (
     AIProcessingJobEnvelope,
     AuthorizedAIProcessingJobMessage,
 )
-from shared.security.background_job_authorization import verify_job_authorization
+from shared.security.background_job_authorization import JobAuthorizationExpired, verify_job_authorization
 from shared.security.execution_context import TrustedExecutionContext
 from worker_queue.celery_app import celery_app
 
@@ -96,9 +97,10 @@ def execute_job_envelope(payload: object) -> dict[str, str]:
             audience=runtime.authorization_audience,
             max_age_seconds=runtime.authorization_max_age_seconds,
         )
-    except Exception:
+    except Exception as error:
         logger.warning(
-            "ai_job_authorization_rejected",
+            "ai_job_authorization_rejected job_id=%s reason=%s", envelope.job_id,
+            "expired" if isinstance(error, JobAuthorizationExpired) else "invalid",
             extra={
                 "event": "ai_job_authorization_rejected",
                 "job_id": str(envelope.job_id),
@@ -135,7 +137,7 @@ def execute_job_envelope(payload: object) -> dict[str, str]:
     if lifecycle is not None:
         return asyncio.run(_execute_with_lifecycle(runtime, envelope, job, user_id))
 
-    logger.info("ai_job_execution_started", extra={"event": "ai_job_execution_started", "job_id": str(envelope.job_id), "meeting_id": str(envelope.meeting_id)})
+    logger.info("ai_job_execution_started job_id=%s", envelope.job_id, extra={"event": "ai_job_execution_started", "job_id": str(envelope.job_id), "meeting_id": str(envelope.meeting_id)})
     try:
         result = asyncio.run(runtime.executor.execute(job))
     except Exception:
@@ -227,9 +229,15 @@ async def _execute_with_lifecycle(runtime, envelope, job, owner_id) -> dict[str,
         logger.info("ai_job_delivery_deferred", extra={"event": "ai_job_delivery_deferred", "job_id": str(envelope.job_id), "attempt": claim.attempt, "job_status": claim.status.value, "transition_outcome": claim.outcome})
         return {"job_id": str(envelope.job_id), "status": claim.status.value, "outcome": "deferred", "retry_after_seconds": str(delay)}
 
-    logger.info("ai_job_execution_started", extra={"event": "ai_job_execution_started", "job_id": str(envelope.job_id), "meeting_id": str(envelope.meeting_id), "attempt": claim.attempt, "job_status": JobStatus.RUNNING.value, "transition_outcome": "claimed"})
+    logger.info("ai_job_execution_started job_id=%s", envelope.job_id, extra={"event": "ai_job_execution_started", "job_id": str(envelope.job_id), "meeting_id": str(envelope.meeting_id), "attempt": claim.attempt, "job_status": JobStatus.RUNNING.value, "transition_outcome": "claimed"})
     try:
-        result = await runtime.executor.execute(job)
+        end = asyncio.get_running_loop().time() + getattr(runtime, "processing_deadline_seconds", processing_deadline.JOB_SECONDS)
+        token = processing_deadline.deadline.set(end)
+        try:
+            async with asyncio.timeout_at(end):
+                result = await runtime.executor.execute(job)
+        finally:
+            processing_deadline.deadline.reset(token)
     except Exception:
         failed = await lifecycle.fail(
             envelope.job_id,
@@ -237,7 +245,7 @@ async def _execute_with_lifecycle(runtime, envelope, job, owner_id) -> dict[str,
             category=FailureCategory.TRANSIENT_INFRASTRUCTURE,
             retryable=True,
         )
-        logger.error("ai_job_execution_failed", extra={"event": "ai_job_execution_failed", "job_id": str(envelope.job_id), "attempt": failed.attempt, "job_status": failed.status.value, "failure_category": FailureCategory.TRANSIENT_INFRASTRUCTURE.value, "transition_outcome": "retry" if failed.retry else "failed"})
+        logger.error("ai_job_execution_failed job_id=%s", envelope.job_id, extra={"event": "ai_job_execution_failed", "job_id": str(envelope.job_id), "attempt": failed.attempt, "job_status": failed.status.value, "failure_category": FailureCategory.TRANSIENT_INFRASTRUCTURE.value, "transition_outcome": "retry" if failed.retry else "failed"})
         if failed.retry:
             return {"job_id": str(envelope.job_id), "status": failed.status.value, "outcome": "deferred", "retry_after_seconds": str(failed.retry_after_seconds)}
         return {"job_id": str(envelope.job_id), "status": failed.status.value, "outcome": "failed"}
@@ -257,12 +265,12 @@ async def _execute_with_lifecycle(runtime, envelope, job, owner_id) -> dict[str,
             category=FailureCategory.TRANSIENT_INFRASTRUCTURE if transient else _failure_category(result),
             retryable=transient,
         )
-        logger.warning("ai_job_execution_finished", extra={"event": "ai_job_execution_finished", "job_id": str(envelope.job_id), "attempt": failure.attempt, "job_status": failure.status.value, "failure_category": FailureCategory.TRANSIENT_INFRASTRUCTURE.value if transient else _failure_category(result).value, "transition_outcome": "retry" if failure.retry else "failed"})
+        logger.warning("ai_job_execution_finished job_id=%s", envelope.job_id, extra={"event": "ai_job_execution_finished", "job_id": str(envelope.job_id), "attempt": failure.attempt, "job_status": failure.status.value, "failure_category": FailureCategory.TRANSIENT_INFRASTRUCTURE.value if transient else _failure_category(result).value, "transition_outcome": "retry" if failure.retry else "failed"})
         if failure.retry:
             return {"job_id": str(envelope.job_id), "status": failure.status.value, "outcome": "deferred", "retry_after_seconds": str(failure.retry_after_seconds)}
         return {"job_id": str(envelope.job_id), "status": failure.status.value, "outcome": "failed"}
 
-    logger.info("ai_job_execution_finished", extra={"event": "ai_job_execution_finished", "job_id": str(envelope.job_id), "attempt": claim.attempt, "job_status": status, "transition_outcome": outcome if persisted else "stale_attempt"})
+    logger.info("ai_job_execution_finished job_id=%s", envelope.job_id, extra={"event": "ai_job_execution_finished", "job_id": str(envelope.job_id), "attempt": claim.attempt, "job_status": status, "transition_outcome": outcome if persisted else "stale_attempt"})
     return {"job_id": str(envelope.job_id), "status": status, "outcome": outcome if persisted else "stale_attempt"}
 
 

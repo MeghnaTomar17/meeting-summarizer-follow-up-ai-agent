@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 from jose import jwt
-from jose.exceptions import JWTError
+from jose.exceptions import ExpiredSignatureError, JWTError
 
 from shared.schemas.ai_job_envelope import AIProcessingJobEnvelope
 
@@ -16,6 +16,10 @@ _ALGORITHM = "RS256"
 
 class JobAuthorizationError(ValueError):
     """A job authorization is absent, invalid, expired, or improperly bound."""
+
+
+class JobAuthorizationExpired(JobAuthorizationError):
+    """Signature verification identified an expired delivery."""
 
 
 def _validate_private_key(private_key: str) -> None:
@@ -162,6 +166,8 @@ def verify_job_authorization(
             raise JWTError("Invalid authorization subject.")
         UUID(jti)
         return UUID(subject)
+    except ExpiredSignatureError:
+        raise JobAuthorizationExpired("Job authorization is expired.") from None
     except (JWTError, TypeError, ValueError, KeyError):
         raise JobAuthorizationError("Job authorization is invalid.") from None
 

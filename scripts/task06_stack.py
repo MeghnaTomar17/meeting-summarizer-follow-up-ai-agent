@@ -44,7 +44,8 @@ SAFE_EVENTS = re.compile(
     r"(?:title|description|assignee_name|due_date|tasks|followups|subject|body_html|recipients|name|email|other)_"
     r"(?:json_invalid|missing|extra_forbidden|string_too_short|string_too_long|value_error|date_parsing|type|other)|"
     r"ollama_generation_busy|ollama_budget_unverified|ollama_token_parity_drift|ollama_output_reserve_exhausted|"
-    r"ollama_budget_rejected|ModuleNotFoundError|ImportError|ValidationError|TimeoutError|"
+    r"ollama_budget_rejected|transcript_agent_operation_(?:completed|failed)|"
+    r"transcript_work_reconciliation_(?:completed|failed)|ModuleNotFoundError|ImportError|ValidationError|TimeoutError|"
     r"ConnectionRefusedError|MemoryError|ERROR|CRITICAL|status_code=[45]\d\d)\b"
 )
 
@@ -87,7 +88,7 @@ def stores():
     return address
 
 
-async def database(keys, address, starting):
+async def database(keys, address, starting, resume_eligible_work=False):
     conn = await asyncpg.connect(host="127.0.0.1", port=55436, user="task06", database="task06_browser",
                                  password=keys["password"], timeout=5, command_timeout=5)
     try:
@@ -106,7 +107,7 @@ async def database(keys, address, starting):
                 for status, category, count in rows:
                     safe = category if re.fullmatch("[a-z_]{1,64}", category or "") else "-"
                     print(f"  {table}: {status} x{count}, category {safe}")
-                    require(not starting or status not in {"queued", "pending", "running"},
+                    require(not starting or resume_eligible_work or status not in {"queued", "pending", "running"},
                             "Unfinished Task 06 work detected. No consumer started.")
             if not starting:
                 results = await conn.fetch("""
@@ -123,13 +124,13 @@ async def database(keys, address, starting):
         await conn.close()
 
 
-def broker(starting):
+def broker(starting, resume_eligible_work=False):
     with redis.Redis(host="127.0.0.1", port=56379, db=1, socket_timeout=4, socket_connect_timeout=4) as client:
         require(client.ping(), "Redis did not respond")
         queued = sum(client.llen("celery" + suffix) for suffix in ("", "\x06\x163", "\x06\x166", "\x06\x169"))
         unacked = client.hlen("unacked")
         print(f"Redis 56379/1: celery queued {queued}, unacknowledged {unacked}")
-        require(not starting or not (queued or unacked or client.zcard("unacked_index")),
+        require(not starting or resume_eligible_work or not (queued or unacked or client.zcard("unacked_index")),
                 "Existing broker work detected. No consumer started.")
 
 
@@ -201,6 +202,13 @@ def collect(name, process, ready):
     for line in process.stdout:
         if "outbox_dispatcher_ready" in line and name == "dispatcher":
             ready.set()
+        diagnostic = re.search(
+            r"\b(agent_timing op=(?:summary|tasks|decisions|follow_ups|insights) elapsed_ms=\d{1,9} code=[a-z_]{1,40}|"
+            r"agent_provider stage=(?:slot|preflight|chat) timeout_s=\d{1,4}|"
+            r"ai_job_authorization_rejected job_id=[0-9a-f-]{36} reason=(?:expired|invalid)|"
+            r"index_execution_(?:started|finished) job_id=[0-9a-f-]{36}(?: outcome=(?:completed|failed|deferred|no_work|stale_attempt))?)\b", line)
+        if diagnostic:
+            report(f"{name}: {diagnostic.group(1)}")
         metrics = ANSWER_METRICS.findall(line)
         if metrics:
             report(f"{name}: " + " ".join(metrics))
@@ -213,6 +221,20 @@ def collect(name, process, ready):
                 report(f"Answer available RAM {memory():.2f} GiB")
         for match in SAFE_EVENTS.finditer(line):
             event = match.group()
+            if event in {"ai_job_execution_started", "ai_job_execution_finished", "ai_job_execution_failed"}:
+                task_id = re.search(r"\bjob_id=([0-9a-fA-F-]{36})\b", line)
+                if task_id:
+                    event += " job_id=" + task_id.group(1).lower()
+            if event.startswith("transcript_agent_operation_"):
+                for field in ("operation", "duration_ms", "error_code"):
+                    value = re.search(rf"\b{field}=([A-Za-z0-9_.-]{{1,48}})\b", line)
+                    if value:
+                        event += f" {field}={value.group(1)}"
+            if event.startswith("transcript_work_reconciliation_completed"):
+                for field in ("examined", "processing_requeued", "indexing_requeued", "cleanup_requeued", "outbox_events_repaired", "terminalized"):
+                    value = re.search(rf"\b{field}=(\d{{1,4}})\b", line)
+                    if value:
+                        event += f" {field}={value.group(1)}"
             if event.startswith("status_code="):
                 # Whitelist endpoints, never emit identifiers or query strings.
                 for route in ("/summaries/latest", "/processing-status", "/auth/refresh",
@@ -224,7 +246,7 @@ def collect(name, process, ready):
             report(f"{name}: {event}")
 
 
-def supervise(keys):
+def supervise(keys, resume_eligible_work=False):
     require(shutil.which("node") and (ROOT / "frontend/node_modules/vite/bin/vite.js").is_file(),
             "Node or local Vite dependencies missing")
     for port in (*PORTS.values(), 5173):
@@ -249,6 +271,9 @@ def supervise(keys):
         for name in ("meeting", "ai", "search", "worker", "gateway", "frontend", "celery", "dispatcher"):
             require(memory() >= 2, "Less than 2 GiB available during startup. Free memory before retrying.")
             command, cwd, env = launch_spec(name, keys)
+            if name == "dispatcher":
+                env["TRANSCRIPT_WORK_RECONCILIATION_ENABLED"] = "true"
+                env["TASK06_PACE_PUBLICATION"] = "1"
             report("Starting " + name)
             proc = subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     text=True, encoding="utf-8", errors="replace",
@@ -321,7 +346,7 @@ def supervise(keys):
                     report(f"{name}: shutdown unconfirmed, PID {proc.pid}")
 
 
-def run(target):
+def run(target, resume_eligible_work=False):
     starting = target == "start"
     print(f"Available RAM {memory():.2f} GiB", flush=True)
     if not starting:
@@ -343,8 +368,8 @@ def run(target):
     keys = credentials()
     address = stores()
     checks = {
-        "PostgreSQL": lambda: asyncio.run(database(keys, address, starting)),
-        "Redis": lambda: broker(starting),
+        "PostgreSQL": lambda: asyncio.run(database(keys, address, starting, resume_eligible_work)),
+        "Redis": lambda: broker(starting, resume_eligible_work),
         "Qdrant": vectors,
         "Ollama": lambda: models(service_env("ai", keys)),
     }
@@ -360,8 +385,10 @@ def run(target):
             if starting:
                 raise SystemExit("Preflight stopped before launching services.") from None
     if starting:
+        if resume_eligible_work:
+            print("Explicit resume enabled: only current, owner-scoped, never-claimed published work and lifecycle-due retries may proceed; exhausted jobs remain terminal.", flush=True)
         gateway = service_env("gateway", keys)
         require(all(gateway.get(key, "").strip() for key in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET")),
                 "Configure Google OAuth credentials for the Gateway before startup.")
         require(memory() >= 2.5, "Less than 2.5 GiB available. Free RAM before startup.")
-        supervise(keys)
+        supervise(keys, resume_eligible_work=resume_eligible_work)

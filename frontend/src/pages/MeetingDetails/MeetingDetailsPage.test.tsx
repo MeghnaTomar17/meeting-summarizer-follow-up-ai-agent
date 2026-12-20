@@ -16,7 +16,7 @@ vi.mock("../../services/meetingApi", () => ({
 
 const meeting = { id: "meeting-1", title: "Planning", description: null, scheduled_at: null, participants: [], status: "ready" as const, created_at: "2026-10-20T10:00:00Z", updated_at: "2026-10-20T10:00:00Z" };
 const page = { items: [], pagination: { page: 1, page_size: 20, total: 0, total_pages: 0 } };
-function renderPage() { return render(<MemoryRouter initialEntries={["/meetings/meeting-1"]}><Routes><Route path="/meetings/:meetingId" element={<MeetingDetailsPage />} /></Routes></MemoryRouter>); }
+function renderPage(path = "/meetings/meeting-1") { return render(<MemoryRouter initialEntries={[path]}><Routes><Route path="/meetings/:meetingId" element={<MeetingDetailsPage />} /></Routes></MemoryRouter>); }
 
 describe("MeetingDetailsPage", () => {
   beforeEach(() => {
@@ -240,6 +240,19 @@ describe("MeetingDetailsPage", () => {
     renderPage();
     fireEvent.click(await screen.findByRole("tab", { name: "Tasks" }));
     expect(screen.getByRole("status")).toHaveTextContent("Loading tasks");
+  });
+
+  it("shows a meeting-shaped page skeleton while loading a linked meeting task tab", () => {
+    vi.mocked(meetingApi.getById).mockReturnValue(new Promise(() => undefined));
+    const { container } = renderPage("/meetings/meeting-1?tab=Tasks");
+    expect(screen.getByRole("status")).toHaveTextContent("Loading meeting and tasks");
+    expect(screen.getByRole("heading", { name: "Loading meeting" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Meeting library" })).toHaveAttribute("href", "/meetings");
+    expect(container.querySelector(".meeting-detail-loading-header")).toBeInTheDocument();
+    expect(container.querySelector(".meeting-detail-meta-loading")).toBeInTheDocument();
+    expect(container.querySelectorAll(".meeting-detail-tab-skeleton")).toHaveLength(6);
+    expect(container.querySelector(".meeting-detail-panel-loading")).toBeInTheDocument();
+    expect(container.querySelector(".skeleton-panel")).not.toBeInTheDocument();
   });
 
   it("shows and conservatively polls an actual running job status", async () => {

@@ -146,6 +146,66 @@ class AnalyticsServiceTests(unittest.TestCase):
         self.assertEqual(empty.items, [])
         self.assertEqual(empty.pagination.total, 0)
 
+    def test_overview_records_preserve_current_categories_and_completion_event_time(self):
+        service_type = importlib.import_module("app.services.analytics_service").AnalyticsService
+        owner_id = uuid.uuid4()
+        meeting_id, task_id = uuid.uuid4(), uuid.uuid4()
+        completed_at = datetime(2026, 11, 2, 12, tzinfo=timezone.utc)
+        row = (task_id, meeting_id, "Cedar", "Close launch review", "Context", None,
+               "completed", "completed", "done", None, None, "Nora", None,
+               completed_at, None, [], completed_at)
+        repository = SimpleNamespace(get_overview_records=AsyncMock(return_value=([row], 1)))
+        result = asyncio.run(service_type(repository).overview_records(
+            owner_id, category="completed_tasks", page=1, page_size=10))
+        repository.get_overview_records.assert_awaited_once_with(
+            owner_id, category="completed_tasks", offset=0, limit=10)
+        self.assertEqual(result.pagination.total, 1)
+        self.assertEqual(result.items[0].completed_at, completed_at)
+        self.assertEqual(result.items[0].suggested_assignee_name, "Nora")
+        self.assertIsNone(result.items[0].assignee_id)
+
+    def test_overview_drawer_categories_normalize_null_participants_and_preserve_lists(self):
+        service_type = importlib.import_module("app.services.analytics_service").AnalyticsService
+        owner_id, meeting_id = uuid.uuid4(), uuid.uuid4()
+        now = datetime(2026, 11, 2, 12, tzinfo=timezone.utc)
+        for category in ("meetings", "open_tasks", "completed_tasks"):
+            for participants in (None, ["Nora"]):
+                with self.subTest(category=category, participants=participants):
+                    record_id = meeting_id if category == "meetings" else uuid.uuid4()
+                    status = "ready" if category == "meetings" else ("done" if category == "completed_tasks" else "open")
+                    if category == "meetings":
+                        row = (record_id, meeting_id, "Cedar", "Cedar", None, now, "completed", "completed",
+                               status, None, None, None, None, None, None, participants, now)
+                    else:
+                        row = (record_id, meeting_id, "Cedar", "Review launch", "Context", now,
+                               "completed", "completed", status, None, None, "Nora", None,
+                               now if category == "completed_tasks" else None, None, participants, now)
+                    repository = SimpleNamespace(get_overview_records=AsyncMock(return_value=([row], 9)))
+                    result = asyncio.run(service_type(repository).overview_records(
+                        owner_id, category=category, page=2, page_size=7))
+                    repository.get_overview_records.assert_awaited_once_with(
+                        owner_id, category=category, offset=7, limit=7)
+                    self.assertEqual(result.pagination.model_dump(), {
+                        "page": 2, "page_size": 7, "total": 9, "total_pages": 2,
+                    })
+                    self.assertEqual(result.items[0].participants, participants or [])
+                    self.assertEqual(result.items[0].meeting_id, meeting_id)
+                    self.assertEqual(result.items[0].title, "Cedar" if category == "meetings" else "Review launch")
+
+    def test_attention_followups_classifies_uncertain_and_confirmed_without_sent_rows(self):
+        service_type = importlib.import_module("app.services.analytics_service").AnalyticsService
+        from shared.database.models.followup import FollowupStatus as ORMStatus
+        owner_id, meeting_id = uuid.uuid4(), uuid.uuid4()
+        draft = SimpleNamespace(id=uuid.uuid4(), meeting_id=meeting_id, subject="Review", status=ORMStatus.DRAFT,
+                                delivery_attempt=uuid.uuid4(), recipients_confirmed_at=datetime.now(timezone.utc))
+        repository = SimpleNamespace(get_attention_followups=AsyncMock(return_value=([(draft, "Cedar")], 1)))
+        result = asyncio.run(service_type(repository).attention_followups(owner_id, page=1, page_size=5))
+        self.assertEqual(result.pagination.total, 1)
+        self.assertTrue(result.items[0].delivery_uncertain)
+        self.assertTrue(result.items[0].recipients_confirmed)
+        repository.get_attention_followups.assert_awaited_once_with(
+            owner_id, offset=0, limit=5, exclude_ids=None)
+
     def test_upcoming_followup_repository_scopes_owner_status_time_and_page(self):
         _prepare_meeting_imports()
         from app.repositories.analytics_repository import AnalyticsRepository
@@ -175,6 +235,78 @@ class AnalyticsServiceTests(unittest.TestCase):
         self.assertIn("order by followups.scheduled_at asc, followups.id asc", statements[1])
         self.assertIn("limit", statements[1])
         self.assertIn("offset", statements[1])
+
+    def test_overview_record_queries_are_owner_scoped_bounded_and_use_completion_events(self):
+        _prepare_meeting_imports()
+        from app.repositories.analytics_repository import AnalyticsRepository
+        from shared.database.models.task import TaskStatus as ORMTaskStatus
+
+        owner_id = uuid.uuid4()
+        row = (uuid.uuid4(), uuid.uuid4(), "Cedar", "Done", None, None, "completed", "completed",
+               ORMTaskStatus.DONE, None, None, None, None, datetime.now(timezone.utc), None, [], None)
+        session = SimpleNamespace(execute=AsyncMock(side_effect=[_Result(scalar=1), _Result(rows=[row])]))
+        records, total = asyncio.run(AnalyticsRepository(session).get_overview_records(
+            owner_id, category="completed_tasks", offset=10, limit=10))
+        self.assertEqual((records, total), ([row], 1))
+        count_sql, data_sql = [call.args[0].compile() for call in session.execute.await_args_list]
+        self.assertIn(owner_id, count_sql.params.values())
+        self.assertIn("task_completion_events", data_sql.string.lower())
+        self.assertIn("meetings.created_by", data_sql.string.lower())
+        self.assertIn("tasks.status", data_sql.string.lower())
+        self.assertTrue(any(
+            getattr(item, "value", item) == ORMTaskStatus.DONE.value
+            for value in data_sql.params.values()
+            for item in (value if isinstance(value, (list, tuple)) else [value])
+        ))
+        self.assertIn("limit", data_sql.string.lower())
+        self.assertIn("offset", data_sql.string.lower())
+
+    def test_all_drawer_queries_keep_owner_deletion_and_pagination_filters(self):
+        _prepare_meeting_imports()
+        from app.repositories.analytics_repository import AnalyticsRepository
+        from shared.database.models.task import TaskStatus as ORMTaskStatus
+
+        owner_id = uuid.uuid4()
+        now = datetime.now(timezone.utc)
+        rows_by_category = {
+            "meetings": [(uuid.uuid4(), uuid.uuid4(), "Cedar", "Cedar", None, now,
+                          "completed", "completed", "ready", None, None, None, None,
+                          None, None, [], now)],
+            "open_tasks": [(uuid.uuid4(), uuid.uuid4(), "Cedar", "Open", None, now,
+                            "completed", "completed", ORMTaskStatus.OPEN, None, None, None,
+                            None, None, None, [], now)],
+            "completed_tasks": [(uuid.uuid4(), uuid.uuid4(), "Cedar", "Done", None, now,
+                                 "completed", "completed", ORMTaskStatus.DONE, None, None, None,
+                                 None, now, None, [], now)],
+        }
+        for category, rows in rows_by_category.items():
+            with self.subTest(category=category):
+                session = SimpleNamespace(execute=AsyncMock(side_effect=[_Result(scalar=9), _Result(rows=rows)]))
+                asyncio.run(AnalyticsRepository(session).get_overview_records(
+                    owner_id, category=category, offset=7, limit=7))
+                count_sql, data_sql = [call.args[0].compile() for call in session.execute.await_args_list]
+                for statement in (count_sql, data_sql):
+                    self.assertIn(owner_id, statement.params.values())
+                    self.assertIn("meetings.deleted_at IS NULL", statement.string)
+                self.assertIn("LIMIT", data_sql.string)
+                self.assertIn("OFFSET", data_sql.string)
+
+    def test_attention_followup_query_excludes_sent_and_active_ids_and_is_owner_scoped(self):
+        _prepare_meeting_imports()
+        from app.repositories.analytics_repository import AnalyticsRepository
+        from shared.database.models.followup import FollowupStatus as ORMStatus
+        owner_id, active_id = uuid.uuid4(), uuid.uuid4()
+        session = SimpleNamespace(execute=AsyncMock(side_effect=[_Result(scalar=1), _Result(rows=[])]))
+        rows, total = asyncio.run(AnalyticsRepository(session).get_attention_followups(
+            owner_id, offset=0, limit=5, exclude_ids=[active_id]))
+        self.assertEqual((rows, total), ([], 1))
+        count_sql, data_sql = [call.args[0].compile() for call in session.execute.await_args_list]
+        self.assertIn(owner_id, count_sql.params.values())
+        self.assertTrue(any(active_id in value for value in data_sql.params.values() if isinstance(value, list)))
+        self.assertIn("followups.status", data_sql.string.lower())
+        statuses = {getattr(value, "value", value) for key, value in data_sql.params.items() if "status" in key.lower()}
+        self.assertTrue({ORMStatus.DRAFT.value, ORMStatus.FAILED.value}.issubset(statuses))
+        self.assertNotIn(ORMStatus.SENT.value, statuses)
 
     def test_repository_uses_separate_owner_scoped_aggregates_without_fanout(self):
         _prepare_meeting_imports()

@@ -8,6 +8,7 @@ import httpx
 from fastapi import APIRouter, Depends, Request
 from shared.database.session import get_db_session
 from app.services import gmail
+from app.services import active_deliveries
 
 from app.auth.dependencies import get_current_user
 from app.routes.auth import get_authentication_service
@@ -80,9 +81,12 @@ async def send_message(meeting: UUID, draft: UUID, payload: ReviewedMessage, req
     reviewed = payload
     context = dict(user_id=user.id, request_id=_request_id(request))
     attempt = await client.claim_delivery(meeting, draft, reviewed, **context)
+    active_deliveries.start(user.id, meeting, draft)
     try:
         receipt = await deliver(access_token, user.email, reviewed)
         return await client.confirm_delivery(meeting, draft, attempt, receipt, **context)
     except Exception:
         # A timeout may follow a successful provider send. Never replay it.
         raise ServiceUnavailableError("Delivery unconfirmed. Check Gmail Sent before taking any action.") from None
+    finally:
+        active_deliveries.finish(user.id, meeting, draft)

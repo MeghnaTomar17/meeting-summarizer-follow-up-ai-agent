@@ -91,7 +91,8 @@ export default function MeetingDetailsPage() {
   const [meeting, setMeeting] = useState<Meeting | null>(null);
   const [meetingError, setMeetingError] = useState<string | null>(null);
   const [meetingAttempt, setMeetingAttempt] = useState(0);
-  const [activeTab, setActiveTab] = useState<Tab>("Summary");
+  const requestedTab = tabs.find((tab) => tab.toLowerCase() === new URLSearchParams(location.search).get("tab")?.toLowerCase());
+  const [activeTab, setActiveTab] = useState<Tab>(requestedTab ?? "Summary");
   const [sections, setSections] = useState<Partial<Record<Tab, { data?: SectionData; error?: string; loading?: boolean; empty?: boolean }>>>({});
   const [sectionAttempt, setSectionAttempt] = useState(0);
   const [recovering, setRecovering] = useState(false);
@@ -101,6 +102,11 @@ export default function MeetingDetailsPage() {
   const [processingLoading, setProcessingLoading] = useState(true);
   const [statusAttempt, setStatusAttempt] = useState(0);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    const tab = tabs.find((value) => value.toLowerCase() === new URLSearchParams(location.search).get("tab")?.toLowerCase());
+    if (tab) setActiveTab(tab);
+  }, [location.search]);
 
   useEffect(() => {
     let active = true;
@@ -177,7 +183,27 @@ export default function MeetingDetailsPage() {
   return <section className="detail-page" aria-labelledby="meeting-detail-title">
     <Link className="back-link" to="/meetings" state={backState}><span aria-hidden="true">←</span> Meeting library</Link>
     {(location.state as { notice?: string } | null)?.notice && <p role="status">{(location.state as { notice: string }).notice}</p>}
-    {meetingError ? <StatePanel kind="error" title="This meeting couldn’t load" description={meetingError} action={<Button variant="primary" icon={<Icon name="refresh" />} onClick={() => setMeetingAttempt((number) => number + 1)} type="button">Try again</Button>} /> : !meeting ? <div className="skeleton-panel" role="status" aria-busy="true">Loading meeting…</div> : <>
+    {meetingError ? <StatePanel kind="error" title="This meeting couldn’t load" description={meetingError} action={<Button variant="primary" icon={<Icon name="refresh" />} onClick={() => setMeetingAttempt((number) => number + 1)} type="button">Try again</Button>} /> : !meeting ? <div className="meeting-detail-loading" role="status" aria-busy="true">
+      <h1 id="meeting-detail-title" className="sr-only">Loading meeting</h1>
+      <span className="sr-only">Loading meeting and {activeTab.toLowerCase()}…</span>
+      <div className="meeting-detail-loading-visual" aria-hidden="true">
+        <div className="page-header meeting-detail-loading-header">
+          <div className="page-heading-copy"><p className="eyebrow">Meeting workspace</p><span className="meeting-detail-title-skeleton meeting-skeleton-block" /></div>
+          <span className="meeting-detail-status-skeleton meeting-skeleton-block" />
+        </div>
+        <dl className="meeting-quick-meta meeting-detail-meta-loading">
+          <div><dt>Date</dt><dd><span className="meeting-detail-meta-skeleton meeting-skeleton-block" /></dd></div>
+          <div><dt>Participants</dt><dd><span className="meeting-detail-meta-skeleton meeting-skeleton-block" /></dd></div>
+        </dl>
+        <div className="detail-tabs meeting-detail-tabs-loading">
+          {tabs.map((tab) => <span className={`meeting-detail-tab-skeleton meeting-skeleton-block${tab === activeTab ? " is-active" : ""}`} key={tab} />)}
+        </div>
+        <section className="detail-section meeting-detail-panel-loading">
+          <div className="detail-section-heading"><div><p className="eyebrow">Meeting record</p><h2>{activeTab === "Summary" ? "AI summary" : activeTab === "Follow-up" ? "Follow-up drafts" : activeTab}</h2></div></div>
+          <div className="meeting-detail-content-skeleton"><span className="meeting-detail-content-line meeting-skeleton-block" /><span className="meeting-detail-content-line meeting-skeleton-block" /><span className="meeting-detail-content-line meeting-skeleton-block" /></div>
+        </section>
+      </div>
+    </div> : <>
       <PageHeader eyebrow="Meeting workspace" title={meeting.title} titleId="meeting-detail-title" action={processing?.status === "partial" ? <StatusBadge status="partial" label="Needs attention" /> : <StatusBadge status={meeting.status} />} />
 
       <dl className="meeting-quick-meta" aria-label="Meeting details">

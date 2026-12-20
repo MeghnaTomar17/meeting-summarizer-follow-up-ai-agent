@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from uuid import UUID
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +27,8 @@ from shared.schemas.analytics import (
     SpeakerParticipationResponse,
     TaskCompletionTrendsResponse,
     UpcomingFollowupsResponse,
+    OverviewRecordsResponse,
+    AttentionFollowupsResponse,
 )
 from shared.schemas.pagination import PaginationParams
 
@@ -36,6 +39,20 @@ async def get_analytics_service(
     session: AsyncSession = Depends(get_db_session),
 ) -> AnalyticsService:
     return AnalyticsService(AnalyticsRepository(session))
+
+
+@router.get("/overview-records/{category}", response_model=OverviewRecordsResponse)
+async def overview_records(category: Literal["meetings", "open_tasks", "completed_tasks", "decisions"], pagination: PaginationParams = Depends(),
+    owner_id: UUID = Depends(get_authenticated_user_id), service: AnalyticsService = Depends(get_analytics_service)) -> OverviewRecordsResponse:
+    """Return bounded owner-scoped rows backing one Overview metric."""
+    return await service.overview_records(owner_id, category=category, page=pagination.page, page_size=pagination.page_size)
+
+
+@router.get("/followups-requiring-attention", response_model=AttentionFollowupsResponse)
+async def followups_requiring_attention(pagination: PaginationParams = Depends(),
+    exclude_ids: list[UUID] = Query(default=[], max_length=50), owner_id: UUID = Depends(get_authenticated_user_id), service: AnalyticsService = Depends(get_analytics_service)) -> AttentionFollowupsResponse:
+    """Return bounded owner-scoped follow-ups requiring review or resolution."""
+    return await service.attention_followups(owner_id, page=pagination.page, page_size=pagination.page_size, exclude_ids=exclude_ids)
 
 
 @router.get("/overview", response_model=AnalyticsOverviewResponse)

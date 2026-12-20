@@ -103,7 +103,7 @@ class OllamaProviderTestCase(unittest.IsolatedAsyncioTestCase):
             async with self.provider_module.local_generation_slot(True):
                 pass
 
-    def test_local_launcher_bounds_answer_timeout_without_changing_workers(self):
+    def test_local_launcher_sets_independent_worker_and_answer_timeouts(self):
         import os
         if os.name != "nt":
             self.skipTest("Windows launcher")
@@ -112,9 +112,16 @@ class OllamaProviderTestCase(unittest.IsolatedAsyncioTestCase):
         keys = defaultdict(lambda: "synthetic")
         with patch.object(task06, "local_env", side_effect=lambda: {}):
             env = task06.service_env("ai", keys)
-            self.assertEqual(env["OLLAMA_TIMEOUT_SECONDS"], "90")
-            self.assertLess(90, int(env["AI_SERVICE_TIMEOUT_SECONDS"]))
-            self.assertNotIn("OLLAMA_TIMEOUT_SECONDS", task06.service_env("celery", keys))
+            self.assertEqual(env["OLLAMA_TIMEOUT_SECONDS"], "180")
+            self.assertEqual(env["ANSWER_DEADLINE_SECONDS"], "720")
+            worker = task06.service_env("celery", keys)
+            self.assertEqual(worker["OLLAMA_TIMEOUT_SECONDS"], "180")
+            self.assertEqual([int(worker[key]) for key in (
+                "PROCESSING_DEADLINE_SECONDS", "CELERY_TASK_TIME_LIMIT_SECONDS",
+                "PROCESSING_JOB_LEASE_SECONDS", "CELERY_VISIBILITY_TIMEOUT_SECONDS")],
+                [1800, 2100, 2400, 3600])
+            self.assertEqual(worker["INDEX_REQUEST_TIMEOUT_SECONDS"], "300")
+            self.assertEqual(task06.service_env("search", keys)["EMBEDDING_TIMEOUT_SECONDS"], "120")
 
     async def test_answer_render_context_and_sanitized_counters(self):
         from llm.ollama_runtime import OllamaRuntime
@@ -147,6 +154,27 @@ class OllamaProviderTestCase(unittest.IsolatedAsyncioTestCase):
                        "answer_eval_count=2", "answer_timeout_s=90", "answer_slot_ms="):
             self.assertIn(metric, str(logs.output))
         self.assertNotIn("private", str(logs.output))
+
+    async def test_worker_budget_allows_a_simulated_45_second_chat(self):
+        def handler(request):
+            read_budget = request.extensions["timeout"]["read"]
+            if read_budget < 45:
+                raise httpx.ReadTimeout("simulated slow generation")
+            return httpx.Response(200, json={"model": "llama3.2:3b", "done": True,
+                                             "message": {"content": "synthetic"}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            for seconds in (30, 180):
+                provider = self.provider_module.OllamaModelProvider(
+                    base_url="http://ollama.test", model="llama3.2:3b", client=client,
+                    timeout_seconds=seconds)
+                assessment = self._verified_assessment(provider, self.request)
+                with patch.object(provider._budget_service, "require_verified_fit", return_value=assessment):
+                    if seconds == 30:
+                        with self.assertRaises(self.errors.ModelTimeoutError):
+                            await provider.generate(self.request)
+                    else:
+                        self.assertEqual((await provider.generate(self.request)).content, "synthetic")
 
     async def test_chat_request_preserves_messages_schema_and_enforced_limits(self) -> None:
         captured = []

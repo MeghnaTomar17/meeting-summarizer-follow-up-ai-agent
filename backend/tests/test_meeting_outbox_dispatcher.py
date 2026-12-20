@@ -46,6 +46,19 @@ class MeetingOutboxDispatcherTests(unittest.TestCase):
             batch_size=batch_size,
         )
 
+    def test_local_capacity_defers_for_visible_or_reserved_deliveries(self):
+        from unittest.mock import MagicMock
+        module = importlib.import_module("app.outbox_dispatcher")
+        broker = MagicMock()
+        pipe = MagicMock()
+        broker.pipeline.return_value.__aenter__.return_value = pipe
+        for index in range(7):
+            counts = [int(i == index) for i in range(6)]
+            pipe.execute = AsyncMock(return_value=counts)
+            self.assertEqual(_drive(module._local_delivery_in_flight(broker)), any(counts))
+        self.assertEqual(pipe.llen.call_count, 28)
+        pipe.hlen.assert_called_with("unacked")
+
     def test_pending_event_is_discovered_through_existing_one_shot_runtime(self):
         calls = []
 
@@ -184,17 +197,51 @@ class MeetingOutboxDispatcherTests(unittest.TestCase):
         shutdown.assert_awaited_once()
         self.assertEqual(len(calls), 1)
 
+    def test_periodic_reconciliation_continues_after_empty_pass(self):
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+        module = importlib.import_module("app.outbox_dispatcher")
+        now = datetime.now(timezone.utc)
+        stop = asyncio.Event()
+        calls = []
+
+        async def reconcile(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 2:
+                stop.set()
+            return SimpleNamespace(examined=0)
+
+        settings = SimpleNamespace(
+            transcript_work_reconciliation_enabled=True,
+            transcript_work_reconciliation_grace_seconds=1800,
+            transcript_work_reconciliation_interval_seconds=0.001,
+            outbox_dispatch_poll_interval_seconds=1, outbox_dispatch_batch_size=10,
+        )
+        with patch.object(module, "startup_database", AsyncMock()), patch.object(
+            module, "shutdown_database", AsyncMock()
+        ), patch.object(module, "get_session_factory", return_value=object()), patch.object(
+            module, "TranscriptWorkReconciliationService", return_value=SimpleNamespace(run_once=reconcile)
+        ), patch.object(module, "_utc_now", return_value=now):
+            _drive(module.run_outbox_dispatcher(
+                settings=settings, stop_event=stop,
+                dispatch_once=AsyncMock(return_value=self.result(self.status.NO_WORK))))
+        self.assertEqual(calls, [dict(batch_size=10, published_before=now - timedelta(seconds=1800))] * 2)
+
     def test_dispatcher_settings_are_bounded(self):
         from app.config.settings import MeetingSettings
 
         defaults = MeetingSettings(_env_file=None)
         self.assertEqual(defaults.outbox_dispatch_poll_interval_seconds, 5)
         self.assertEqual(defaults.outbox_dispatch_batch_size, 10)
+        self.assertFalse(defaults.transcript_work_reconciliation_enabled)
+        self.assertEqual(defaults.transcript_work_reconciliation_grace_seconds, 1800)
         for kwargs in (
             {"outbox_dispatch_poll_interval_seconds": 0},
             {"outbox_dispatch_poll_interval_seconds": 301},
             {"outbox_dispatch_batch_size": 0},
             {"outbox_dispatch_batch_size": 101},
+            {"transcript_work_reconciliation_interval_seconds": 301},
+            {"transcript_work_reconciliation_grace_seconds": 899},
         ):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 MeetingSettings(_env_file=None, **kwargs)

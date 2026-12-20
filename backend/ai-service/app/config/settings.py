@@ -48,6 +48,7 @@ class AISettings(SharedSettings):
     ollama_base_url: str = "http://localhost:11434"
     # Local CPU generation of a full structured answer routinely takes minutes;
     # keep this below CELERY_TASK_TIME_LIMIT_SECONDS.
+    answer_deadline_seconds: int = Field(default=110, ge=1, le=1800)
     ollama_timeout_seconds: float = Field(default=300.0, gt=0)
     # Token-budget policy (see docs/architecture/model-context-budgeting.md).
     # AI_CONTEXT_TOKENS is sent to Ollama as num_ctx on every request, so the

@@ -25,7 +25,10 @@ class WorkerSettings(SharedSettings):
     celery_broker_connection_timeout: float = Field(default=5.0, gt=0, le=60)
     celery_broker_socket_connect_timeout: float = Field(default=5.0, gt=0, le=60)
     celery_broker_socket_timeout: float = Field(default=10.0, gt=0, le=120)
-    celery_task_time_limit_seconds: int = Field(default=900, ge=30, le=1800)
+    processing_deadline_seconds: int = Field(default=780, ge=1, le=3600)
+    index_request_timeout_seconds: float = Field(default=60, gt=0, le=300)
+    celery_visibility_timeout_seconds: int | None = Field(default=None, ge=60, le=86400)
+    celery_task_time_limit_seconds: int = Field(default=900, ge=30, le=3600)
     celery_task_serializer: Literal["json"] = "json"
     celery_result_serializer: Literal["json"] = "json"
     celery_accept_content: tuple[Literal["json"], ...] = ("json",)

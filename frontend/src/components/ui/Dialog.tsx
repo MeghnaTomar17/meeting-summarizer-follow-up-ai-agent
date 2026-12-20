@@ -6,7 +6,7 @@ export function Dialog({ title, onDismiss, children, variant = "confirm" }: {
   title: string;
   onDismiss: () => void;
   children: ReactNode;
-  variant?: "drawer" | "palette" | "confirm";
+  variant?: "drawer" | "overview-drawer" | "palette" | "confirm";
 }) {
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);

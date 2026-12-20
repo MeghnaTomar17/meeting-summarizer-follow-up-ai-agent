@@ -276,11 +276,13 @@ class ProcessingResultPersistenceTests(unittest.TestCase):
             background_job_issuer="ai-service",
             background_job_audience="mannerai-worker",
             background_job_authorization_max_age_seconds=120,
+            processing_deadline_seconds=1800,
         )
         with patch.object(worker_runtime, "_load_service_types", return_value=service_types), patch.object(
             worker_runtime, "PostgresJobLifecycle", return_value=object()
         ) as lifecycle_factory:
-            worker_runtime.create_worker_job_runtime(settings)
+            runtime = worker_runtime.create_worker_job_runtime(settings)
+            self.assertEqual(runtime.processing_deadline_seconds, 1800)
         self.assertIs(
             lifecycle_factory.call_args.kwargs["completed_result_persister"],
             persister,

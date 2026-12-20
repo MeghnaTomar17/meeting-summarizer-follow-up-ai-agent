@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 
+from shared.jobs import processing_deadline
 from app.contracts import ModelRequest, ModelResponse
 from llm.errors import (
     MalformedModelOutputError,
@@ -55,7 +56,7 @@ async def local_generation_slot(interactive: bool):
                 msvcrt.locking(slot.fileno(), msvcrt.LK_NBLCK, 1)
                 break
             except OSError:
-                if interactive or asyncio.get_running_loop().time() >= deadline:
+                if (interactive and os.environ.get("TASK06_WAIT_FOR_GENERATION_SLOT") != "1") or asyncio.get_running_loop().time() >= deadline:
                     logger.warning("ollama_generation_busy")
                     raise ModelProviderUnavailableError() from None
                 await asyncio.sleep(0.25)
@@ -123,16 +124,30 @@ class OllamaModelProvider(ModelProvider):
         """Require a verified budget, then submit the complete structured chat."""
         interactive = request.budget_scope == "cross_meeting_answer"
         started = monotonic()
+        if not interactive:
+            logger.info("agent_provider stage=slot timeout_s=%d", self._remaining_limit(300))
         async with local_generation_slot(interactive):
             if interactive:
                 logger.info("answer_slot_ms=%d", (monotonic() - started) * 1000)
             return await self._generate_verified(request)
+
+    @staticmethod
+    def _remaining_limit(limit: float) -> float:
+        end = processing_deadline.deadline.get()
+        if end is None:
+            return limit
+        remaining = end - 1 - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise ModelTimeoutError()
+        return min(limit, remaining)
 
     async def _generate_verified(self, request: ModelRequest) -> ModelResponse:
         interactive = request.budget_scope == "cross_meeting_answer"
         started = monotonic()
         if interactive:
             logger.info("answer_stage_preflight answer_timeout_s=%d", self._timeout_seconds)
+        else:
+            logger.info("agent_provider stage=preflight timeout_s=%d", self._remaining_limit(self._timeout_seconds))
         assessment, metadata = await self._require_verified_budget(request)
         self._validate_assessment(assessment, request, metadata)
         if interactive:
@@ -148,11 +163,14 @@ class OllamaModelProvider(ModelProvider):
         )
 
         started = monotonic()
+        chat_limit = self._remaining_limit(self._timeout_seconds)
         if interactive:
             logger.info("answer_stage_chat")
+        else:
+            logger.info("agent_provider stage=chat timeout_s=%d", chat_limit)
         try:
             response = await self._get_client().post(
-                f"{self._base_url}/api/chat", json=payload
+                f"{self._base_url}/api/chat", json=payload, timeout=chat_limit
             )
         except httpx.TimeoutException as exc:
             if interactive:

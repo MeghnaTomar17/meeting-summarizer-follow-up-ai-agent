@@ -272,3 +272,5 @@ class AuthenticationRouteTestCase(unittest.TestCase):
             send.assert_awaited_once()
             meeting.claim_delivery.assert_awaited_once()
             meeting.confirm_delivery.assert_not_called()
+            from app.services import active_deliveries
+            self.assertEqual(active_deliveries.for_owner(user.id), set())

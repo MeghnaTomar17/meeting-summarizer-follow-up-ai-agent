@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import signal
 import sys
 from datetime import datetime, timedelta, timezone
@@ -15,18 +16,31 @@ from typing import Awaitable, Callable
 
 from app.config.settings import MeetingSettings, get_settings
 from app.database import shutdown_database, startup_database
+from app.services.transcript_work_reconciliation import TranscriptWorkReconciliationService
 from app.services.job_outbox_dispatcher import OutboxPollingDispatcher
 from app.services.job_outbox_runtime import (
     OneShotOutboxResult,
+    OneShotOutboxStatus,
     create_one_shot_outbox_runtime,
 )
 from shared.middleware.request_logging import resolve_request_id
+from shared.database.session import get_session_factory
 
 logger = logging.getLogger("meeting.outbox_dispatcher")
 
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+async def _local_delivery_in_flight(broker) -> bool:
+    # Task 06 has one dispatcher, one late-ack solo consumer and Kombu default priorities.
+    async with broker.pipeline(transaction=True) as pipe:
+        for suffix in ("", "\x06\x163", "\x06\x166", "\x06\x169"):
+            pipe.llen("celery" + suffix)
+        pipe.hlen("unacked")
+        pipe.zcard("unacked_index")
+        return any(await pipe.execute())
 
 
 async def _dispatch_one(settings: MeetingSettings) -> OneShotOutboxResult:
@@ -87,6 +101,7 @@ async def run_outbox_dispatcher(
     """Initialize DB resources, run polling, then always dispose the engine."""
     settings = settings or get_settings()
     install_signal_handlers = stop_event is None
+    broker = None
     primary_error: BaseException | None = None
     remove_handlers: Callable[[], None] = lambda: None
     try:
@@ -95,11 +110,17 @@ async def run_outbox_dispatcher(
         stop_event = stop_event or asyncio.Event()
         if install_signal_handlers:
             remove_handlers = _install_shutdown_handlers(loop, stop_event)
+        if os.environ.get("TASK06_PACE_PUBLICATION") == "1":
+            from redis.asyncio import Redis
+            broker = Redis.from_url("redis://127.0.0.1:56379/1", socket_timeout=3)
         ready = False
 
         async def callback() -> OneShotOutboxResult:
             nonlocal ready
-            result = await (dispatch_once() if dispatch_once else _dispatch_one(settings))
+            if broker is not None and await _local_delivery_in_flight(broker):
+                result = OneShotOutboxResult(OneShotOutboxStatus.NO_WORK)
+            else:
+                result = await (dispatch_once() if dispatch_once else _dispatch_one(settings))
             if not ready:
                 logger.info("outbox_dispatcher_ready")
                 ready = True
@@ -107,16 +128,65 @@ async def run_outbox_dispatcher(
         dispatcher = OutboxPollingDispatcher(
             dispatch_once=callback,
             poll_interval_seconds=settings.outbox_dispatch_poll_interval_seconds,
-            batch_size=settings.outbox_dispatch_batch_size,
+            batch_size=1 if broker is not None else settings.outbox_dispatch_batch_size,
         )
-        await dispatcher.run(stop_event=stop_event)
+        if getattr(settings, "transcript_work_reconciliation_enabled", False):
+            sessions = get_session_factory()
+            if sessions is None:
+                raise RuntimeError("Meeting Service database session factory is unavailable.")
+            reconciler = TranscriptWorkReconciliationService(sessions)
+
+            async def reconcile_stale_work() -> None:
+                while not stop_event.is_set():
+                    cutoff = _utc_now() - timedelta(
+                        seconds=settings.transcript_work_reconciliation_grace_seconds
+                    )
+                    try:
+                        result = await reconciler.run_once(
+                            batch_size=settings.outbox_dispatch_batch_size,
+                            published_before=cutoff,
+                        )
+                        if result.examined:
+                            logger.info(
+                                "transcript_work_reconciliation_completed",
+                                extra={
+                                    "examined": result.examined,
+                                    "processing_requeued": result.processing_requeued,
+                                    "indexing_requeued": result.indexing_requeued,
+                                    "cleanup_requeued": result.cleanup_requeued,
+                                    "outbox_events_repaired": result.outbox_events_repaired,
+                                    "terminalized": result.terminalized,
+                                },
+                            )
+                    except Exception as error:
+                        logger.error(
+                            "transcript_work_reconciliation_failed",
+                            extra={"error_type": type(error).__name__},
+                        )
+                    try:
+                        await asyncio.wait_for(
+                            stop_event.wait(),
+                            timeout=settings.transcript_work_reconciliation_interval_seconds,
+                        )
+                    except TimeoutError:
+                        continue
+
+            await asyncio.gather(
+                dispatcher.run(stop_event=stop_event), reconcile_stale_work()
+            )
+        else:
+            await dispatcher.run(stop_event=stop_event)
     except BaseException as error:
         primary_error = error
         raise
     finally:
         remove_handlers()
         try:
-            await shutdown_database()
+            try:
+                if broker is not None:
+                    await broker.aclose()
+            finally:
+                await shutdown_database()
         except BaseException as cleanup_error:
             if primary_error is None:
                 raise

@@ -25,6 +25,7 @@ from shared.schemas.transcript_indexing_job import (
     TranscriptIndexingJobEnvelope,
     transcript_indexing_event_id,
 )
+from shared.schemas.ai_job_envelope import AIProcessingJobEnvelope
 
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -210,7 +211,7 @@ class TranscriptWorkReconciliationRepositoryTests(unittest.TestCase):
         _drive(self.repository.reconcile_once(now=self.now, batch_size=10))
         self.assertEqual(event.status, "published")
         self.session.reset_mock()
-        self.session.execute = AsyncMock(side_effect=[self._result([(job, event)]), self._result()])
+        self.session.execute = AsyncMock(side_effect=[self._result(), self._result([(job, event)]), self._result()])
         result = _drive(self.repository.reconcile_once(
             now=self.now,
             batch_size=10,
@@ -218,6 +219,70 @@ class TranscriptWorkReconciliationRepositoryTests(unittest.TestCase):
         ))
         self.assertEqual(result.indexing_requeued, 1)
         self.assertEqual(event.status, "pending")
+
+    def test_stale_unclaimed_processing_reopens_only_same_published_identity(self):
+        owner_id, meeting_id, transcript_id, job_id = (uuid4() for _ in range(4))
+        job = SimpleNamespace(
+            job_id=job_id, meeting_id=meeting_id, transcript_id=transcript_id,
+            owner_id=owner_id, requested_operations=["summary", "tasks"],
+            status="queued", attempt_count=0, max_attempts=3,
+            started_at=None, last_attempt_at=None, next_attempt_at=None,
+            lease_token=None, lease_expires_at=None, created_at=self.now - timedelta(hours=1),
+        )
+        envelope = AIProcessingJobEnvelope(
+            job_id=job_id, meeting_id=meeting_id, transcript_id=transcript_id,
+            requested_operations=job.requested_operations,
+        )
+        event = SimpleNamespace(
+            job_id=job_id, processing_job_id=job_id, transcript_index_job_id=None,
+            cleanup_job_id=None, owner_id=owner_id, event_type="ai.processing.requested.v1",
+            payload=envelope.model_dump(mode="json"), status="published",
+            published_at=self.now - timedelta(hours=1), available_at=self.now - timedelta(hours=1),
+            lock_token=None, locked_until=None, last_error_category=None, last_error_message=None,
+        )
+        self.session.execute.side_effect = [self._result([(job, event)]), self._result(), self._result()]
+        result = _drive(self.repository.reconcile_once(
+            now=self.now, batch_size=5, published_before=self.now - timedelta(minutes=30)
+        ))
+        self.assertEqual(result.processing_requeued, 1)
+        self.assertEqual(result.outbox_events_repaired, 1)
+        self.assertEqual(event.status, "pending")
+        self.assertIsNone(event.published_at)
+        self.assertEqual(job.attempt_count, 0)
+        statement = self.session.execute.await_args_list[0].args[0]
+        sql = str(statement.compile(dialect=postgresql.dialect())).lower()
+        self.assertIn("meetings.deleted_at is null", sql)
+        self.assertIn("max(transcripts.revision_number)", sql)
+        self.assertIn("skip locked", sql)
+        self.assertIn("attempt_count", sql)
+        self.assertIn("published_at", sql)
+
+    def test_processing_event_identity_mismatch_fails_closed(self):
+        job, event = self._processing_candidate()
+        event.owner_id = uuid4()
+        with self.assertRaises(ValueError):
+            self.module.TranscriptWorkReconciliationRepository._ensure_processing_event(
+                job, event, self.now
+            )
+
+    def _processing_candidate(self):
+        owner_id, meeting_id, transcript_id, job_id = (uuid4() for _ in range(4))
+        job = SimpleNamespace(
+            job_id=job_id, meeting_id=meeting_id, transcript_id=transcript_id,
+            owner_id=owner_id, requested_operations=["summary"],
+        )
+        envelope = AIProcessingJobEnvelope(
+            job_id=job_id, meeting_id=meeting_id, transcript_id=transcript_id,
+            requested_operations=job.requested_operations,
+        )
+        event = SimpleNamespace(
+            job_id=job_id, processing_job_id=job_id, transcript_index_job_id=None,
+            cleanup_job_id=None, owner_id=owner_id, event_type="ai.processing.requested.v1",
+            payload=envelope.model_dump(mode="json"), status="published",
+            published_at=self.now, available_at=self.now, lock_token=None, locked_until=None,
+            last_error_category=None, last_error_message=None,
+        )
+        return job, event
 
     def test_max_attempt_terminal_job_is_marked_failed_not_requeued(self):
         job, event = self._cleanup_candidate(status="running")
@@ -332,7 +397,7 @@ class TranscriptWorkReconciliationRepositoryTests(unittest.TestCase):
         self.assertEqual(self.session.flush.await_count, 1)
 
     def test_terminal_failure_and_stale_source_exclusions_are_in_candidate_sql(self):
-        self.session.execute.side_effect = [self._result(), self._result()]
+        self.session.execute.side_effect = [self._result(), self._result(), self._result()]
         _drive(self.repository.reconcile_once(
             now=self.now,
             batch_size=10,
@@ -344,8 +409,15 @@ class TranscriptWorkReconciliationRepositoryTests(unittest.TestCase):
             self.assertIn("status", sql)
             self.assertIn("published_at", sql)
             self.assertIn("skip locked", sql)
-            self.assertIn("pending", compiled.params.values())
-            self.assertIn("running", compiled.params.values())
+            if "processing_jobs" not in sql:
+                self.assertIn("pending", compiled.params.values())
+                self.assertIn("running", compiled.params.values())
+            else:
+                self.assertIn("queued", compiled.params.values())
+                self.assertIn("transient_infrastructure", compiled.params.values())
+                self.assertIn("processing_jobs.lease_expires_at <=", sql)
+                self.assertIn("processing_jobs.attempt_count < processing_jobs.max_attempts", sql)
+                self.assertNotIn("failed", compiled.params.values())
             self.assertNotIn("failed", compiled.params.values())
         index_sql = str(
             self.session.execute.await_args_list[0].args[0].compile(

@@ -39,8 +39,16 @@ describe("MeetingsPage", () => {
 
   it("shows a loading state while the request is pending", () => {
     vi.mocked(meetingApi.list).mockReturnValue(new Promise(() => undefined));
-    render(<MemoryRouter><MeetingsPage /></MemoryRouter>);
+    const { container } = render(<MemoryRouter><MeetingsPage /></MemoryRouter>);
     expect(screen.getByRole("status")).toHaveTextContent("Loading meetings");
+    expect(screen.getByRole("heading", { name: "Meetings" })).toBeInTheDocument();
+    expect(screen.getByText("A searchable record of your conversations and the work they set in motion.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled();
+    expect(screen.getByRole("searchbox", { name: "Search meeting titles on this page" })).toBeDisabled();
+    expect(screen.getByLabelText("Processing")).toBeDisabled();
+    expect(container.querySelectorAll(".meeting-library-skeleton-row")).toHaveLength(3);
+    expect(container.querySelector(".meeting-action-skeleton")).toBeInTheDocument();
+    expect(container.querySelector(".meeting-library-count")).not.toBeInTheDocument();
   });
 
   it("shows an error and retries the request", async () => {

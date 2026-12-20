@@ -135,7 +135,7 @@ class TranscriptIndexingWorkerRuntime:
             try:
                 async with self._client_factory(
                     base_url=self._settings.search_service_url,
-                    timeout=60.0,
+                    timeout=getattr(self._settings, "index_request_timeout_seconds", 60.0),
                 ) as client:
                     response = await client.post(
                         "/search/internal/transcript-indexing/jobs",

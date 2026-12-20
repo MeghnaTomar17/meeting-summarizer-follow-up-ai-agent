@@ -50,6 +50,8 @@ class GatewayAnalyticsTests(unittest.TestCase):
         self.meeting_client.get_task_completion_trends = AsyncMock()
         self.meeting_client.get_speaker_participation = AsyncMock()
         self.meeting_client.get_upcoming_followups = AsyncMock()
+        self.meeting_client.get_overview_records = AsyncMock()
+        self.meeting_client.get_attention_followups = AsyncMock()
         self.app.dependency_overrides[self.route.get_meeting_client] = lambda: self.meeting_client
         self.app.dependency_overrides[self.auth.get_current_user] = lambda: self.user
         self.client = TestClient(self.app, raise_server_exceptions=False)
@@ -118,6 +120,57 @@ class GatewayAnalyticsTests(unittest.TestCase):
         )
         self.assertEqual(self.meeting_client.get_upcoming_followups.await_count, 1)
 
+    def test_overview_records_and_attention_followups_are_owner_scoped_and_paginated(self):
+        from shared.schemas.analytics import OverviewRecordsResponse, AttentionFollowupsResponse
+        self.meeting_client.get_overview_records.return_value = OverviewRecordsResponse(
+            items=[], pagination={"page": 2, "page_size": 7, "total": 9, "total_pages": 2})
+        for category in ("meetings", "open_tasks", "completed_tasks"):
+            request_id = f"records-{category}"
+            response = self.client.get(
+                f"/api/v1/analytics/overview-records/{category}?page=2&page_size=7&owner_id=" + str(uuid.uuid4()),
+                headers={"X-Request-ID": request_id},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.meeting_client.get_overview_records.assert_any_await(
+                category=category, page=2, page_size=7, user_id=self.user.id, request_id=request_id)
+        self.assertEqual(self.meeting_client.get_overview_records.await_count, 3)
+
+        from app.services import active_deliveries
+        meeting_id, followup_id = uuid.uuid4(), uuid.uuid4()
+        active_deliveries.start(self.user.id, meeting_id, followup_id)
+        try:
+            self.meeting_client.get_attention_followups.return_value = AttentionFollowupsResponse(
+                items=[], pagination={"page": 1, "page_size": 5, "total": 0, "total_pages": 0})
+            response = self.client.get("/api/v1/analytics/followups-requiring-attention?page=1&page_size=5", headers={"X-Request-ID": "attention-1"})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.meeting_client.get_attention_followups.assert_awaited_once_with(
+                page=1, page_size=5, user_id=self.user.id, request_id="attention-1", exclude_ids=[followup_id])
+        finally:
+            active_deliveries.finish(self.user.id, meeting_id, followup_id)
+
+    def test_attention_route_rechecks_active_delivery_state_during_fetch(self):
+        from shared.schemas.analytics import AttentionFollowupsResponse
+        from app.services import active_deliveries
+        meeting_id, followup_id = uuid.uuid4(), uuid.uuid4()
+        calls = []
+
+        async def return_page(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                active_deliveries.start(self.user.id, meeting_id, followup_id)
+            return AttentionFollowupsResponse(items=[], pagination={
+                "page": 1, "page_size": 5, "total": 0, "total_pages": 0})
+
+        self.meeting_client.get_attention_followups.side_effect = return_page
+        try:
+            response = self.client.get("/api/v1/analytics/followups-requiring-attention")
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0]["exclude_ids"], [])
+            self.assertEqual(calls[1]["exclude_ids"], [followup_id])
+        finally:
+            active_deliveries.finish(self.user.id, meeting_id, followup_id)
+
     def test_openapi_exposes_mounted_overview_endpoint(self):
         schema = self.app.openapi()
         self.assertIn("/api/v1/analytics/overview", schema["paths"])
@@ -126,6 +179,8 @@ class GatewayAnalyticsTests(unittest.TestCase):
         self.assertIn("/api/v1/analytics/task-completion-trends", schema["paths"])
         self.assertIn("/api/v1/analytics/speaker-participation", schema["paths"])
         self.assertIn("/api/v1/analytics/upcoming-followups", schema["paths"])
+        self.assertIn("/api/v1/analytics/overview-records/{category}", schema["paths"])
+        self.assertIn("/api/v1/analytics/followups-requiring-attention", schema["paths"])
 
     def test_trends_route_forwards_owner_bounds_and_request_id(self):
         from shared.schemas.analytics import AnalyticsTrendsResponse
