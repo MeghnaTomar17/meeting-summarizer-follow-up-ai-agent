@@ -8,7 +8,7 @@ import unittest
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -148,6 +148,62 @@ class MeetingRouteTestCase(unittest.TestCase):
         self.assertEqual(self.client.get("/meetings/owned").status_code, 401)
         self.service.list_owned_meetings.assert_not_awaited()
         self.service.get_meeting.assert_not_called()
+
+    def test_future_occurrence_rejected_before_create_submission_or_edit(self):
+        now = datetime(2026, 12, 20, 0, 30, tzinfo=timezone.utc)
+        with patch("shared.schemas.meeting._utc_now", return_value=now):
+            for stamp in ("2026-12-19T16:30:00.001-08:00", "2026-12-20T16:00:00-08:00"):
+                fields = {"scheduled_at": stamp, "timezone_name": "America/Los_Angeles"}
+                meeting = {**self._meeting_payload(), **fields}
+                for response in (
+                    self.client.post("/meetings", json=meeting),
+                    self.client.patch(f"/meetings/{uuid.uuid4()}", json=fields),
+                    self.client.post("/meetings/submit", headers={"Idempotency-Key": "future-1"}, json={
+                        "meeting": meeting, "transcript": {"language": "en", "segments": [{"index": 0, "text": "Notes"}]},
+                        "requested_operations": ["summary"],
+                    }),
+                ):
+                    self.assertEqual(response.status_code, 422, response.text)
+                    error = response.json()["error"]["details"][0]
+                    self.assertTrue(error["field"].endswith("scheduled_at"))
+                    self.assertEqual(error["type"], "future_meeting")
+                    self.assertEqual(error["message"], "Meeting date and time cannot be in the future.")
+        self.service.create_meeting.assert_not_called()
+        self.service.submit_meeting.assert_not_called()
+        self.service.update_meeting.assert_not_called()
+
+    def test_occurrence_accepts_past_and_equal_instants_on_create_and_edit(self):
+        self.service.update_meeting.return_value = self.service.create_meeting.return_value = self._meeting_public()
+        now = datetime(2026, 12, 20, 0, 30, tzinfo=timezone.utc)
+        with patch("shared.schemas.meeting._utc_now", return_value=now):
+            for stamp in ("2026-12-19T23:59:00+05:30", "2026-12-20T05:59:00+05:30", "2026-12-20T06:00:00+05:30"):
+                fields = {"scheduled_at": stamp, "timezone_name": "Asia/Kolkata"}
+                self.assertEqual(self.client.post("/meetings", json={**self._meeting_payload(), **fields}).status_code, 201)
+                self.assertEqual(self.client.patch(f"/meetings/{uuid.uuid4()}", json=fields).status_code, 200)
+                self.assertEqual(self.service.update_meeting.await_args.args[1].scheduled_at, datetime.fromisoformat(stamp))
+
+    def test_future_deadlines_and_read_models_are_unrestricted(self):
+        from shared.schemas.task import TaskCreate, TaskUpdate
+        from shared.schemas.followup import FollowupInDB
+        from shared.schemas.meeting import MeetingPublic, MeetingUpdate
+        now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+        later = datetime(2026, 12, 22, tzinfo=timezone.utc)
+        with patch("shared.schemas.meeting._utc_now", return_value=now):
+            self.assertEqual(TaskCreate(title="Notes", due_at=later).due_at, later)
+            self.assertEqual(TaskUpdate(due_at=later).due_at, later)
+            followup = FollowupInDB(
+                id=str(uuid.uuid4()), meeting_id=str(uuid.uuid4()), subject="Notes", body_html="Notes",
+                recipients=[], created_at=now, scheduled_at=later, status="scheduled",
+            )
+            self.assertEqual(followup.scheduled_at, later)
+            with self.assertRaisesRegex(ValueError, "supported UTC range"):
+                MeetingUpdate(scheduled_at="9999-12-31T23:59:00-08:00")
+            existing = self._meeting_public().model_dump()
+            existing["scheduled_at"] = later
+            self.assertEqual(MeetingPublic.model_validate(existing).scheduled_at, later)
+            self.assertNotIn("scheduled_at", MeetingUpdate(title="Notes").model_fields_set)
+            with self.assertRaisesRegex(ValueError, "UTC offset"):
+                MeetingUpdate(scheduled_at="2026-12-20T00:00:00")
 
     def test_create_meeting_returns_created_dto_from_service(self) -> None:
         created = self._meeting_public()

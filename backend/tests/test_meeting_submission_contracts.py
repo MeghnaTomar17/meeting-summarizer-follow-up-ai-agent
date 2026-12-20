@@ -8,6 +8,7 @@ import unittest
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
@@ -59,7 +60,8 @@ class MeetingSubmissionContractTestCase(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "submission limit"):
             self.Request.model_validate(payload)
 
-    def test_canonical_request_hash_ignores_json_key_order_and_timezone_offset(self) -> None:
+    @patch("shared.schemas.meeting._utc_now", return_value=datetime(2026, 11, 1, tzinfo=timezone.utc))
+    def test_canonical_request_hash_ignores_json_key_order_and_timezone_offset(self, _clock) -> None:
         organization_id = uuid.uuid4()
         first = self.Request.model_validate(
             {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import UploadPage from "./index";
@@ -24,8 +24,81 @@ const organization: PersonalOrganization = {
 describe("UploadPage", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-20T00:30:00Z"));
     vi.mocked(meetingApi.getPersonalOrganization).mockResolvedValue(organization);
     vi.mocked(meetingApi.submit).mockResolvedValue(receipt());
+  });
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("updates picker bounds, inline validation and submission on timezone changes", async () => {
+    renderPage();
+    await fillRequiredFields();
+    const date = screen.getByLabelText("Date");
+    const time = screen.getByLabelText("Time");
+    const zone = screen.getByLabelText("Meeting timezone (IANA, optional)");
+    const button = screen.getByRole("button", { name: "Create meeting and submit transcript" });
+    const message = "Meeting date and time cannot be in the future.";
+    fireEvent.change(zone, { target: { value: "UTC" } });
+    expect(date).toHaveAttribute("max", "2026-12-20");
+    fireEvent.change(date, { target: { value: "2026-12-21" } });
+    expect(screen.getByRole("alert")).toHaveTextContent(message);
+    fireEvent.change(date, { target: { value: "2026-12-20" } });
+    fireEvent.change(time, { target: { value: "00:31" } });
+    expect(time).toHaveAttribute("max", "00:30");
+    expect(screen.getByRole("alert")).toHaveTextContent(message);
+    expect(button).toBeDisabled();
+    fireEvent.submit(button.closest("form")!);
+    expect(meetingApi.submit).not.toHaveBeenCalled();
+    fireEvent.change(zone, { target: { value: "Asia/Kolkata" } });
+    expect(time).toHaveAttribute("max", "06:00");
+    expect(button).toBeEnabled();
+    expect(screen.queryByText(message)).toBeNull();
+    fireEvent.change(zone, { target: { value: "America/Los_Angeles" } });
+    expect(date).toHaveAttribute("max", "2026-12-19");
+    expect(screen.getByRole("alert")).toHaveTextContent(message);
+    fireEvent.change(date, { target: { value: "2026-12-18" } });
+    expect(time).not.toHaveAttribute("max");
+    expect(button).toBeEnabled();
+  });
+
+  it("checks the actual clock again at submission and refreshes bounds on return", async () => {
+    renderPage();
+    await fillRequiredFields();
+    const date = screen.getByLabelText("Date");
+    fireEvent.change(screen.getByLabelText("Meeting timezone (IANA, optional)"), { target: { value: "UTC" } });
+    fireEvent.change(date, { target: { value: "2026-12-20" } });
+    fireEvent.change(screen.getByLabelText("Time"), { target: { value: "00:30" } });
+    const button = screen.getByRole("button", { name: "Create meeting and submit transcript" });
+    expect(button).toBeEnabled();
+    vi.setSystemTime(new Date("2026-12-20T00:29:59Z"));
+    fireEvent.submit(button.closest("form")!);
+    expect(meetingApi.submit).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("Meeting date and time cannot be in the future.");
+    vi.setSystemTime(new Date("2026-12-21T00:00:00Z"));
+    fireEvent.focus(window);
+    expect(date).toHaveAttribute("max", "2026-12-21");
+    expect(button).toBeEnabled();
+  });
+
+  it("updates the current minute and midnight without a new edit", async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-20T23:58:59Z"));
+    await act(async () => { renderPage(); });
+    const date = screen.getByLabelText("Date");
+    const time = screen.getByLabelText("Time");
+    fireEvent.change(screen.getByLabelText("Meeting timezone (IANA, optional)"), { target: { value: "UTC" } });
+    fireEvent.change(date, { target: { value: "2026-12-20" } });
+    fireEvent.change(time, { target: { value: "23:59" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("Meeting date and time cannot be in the future.");
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(time).toHaveAttribute("max", "23:59");
+    expect(screen.queryByRole("alert")).toBeNull();
+    act(() => { vi.advanceTimersByTime(60000); });
+    expect(date).toHaveAttribute("max", "2026-12-21");
+    expect(time).not.toHaveAttribute("max");
   });
 
   it("loads and displays the personal workspace without exposing its ID", async () => {
@@ -44,6 +117,28 @@ describe("UploadPage", () => {
     expect(screen.getByRole("button", { name: "Create meeting and submit transcript" })).toBeDisabled();
     await act(async () => resolveOrganization(organization));
     expect(await screen.findByText("Personal workspace")).toBeInTheDocument();
+  });
+
+  it("previews dropped content and submits in the selected wall clock zone", async () => {
+    renderPage();
+    await screen.findByText("Personal workspace");
+    fireEvent.change(screen.getByLabelText("Meeting title"), {target:{value:"Workshop"}});
+    fireEvent.change(screen.getByLabelText("Date"), {target:{value:"2026-12-19"}});
+    fireEvent.change(screen.getByLabelText("Time"), {target:{value:"10:00"}});
+    fireEvent.change(screen.getByLabelText("Meeting timezone (IANA, optional)"), {target:{value:"Asia/Kolkata"}});
+    fireEvent.drop(screen.getByText("Choose a file or drop it here"), {dataTransfer:{files:[new File(["Discuss budget"],"note.txt")]}});
+    expect(await screen.findByText("Discuss budget")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name:"Create meeting and submit transcript"}));
+    expect(vi.mocked(meetingApi.submit).mock.calls[0][0].meeting.scheduled_at).toBe("2026-12-19T04:30:00.000Z");
+  });
+
+  it("accepts speaker-labelled plain text", async () => {
+    renderPage();
+    await screen.findByText("Personal workspace");
+    fireEvent.change(screen.getByLabelText("Meeting title"), {target:{value:"Workshop"}});
+    fireEvent.change(screen.getByLabelText("Paste transcript"), {target:{value:"Mira: Review notes"}});
+    fireEvent.click(screen.getByRole("button", {name:"Create meeting and submit transcript"}));
+    expect(vi.mocked(meetingApi.submit).mock.calls[0][0].transcript.segments[0]).toMatchObject({speaker:"Mira",text:"Review notes"});
   });
 
   it("explains an expired authentication session and prevents submission", async () => {
@@ -104,6 +199,18 @@ describe("UploadPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create meeting and submit transcript" }));
     await screen.findByText("At /meetings/meeting-1");
     expect(vi.mocked(meetingApi.submit).mock.calls[0][0].transcript.segments[0]).toMatchObject({ text: "A decision.", start_ms: 1000, end_ms: 2000 });
+  });
+
+  it("keeps the original preview identified and blocks submission after an invalid replacement", async () => {
+    renderPage(); await fillRequiredFields();
+    const input = screen.getByLabelText("Transcript file (.txt, .vtt, .srt, .json)");
+    fireEvent.change(input, { target: { files: [new File(["First"], "first.txt")] } });
+    await screen.findByText("Selected file: first.txt");
+    fireEvent.change(input, { target: { files: [new File(["bad"], "second.docx")] } });
+    await screen.findByRole("alert");
+    expect(screen.getByText("Selected file: first.txt")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create meeting and submit transcript" })).toBeDisabled();
+    expect(meetingApi.submit).not.toHaveBeenCalled();
   });
 
   it("shows unsupported file errors without submitting", async () => {

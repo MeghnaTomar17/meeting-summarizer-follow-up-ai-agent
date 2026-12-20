@@ -6,10 +6,12 @@ Service ownership: Shared (meeting-service, gateway-service).
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic_core import PydanticCustomError
 
 from shared.jobs.lifecycle import JobStatus
 from shared.utils.timezones import validate_timezone_name
@@ -35,7 +37,28 @@ class MeetingBase(BaseModel):
         return validate_timezone_name(value)
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _validate_occurrence(value: datetime) -> datetime:
+    if value.utcoffset() is None:
+        raise ValueError("Meeting date and time must include a UTC offset.")
+    try:
+        instant = value.astimezone(timezone.utc)
+    except OverflowError:
+        raise ValueError("Meeting date and time is outside the supported UTC range.") from None
+    if instant > _utc_now():
+        raise PydanticCustomError("future_meeting", "Meeting date and time cannot be in the future.")
+    return value
+
+
+# Apply only to writes. Existing records must remain readable.
+Occurrence = Annotated[datetime, AfterValidator(_validate_occurrence)]
+
+
 class MeetingCreate(MeetingBase):
+    scheduled_at: Occurrence | None = None
     organization_id: str
     created_by: str
 
@@ -46,6 +69,7 @@ class MeetingCreateRequest(MeetingBase):
     model_config = ConfigDict(extra="forbid")
 
     organization_id: str
+    scheduled_at: Occurrence | None = None
 
 
 class MeetingUpdate(BaseModel):
@@ -53,7 +77,7 @@ class MeetingUpdate(BaseModel):
 
     title: str = Field(default_factory=str)
     description: str | None = None
-    scheduled_at: datetime | None = None
+    scheduled_at: Occurrence | None = None
     timezone_name: str | None = Field(default=None, max_length=128)
     participants: list[str] = Field(default_factory=list)
 

@@ -1,6 +1,10 @@
-type IconName = "grid" | "calendar" | "search" | "chart" | "plus" | "refresh" | "arrow" | "sparkles" | "settings";
+type IconName = "upload" | "wave" | "check" | "account" | "grid" | "calendar" | "search" | "chart" | "plus" | "refresh" | "arrow" | "sparkles" | "settings";
 
 const paths: Record<IconName, string> = {
+  upload: "M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5",
+  wave: "M3 10v4m4-9v14m5-16v18m5-15v12m4-8v4",
+  check: "M5 12l4 4L19 6",
+  account: "M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2c0-6 16-6 16 0v2",
   grid: "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z",
   calendar: "M7 3v3 M17 3v3 M4 8h16 M5 5h14a1 1 0 0 1 1 1v13H4V6a1 1 0 0 1 1-1Z",
   search: "m20 20-4.2-4.2 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z",

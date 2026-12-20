@@ -64,6 +64,20 @@ class GatewayMeetingRoutesTestCase(unittest.TestCase):
         now = datetime.now(timezone.utc)
         return MeetingPublic(id=str(uuid.uuid4()), title="Planning", participants=[], status="pending", created_at=now, updated_at=now)
 
+    def test_gateway_rejects_future_occurrence_before_forwarding(self):
+        now = datetime(2026, 12, 20, 0, 30, tzinfo=timezone.utc)
+        fields = {"scheduled_at": "2026-12-20T06:01:00+05:30", "timezone_name": "Asia/Kolkata"}
+        with patch("shared.schemas.meeting._utc_now", return_value=now):
+            create = self.client.post("/api/v1/meetings", json={
+                **fields, "organization_id": str(uuid.uuid4()), "title": "Planning",
+            })
+            edit = self.client.patch(f"/api/v1/meetings/{uuid.uuid4()}", json=fields)
+        for response in (create, edit):
+            self.assertEqual(response.status_code, 422, response.text)
+            self.assertEqual(response.json()["error"]["details"][0]["type"], "future_meeting")
+        self.meeting_client.create_meeting.assert_not_called()
+        self.meeting_client.update_meeting.assert_not_called()
+
     def test_public_meeting_create_derives_owner_from_gateway_user(self) -> None:
         meeting = self._meeting()
         self.meeting_client.create_meeting.return_value = meeting
