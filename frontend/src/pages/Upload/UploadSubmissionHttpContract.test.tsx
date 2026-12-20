@@ -36,7 +36,7 @@ describe("offline transcript import HTTP contract", () => {
     fireEvent.change(screen.getByLabelText("Transcript file (.txt, .vtt, .srt, .json)"), {
       target: { files: [new File(["WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nFinalize launch."], "launch.vtt")] },
     });
-    const submitButton = await screen.findByRole("button", { name: "Create meeting and submit transcript" });
+    const submitButton = await screen.findByRole("button", { name: "Create meeting" });
     await vi.waitFor(() => expect(submitButton).toBeEnabled());
     fireEvent.click(submitButton);
     expect(await screen.findByText("Submitted meeting")).toBeInTheDocument();

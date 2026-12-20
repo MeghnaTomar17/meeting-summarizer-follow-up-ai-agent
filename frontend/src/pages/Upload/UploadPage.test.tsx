@@ -32,13 +32,32 @@ describe("UploadPage", () => {
 
   afterEach(() => { vi.useRealTimers(); });
 
+  it("keeps independent sources and submits only the selected draft with its language code", async () => {
+    renderPage();
+    await fillRequiredFields();
+    fireEvent.click(screen.getByText("Paste text"));
+    const language = screen.getByLabelText("Transcript language");
+    expect(language).toHaveValue("English");
+    fireEvent.change(language, { target: { value: "French" } });
+    fireEvent.change(screen.getByLabelText("Paste transcript"), {target:{value:"Mira: Bonjour"}});
+    fireEvent.click(screen.getByText("Upload file"));
+    expect(screen.getByLabelText("Transcript segments (JSON)")).toHaveValue('[{"index":0,"text":"Discuss launch"}]');
+    fireEvent.click(screen.getByText("Paste text"));
+    expect(screen.getByLabelText("Paste transcript")).toHaveValue("Mira: Bonjour");
+    fireEvent.click(screen.getByRole("button", { name: "Create meeting" }));
+    await waitFor(() => expect(meetingApi.submit).toHaveBeenCalledOnce());
+    expect(vi.mocked(meetingApi.submit).mock.calls[0][0].transcript).toMatchObject({
+      language: "fr", segments: [{text:"Bonjour"}],
+    });
+  });
+
   it("updates picker bounds, inline validation and submission on timezone changes", async () => {
     renderPage();
     await fillRequiredFields();
     const date = screen.getByLabelText("Date");
     const time = screen.getByLabelText("Time");
     const zone = screen.getByLabelText("Meeting timezone (IANA, optional)");
-    const button = screen.getByRole("button", { name: "Create meeting and submit transcript" });
+    const button = screen.getByRole("button", { name: "Create meeting" });
     const message = "Meeting date and time cannot be in the future.";
     fireEvent.change(zone, { target: { value: "UTC" } });
     expect(date).toHaveAttribute("max", "2026-12-20");
@@ -70,7 +89,7 @@ describe("UploadPage", () => {
     fireEvent.change(screen.getByLabelText("Meeting timezone (IANA, optional)"), { target: { value: "UTC" } });
     fireEvent.change(date, { target: { value: "2026-12-20" } });
     fireEvent.change(screen.getByLabelText("Time"), { target: { value: "00:30" } });
-    const button = screen.getByRole("button", { name: "Create meeting and submit transcript" });
+    const button = screen.getByRole("button", { name: "Create meeting" });
     expect(button).toBeEnabled();
     vi.setSystemTime(new Date("2026-12-20T00:29:59Z"));
     fireEvent.submit(button.closest("form")!);
@@ -114,7 +133,7 @@ describe("UploadPage", () => {
     vi.mocked(meetingApi.getPersonalOrganization).mockReturnValue(new Promise((resolve) => { resolveOrganization = resolve; }));
     renderPage();
     expect(screen.getByRole("status")).toHaveTextContent("Loading your personal workspace");
-    expect(screen.getByRole("button", { name: "Create meeting and submit transcript" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Create meeting" })).toBeDisabled();
     await act(async () => resolveOrganization(organization));
     expect(await screen.findByText("Personal workspace")).toBeInTheDocument();
   });
@@ -128,7 +147,7 @@ describe("UploadPage", () => {
     fireEvent.change(screen.getByLabelText("Meeting timezone (IANA, optional)"), {target:{value:"Asia/Kolkata"}});
     fireEvent.drop(screen.getByText("Choose a file or drop it here"), {dataTransfer:{files:[new File(["Discuss budget"],"note.txt")]}});
     expect(await screen.findByText("Discuss budget")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", {name:"Create meeting and submit transcript"}));
+    fireEvent.click(screen.getByRole("button", {name:"Create meeting"}));
     expect(vi.mocked(meetingApi.submit).mock.calls[0][0].meeting.scheduled_at).toBe("2026-12-19T04:30:00.000Z");
   });
 
@@ -136,8 +155,9 @@ describe("UploadPage", () => {
     renderPage();
     await screen.findByText("Personal workspace");
     fireEvent.change(screen.getByLabelText("Meeting title"), {target:{value:"Workshop"}});
+    fireEvent.click(screen.getByRole("button", {name:"Paste text"}));
     fireEvent.change(screen.getByLabelText("Paste transcript"), {target:{value:"Mira: Review notes"}});
-    fireEvent.click(screen.getByRole("button", {name:"Create meeting and submit transcript"}));
+    fireEvent.click(screen.getByRole("button", {name:"Create meeting"}));
     expect(vi.mocked(meetingApi.submit).mock.calls[0][0].transcript.segments[0]).toMatchObject({speaker:"Mira",text:"Review notes"});
   });
 
@@ -145,7 +165,7 @@ describe("UploadPage", () => {
     vi.mocked(meetingApi.getPersonalOrganization).mockRejectedValue(new ApiError("Unauthorized", 401, "UNAUTHORIZED"));
     renderPage();
     expect(await screen.findByRole("alert")).toHaveTextContent("Your session has expired");
-    expect(screen.getByRole("button", { name: "Create meeting and submit transcript" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Create meeting" })).toBeDisabled();
     expect(meetingApi.submit).not.toHaveBeenCalled();
   });
 
@@ -164,21 +184,21 @@ describe("UploadPage", () => {
     vi.mocked(meetingApi.getPersonalOrganization).mockResolvedValue(null as unknown as PersonalOrganization);
     renderPage();
     expect(await screen.findByRole("alert")).toHaveTextContent("No valid personal workspace was returned");
-    expect(screen.getByRole("button", { name: "Create meeting and submit transcript" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Create meeting" })).toBeDisabled();
     expect(meetingApi.submit).not.toHaveBeenCalled();
   });
 
   it("validates manual JSON segments before submitting", async () => {
     renderPage(); await fillRequiredFields();
     fireEvent.change(screen.getByLabelText("Transcript segments (JSON)"), { target: { value: "not json" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create meeting and submit transcript" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create meeting" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("JSON");
     expect(meetingApi.submit).not.toHaveBeenCalled();
   });
 
   it("submits manual JSON through the atomic endpoint without client-supplied owner identity", async () => {
     renderPage(); await fillRequiredFields();
-    fireEvent.click(screen.getByRole("button", { name: "Create meeting and submit transcript" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create meeting" }));
     expect(await screen.findByText("At /meetings/meeting-1")).toBeInTheDocument();
     expect(screen.getByText(/Processing status: queued/)).toBeInTheDocument();
     const [input, key] = vi.mocked(meetingApi.submit).mock.calls[0];
@@ -196,7 +216,7 @@ describe("UploadPage", () => {
     fireEvent.change(screen.getByLabelText("Transcript file (.txt, .vtt, .srt, .json)"), { target: { files: [vtt] } });
     expect(await screen.findByText("Selected file: meeting.vtt")).toBeInTheDocument();
     await waitFor(() => expect((screen.getByLabelText("Transcript segments (JSON)") as HTMLTextAreaElement).value).toContain("A decision."));
-    fireEvent.click(screen.getByRole("button", { name: "Create meeting and submit transcript" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create meeting" }));
     await screen.findByText("At /meetings/meeting-1");
     expect(vi.mocked(meetingApi.submit).mock.calls[0][0].transcript.segments[0]).toMatchObject({ text: "A decision.", start_ms: 1000, end_ms: 2000 });
   });
@@ -209,7 +229,7 @@ describe("UploadPage", () => {
     fireEvent.change(input, { target: { files: [new File(["bad"], "second.docx")] } });
     await screen.findByRole("alert");
     expect(screen.getByText("Selected file: first.txt")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Create meeting and submit transcript" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Create meeting" })).toBeDisabled();
     expect(meetingApi.submit).not.toHaveBeenCalled();
   });
 
@@ -224,7 +244,7 @@ describe("UploadPage", () => {
     let resolve!: (value: ReturnType<typeof receipt>) => void;
     vi.mocked(meetingApi.submit).mockReturnValue(new Promise((done) => { resolve = done; }));
     renderPage(); await fillRequiredFields();
-    const button = screen.getByRole("button", { name: "Create meeting and submit transcript" });
+    const button = screen.getByRole("button", { name: "Create meeting" });
     fireEvent.click(button); fireEvent.click(button);
     expect(meetingApi.submit).toHaveBeenCalledTimes(1);
     resolve(receipt());
@@ -234,9 +254,9 @@ describe("UploadPage", () => {
   it("reuses its idempotency key after an ambiguous network failure", async () => {
     vi.mocked(meetingApi.submit).mockRejectedValueOnce(new Error("offline"));
     renderPage(); await fillRequiredFields();
-    fireEvent.click(screen.getByRole("button", { name: "Create meeting and submit transcript" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create meeting" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("reuse the same submission key");
-    fireEvent.click(screen.getByRole("button", { name: "Create meeting and submit transcript" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create meeting" }));
     await screen.findByText("At /meetings/meeting-1");
     expect(meetingApi.submit).toHaveBeenCalledTimes(2);
     expect(vi.mocked(meetingApi.submit).mock.calls[0][1]).toBe(vi.mocked(meetingApi.submit).mock.calls[1][1]);
@@ -245,12 +265,12 @@ describe("UploadPage", () => {
   it("reuses a payload's key if the user edits and restores the same content", async () => {
     vi.mocked(meetingApi.submit).mockRejectedValueOnce(new Error("offline"));
     renderPage(); await fillRequiredFields();
-    fireEvent.click(screen.getByRole("button", { name: "Create meeting and submit transcript" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create meeting" }));
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     const title = screen.getByLabelText("Meeting title");
     fireEvent.change(title, { target: { value: "Other title" } });
     fireEvent.change(title, { target: { value: "Planning" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create meeting and submit transcript" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create meeting" }));
     await screen.findByText("At /meetings/meeting-1");
     expect(vi.mocked(meetingApi.submit).mock.calls[0][1]).toBe(vi.mocked(meetingApi.submit).mock.calls[1][1]);
   });

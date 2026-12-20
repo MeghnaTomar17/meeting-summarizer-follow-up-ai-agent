@@ -20,6 +20,42 @@ const evidence = {
 function submit(query: string) { fireEvent.change(screen.getByRole("searchbox", { name: "Question or topic" }), { target: { value: query } }); fireEvent.click(screen.getByRole("button", { name: "Explore evidence" })); }
 
 describe("IntelligencePage", () => {
+  it("keeps Cedar citations in server order and preserves missing-part text", async () => {
+    vi.stubEnv("VITE_LOCAL_ANSWERS", "1");
+    const launch = { ...evidence.structured.meetings.items[0], title: "Cedar Launch" };
+    const pilot = { ...launch, id: "meeting-2", title: "Cedar Pilot" };
+    vi.mocked(crossMeetingApi.retrieveEvidence).mockResolvedValue({
+      ...evidence, structured: { ...evidence.structured, meetings: page([launch, pilot]) },
+    });
+    vi.mocked(crossMeetingApi.answer).mockResolvedValue({
+      answer: "Pilot added a session [2]. Launch required a guide [1]. Budget unknown.",
+      insufficient_evidence: false,
+      citations: [launch, pilot].map(item => ({
+        source_type: "meeting", meeting_id: item.id, record_id: item.id, start_ms: null, end_ms: null,
+      })),
+    });
+    render(<MemoryRouter><IntelligencePage /></MemoryRouter>);
+    submit("What changed between Launch and Pilot?");
+    fireEvent.click(await screen.findByText("Generate answer"));
+    const answer = await screen.findByRole("region", { name: "Answer" });
+    expect(answer).toHaveTextContent("Pilot added a session [2]. Launch required a guide [1]. Budget unknown.");
+    expect(answer.querySelector('a[href="#source-2"]')).toHaveTextContent("[2]");
+    expect(answer.querySelector("#source-1 a")).toHaveTextContent("Cedar Launch");
+    expect(answer.querySelector("#source-2 a")).toHaveTextContent("Cedar Pilot");
+  });
+
+  it("keeps candidates separate when a catering question is unsupported", async () => {
+    vi.stubEnv("VITE_LOCAL_ANSWERS", "1");
+    vi.mocked(crossMeetingApi.retrieveEvidence).mockResolvedValue(evidence);
+    vi.mocked(crossMeetingApi.answer).mockResolvedValue({ answer: "", insufficient_evidence: true, citations: [] });
+    render(<MemoryRouter><IntelligencePage /></MemoryRouter>);
+    submit("Who ordered catering?");
+    fireEvent.click(await screen.findByText("Generate answer"));
+    expect(await screen.findByText(/isn’t enough relevant evidence/)).toBeInTheDocument();
+    expect(screen.getByText("Retrieved candidates")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "[1]" })).toBeNull();
+  });
+
   beforeEach(() => { vi.resetAllMocks(); vi.unstubAllEnvs(); });
   it.each([
     ["ANSWER_TOKEN_BUDGET_EXCEEDED","verified context"],
@@ -68,7 +104,7 @@ describe("IntelligencePage", () => {
   it("exposes loading and sanitized error with retry", async () => {
     vi.mocked(crossMeetingApi.retrieveEvidence).mockRejectedValueOnce(new Error("network")).mockResolvedValue(evidence);
     render(<MemoryRouter><IntelligencePage /></MemoryRouter>); submit("risk");
-    expect(screen.getByRole("status")).toHaveTextContent("Retrieving current evidence");
+    expect(screen.getByRole("status")).toHaveTextContent("Finding evidence");
     fireEvent.click(await screen.findByRole("button", { name: "Retry retrieval" }));
     expect(await screen.findByText("The launch depends on the final reliability review.")).toBeInTheDocument();
     expect(crossMeetingApi.retrieveEvidence).toHaveBeenCalledTimes(2);

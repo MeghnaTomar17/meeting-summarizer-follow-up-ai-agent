@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Dialog } from "../../components/ui/Dialog";
+import { authApi } from "../../services/authApi";
+import { MeetingTitle } from "../../routes/Navigation";
+import { useContext, useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { ApiError } from "../../utils/apiClient";
 import { meetingApi, type DecisionRecord, type FollowupRecord, type InsightRecord, type MeetingDetails as Meeting, type MeetingProcessingStatus, type ProcessingStatus, type SummaryRecord, type TaskRecord, type TranscriptRecord } from "../../services/meetingApi";
@@ -24,7 +27,7 @@ function isMissing(error: unknown): boolean { return error instanceof ApiError &
 function formatDate(value: string | null | undefined): string | null {
   if (!value) return null;
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(date);
 }
 function formatTranscriptTime(milliseconds: number | null): string | null {
   if (milliseconds === null || !Number.isFinite(milliseconds) || milliseconds < 0) return null;
@@ -164,23 +167,40 @@ export default function MeetingDetailsPage() {
   }
 
   const section = sections[activeTab];
+  const setTitle = useContext(MeetingTitle);
+  useEffect(() => {
+    setTitle(meeting?.title ?? "");
+    return () => setTitle("");
+  }, [meeting?.title, setTitle]);
   const backState = returnLibraryState;
 
   return <section className="detail-page" aria-labelledby="meeting-detail-title">
     <Link className="back-link" to="/meetings" state={backState}><span aria-hidden="true">←</span> Meeting library</Link>
     {(location.state as { notice?: string } | null)?.notice && <p role="status">{(location.state as { notice: string }).notice}</p>}
-    {meetingError ? <StatePanel kind="error" title="This meeting couldn’t load" description={meetingError} action={<Button variant="primary" icon={<Icon name="refresh" />} onClick={() => setMeetingAttempt((number) => number + 1)} type="button">Try again</Button>} /> : !meeting ? <p role="status" aria-busy="true">Loading meeting…</p> : <>
-      <PageHeader eyebrow="Meeting workspace" title={meeting.title} titleId="meeting-detail-title" action={<StatusBadge status={meeting.status} />} />
+    {meetingError ? <StatePanel kind="error" title="This meeting couldn’t load" description={meetingError} action={<Button variant="primary" icon={<Icon name="refresh" />} onClick={() => setMeetingAttempt((number) => number + 1)} type="button">Try again</Button>} /> : !meeting ? <div className="skeleton-panel" role="status" aria-busy="true">Loading meeting…</div> : <>
+      <PageHeader eyebrow="Meeting workspace" title={meeting.title} titleId="meeting-detail-title" action={processing?.status === "partial" ? <StatusBadge status="partial" label="Needs attention" /> : <StatusBadge status={meeting.status} />} />
+
+      <dl className="meeting-quick-meta" aria-label="Meeting details">
+        <div><dt>Date</dt><dd>{formatDate(meeting.scheduled_at) ?? "No occurrence recorded"}</dd></div>
+        <div><dt>Participants</dt><dd>{meeting.participants.length ? meeting.participants.join(", ") : "None listed"}</dd></div>
+        {meeting.description && <div className="meeting-description-meta"><dt>About this meeting</dt><dd>{meeting.description}</dd></div>}
+      </dl>
 
       <section className="meeting-processing-strip" aria-label="Processing status">
         <div className="processing-indicator"><span className="processing-icon" aria-hidden="true">AI</span><span><strong>AI processing</strong><small>{processing?.updated_at ? `Updated ${formatDate(processing.updated_at)}` : "Meeting analysis"}</small></span>{processingLoading ? <span role="status" className="status-unavailable">Checking</span> : processingError ? <><span className="status-unavailable">Unavailable</span><Button variant="quiet" onClick={() => setStatusAttempt((number) => number + 1)} type="button">Retry</Button></> : processing?.status ? <StatusBadge status={processing.status} /> : <span className="status-unavailable">No job</span>}</div>
         <div className="processing-indicator"><span className="processing-icon processing-icon-index" aria-hidden="true"><Icon name="search" size={17} /></span><span><strong>Transcript indexing</strong><small>{processing?.indexing_updated_at ? `Updated ${formatDate(processing.indexing_updated_at)}` : "Search availability"}</small></span>{processingLoading ? <span className="status-unavailable">Checking</span> : processingError ? <span className="status-unavailable">Unavailable</span> : processing?.indexing_status ? <StatusBadge status={processing.indexing_status} /> : <span className="status-unavailable">No current index</span>}</div>
       </section>
 
-      {processing?.operation_statuses && <ul className="topic-list" aria-label="Latest AI operations">
+      <div aria-live="polite" className="processing-message">
+        {(processing?.status === "queued" || processing?.status === "running") && "Preparing your meeting insights…"}
+        {processing?.status === "partial" && "Some results need attention."}
+        {processing?.status === "failed" && "Meeting processing failed. Check the operation results below."}
+      </div>
+      {processing?.operation_statuses && <details className="operations" open={processing.status !== "completed"}>
+        <summary>AI operation details</summary><ul className="topic-list" aria-label="Latest AI operations">
         {Object.entries(processing.operation_statuses).map(([name, status]) =>
           <li key={name} className="topic-chip">{name.replaceAll("_"," ")} · {status.replaceAll("_"," ")}</li>)}
-      </ul>}
+      </ul></details>}
       {processing?.recovery_job_id && <div role="status">
         Failed operations: {processing.failed_operations?.join(", ")}. Successful results are preserved.{" "}
         <Button type="button" disabled={recovering} onClick={async () => {
@@ -193,12 +213,6 @@ export default function MeetingDetailsPage() {
         }}>{recovering ? "Queuing…" : "Retry failed operations"}</Button>
         {recoveryError && <p role="alert">Could not confirm recovery. Check the latest processing status.</p>}
       </div>}
-      <dl className="meeting-quick-meta" aria-label="Meeting details">
-        <div><dt>Date</dt><dd>{formatDate(meeting.scheduled_at) ?? "Not scheduled"}</dd></div>
-        <div><dt>Participants</dt><dd>{meeting.participants.length ? meeting.participants.join(", ") : "None listed"}</dd></div>
-        {meeting.description && <div className="meeting-description-meta"><dt>About this meeting</dt><dd>{meeting.description}</dd></div>}
-      </dl>
-
       <div className="detail-tabs" role="tablist" aria-label="Meeting workspace sections" aria-orientation="horizontal">
         {tabs.map((tab, index) => <button
           key={tab}
@@ -218,7 +232,7 @@ export default function MeetingDetailsPage() {
         <div className="detail-section-heading"><div><p className="eyebrow">Meeting record</p><h2>{activeTab === "Summary" ? "AI summary" : activeTab === "Follow-up" ? "Follow-up drafts" : activeTab}</h2></div>{activeTab === "Follow-up" && <span className="draft-review-label">Owner review required</span>}</div>
         {section?.loading && <p role="status">Loading {activeTab.toLowerCase()}…</p>}
         {section?.error && <StatePanel kind="error" title={`${activeTab} couldn’t load`} description={section.error} action={<Button variant="primary" onClick={() => setSectionAttempt((number) => number + 1)} type="button">Try again</Button>} />}
-        {section?.empty && <StatePanel kind="empty" title={`No ${activeTab.toLowerCase()} available.`} description={activeTab === "Summary" ? "A summary will appear here when processing has produced one." : `There is no ${activeTab.toLowerCase()} content for this meeting yet.`} />}
+        {section?.empty && <StatePanel kind="empty" title={activeTab === "Tasks" && (processing?.operation_statuses?.tasks === "completed" || processing?.status === "completed") ? "No action items identified" : `No ${activeTab.toLowerCase()} available.`} description={activeTab === "Summary" ? "A summary will appear here when processing has produced one." : `There is no ${activeTab.toLowerCase()} content for this meeting yet.`} />}
         {section?.data && <SectionContent tab={activeTab} data={section.data} />}
       </section>
     </>}
@@ -232,7 +246,7 @@ function SectionContent({ tab, data }: { tab: Tab; data: SectionData }) {
       const start = formatTranscriptTime(segment.start_ms);
       const end = formatTranscriptTime(segment.end_ms);
       return <li key={segment.index} className="transcript-segment">
-        <div className="transcript-segment-meta"><strong>{segment.speaker || "Speaker not identified"}</strong>{(start || end) && <time>{start && end ? `${start}–${end}` : start ?? end}</time>}</div>
+        <div className="transcript-segment-meta">{segment.speaker && <span className="avatar" aria-hidden="true">{segment.speaker.trim().charAt(0).toUpperCase()}</span>}<strong>{segment.speaker || "Speaker not identified"}</strong>{(start || end) && <time>{start && end ? `${start}–${end}` : start ?? end}</time>}</div>
         <p className="transcript-text">{segment.text}</p>
       </li>;
     })}</ol></div> : <p className="meetings-empty">Transcript has no segments.</p>;
@@ -244,7 +258,14 @@ function SectionContent({ tab, data }: { tab: Tab; data: SectionData }) {
   if (tab === "Tasks") return <ul className="detail-list task-list">{(data as TaskRecord[]).map((item) =>
     <TaskRow key={item.id} initial={item} />)}</ul>;
   if (tab === "Decisions") return <ul className="detail-list decision-list">{(data as DecisionRecord[]).map((item) => <li key={item.id}><span className="record-marker" aria-hidden="true" /><div><strong>{item.statement}</strong>{item.context && <p>{item.context}</p>}{item.participants.length > 0 && <small>Participants: {item.participants.join(", ")}</small>}</div></li>)}</ul>;
-  if (tab === "Insights") return <ul className="detail-list insight-list">{(data as InsightRecord[]).map((item) => <li key={item.id}><StatusBadge status={item.category} /><strong>{item.title}</strong><p>{item.description}</p></li>)}</ul>;
+  if (tab === "Insights") {
+    const insights = data as InsightRecord[];
+    return Array.from(new Set(insights.map(item => item.category))).map(category =>
+      <section key={category}><h3><StatusBadge status={category} /></h3>
+        <ul className="detail-list insight-list">{insights.filter(item => item.category === category).map(item =>
+          <li key={item.id}><strong>{item.title}</strong><p>{item.description}</p></li>)}</ul>
+      </section>);
+  }
   return <ul className="detail-list follow-up-list">{(data as FollowupRecord[]).map(item =>
     <Draft key={item.id} initial={item} />)}</ul>;
 }
@@ -252,13 +273,37 @@ function SectionContent({ tab, data }: { tab: Tab; data: SectionData }) {
 function Draft({ initial }: { initial: FollowupRecord }) {
   const [item, setItem] = useState(initial);
   const [review, setReview] = useState(false);
+  const [connection, setConnection] = useState<"checking" | "connected" | "disconnected" | "unknown">("checking");
+  useEffect(() => {
+    if (!review) return;
+    let active = true;
+    authApi.connection().then(result => {
+      if (active) setConnection(result.connected ? "connected" : "disconnected");
+    }).catch(() => { if (active) setConnection("unknown"); });
+    return () => { active = false; };
+  }, [review]);
   const [recipient, setRecipient] = useState("");
   const [subject, setSubject] = useState(item.subject);
   const [body, setBody] = useState(draftHtmlToText(item.body_html));
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [prompt, setPrompt] = useState(false);
   const [uncertain, setUncertain] = useState(item.delivery_uncertain);
+  async function deliver() {
+    if (!prompt || busy || !confirmed || connection !== "connected" || uncertain || item.status !== "draft") return;
+    setPrompt(false);
+    setBusy(true);
+    setError("");
+    try {
+      setItem(await meetingApi.send(item.meeting_id, item.id, {recipients: recipient.split(",").map(address => address.trim()), subject, body, confirmed}));
+    } catch (err) {
+      setConfirmed(false);
+      if (err instanceof ApiError && [401,403,422].includes(err.status)) setError("Verify your session, recipient and message before approving again.");
+      else if (err instanceof ApiError && (err.code === "GMAIL_AUTH" || err.code === "GMAIL_CONNECT")) setError("Check Gmail in Settings and reconnect if needed. No send attempted.");
+      else setUncertain(true);
+    } finally { setBusy(false); }
+  }
   return <li>
     <div className="record-title-line"><strong>{item.subject}</strong><StatusBadge status={item.status} label={item.status === "draft" ? "Draft" : item.status} /></div>
     {item.status === "draft" && !uncertain && <p className="draft-owner-note">Draft for owner review. Recipients and content need confirmation before any use.</p>}
@@ -276,28 +321,30 @@ function Draft({ initial }: { initial: FollowupRecord }) {
       ? <Button type="button" onClick={() => setReview(true)}>Review for Gmail</Button>
       : <form className="settings-form" onSubmit={async e => {
           e.preventDefault();
-          if (!confirmed || busy) return;
-          setBusy(true);
-          setError("");
-          try {
-            setItem(await meetingApi.send(item.meeting_id, item.id, {recipients: recipient.split(",").map(address => address.trim()), subject, body, confirmed}));
-          } catch (err) {
-            setConfirmed(false);
-            if (err instanceof ApiError && [401,403,422].includes(err.status)) setError("Verify your session, recipient and message before approving again.");
-            else if (err instanceof ApiError && (err.code === "GMAIL_AUTH" || err.code === "GMAIL_CONNECT")) setError("Check Gmail in Settings and reconnect if needed. No send attempted.");
-            else setUncertain(true);
-          } finally { setBusy(false); }
+          if (!confirmed || busy || connection !== "connected") return;
+          setPrompt(true);
         }}>
+        <p>Suggested names are not verified addresses. Enter the email addresses you confirmed.</p>
         <fieldset disabled={busy} onChange={() => setConfirmed(false)}>
           <label>Recipient emails (comma-separated)<input required multiple type="email" value={recipient} autoComplete="off" onChange={e => setRecipient(e.target.value)} /></label>
           <label>Subject<input required maxLength={200} value={subject} onChange={e => setSubject(e.target.value)} /></label>
           <label>Plain text message<textarea required maxLength={8000} rows={6} value={body} onChange={e => setBody(e.target.value)} /></label>
         </fieldset>
         {error && <p role="alert">{error}</p>}
-        <p>Connect Gmail in Settings before sending. All recipients will see each other’s addresses.</p>
+        <section className="review-box"><h3>Delivery review</h3>
+        <p role="status">Gmail {connection}. {connection !== "connected" && <>Check your connection in <Link to="/settings">Settings</Link> before sending. </>}All recipients will see each other’s addresses. Review the complete message and approve to enable sending.</p>
           <label><input type="checkbox" disabled={busy} checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /> I reviewed the recipients and message and approve sending this email.</label>
-          <Button type="submit" disabled={busy || !confirmed || !recipient || !subject.trim() || !body.trim()}>{busy ? "Sending…" : "Send via Gmail"}</Button>
-        <Button type="button" disabled={busy} onClick={() => { setReview(false); setConfirmed(false); }}>Cancel</Button>
+          <Button type="submit" disabled={connection !== "connected" || busy || !confirmed || !recipient || !subject.trim() || !body.trim()}>{busy ? "Sending…" : "Send via Gmail"}</Button>
+        <Button type="button" variant="quiet" disabled={busy} onClick={() => { setReview(false); setConfirmed(false); }}>Cancel</Button>
+        </section>
+        {prompt && <Dialog title="Send via Gmail?" onDismiss={() => setPrompt(false)}>
+          <dl><dt>To</dt><dd>{recipient}</dd><dt>Subject</dt><dd>{subject}</dd></dl>
+          <p>This sends the reviewed message to all listed addresses. Everyone can see the other recipients.</p>
+          <footer>
+            <button className="button button-secondary" type="button" data-cancel onClick={() => setPrompt(false)}>Cancel send</button>
+            <button className="button button-primary" type="button" onClick={() => void deliver()}>Send email</button>
+          </footer>
+        </Dialog>}
       </form>)}
   </li>;
 }
@@ -326,7 +373,7 @@ function TaskRow({ initial }: { initial: TaskRecord }) {
   return <li>
     <div className="record-title-line"><strong>{task.title}</strong><StatusBadge status={task.status} /></div>
     {task.description && <p>{task.description}</p>}
-    <div className="task-meta">{task.assignee_id ? <span className="task-assignee">Assignee linked</span> : task.suggested_assignee_name && <span className="task-assignee-suggested">Suggested assignee (unverified): {task.suggested_assignee_name}</span>}
+    <div className="task-meta">{task.assignee_id ? <span className="task-assignee">Confirmed member linked</span> : task.suggested_assignee_name && <span className="task-assignee-suggested">Suggested assignee (unverified): {task.suggested_assignee_name}</span>}
       {task.due_at && <span>Due <time dateTime={task.due_at}>{formatDate(task.due_at)}</time></span>}
       {task.status !== "cancelled" && <Button type="button" disabled={busy} onClick={() => void toggle()}>{busy ? "Saving…" : done ? "Reopen" : "Mark done"}</Button>}
     </div>

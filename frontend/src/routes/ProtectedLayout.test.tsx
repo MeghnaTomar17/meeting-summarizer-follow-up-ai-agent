@@ -16,6 +16,41 @@ describe("intelligence navigation access", () => {
     expect(screen.getByRole("link", { name: "Intelligence" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/settings");
   });
+  it("closes the compact menu on Escape and returns focus", async () => {
+    const user = userEvent.setup();
+    render(<MemoryRouter><ProtectedLayout /></MemoryRouter>);
+    const button = screen.getByRole("button", { name: "Menu" });
+    await user.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    await user.tab();
+    await user.keyboard("{Escape}");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(button).toHaveFocus();
+  });
+
+  it("filters actual navigation commands, including no matches, and activates the highlighted route", async () => {
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={["/dashboard"]}><Routes><Route element={<ProtectedLayout />}>
+      <Route path="/dashboard" element={<h1>Home</h1>} />
+      <Route path="/meetings" element={<h1>Library</h1>} />
+      <Route path="/analytics" element={<h1>Charts</h1>} />
+    </Route></Routes></MemoryRouter>);
+    await user.keyboard("{Control>}k{/Control}");
+    const input = screen.getByRole("combobox");
+    expect(input).toHaveFocus();
+    await user.type(input,"zzzz");
+    expect(screen.getByRole("status")).toHaveTextContent("No matching pages");
+    await user.clear(input);
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("option",{selected:true})).toHaveTextContent("Meetings");
+    await user.keyboard("{Enter}");
+    expect(screen.getByText("Library")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(screen.getByRole("button",{name:"Quick navigation"}));
+    await user.click(screen.getByRole("option",{name:"Analytics"}));
+    expect(screen.getByText("Charts")).toBeInTheDocument();
+  });
+
   it("redirects an unauthenticated visitor out of the intelligence route", () => {
     auth.isAuthenticated = false;
     render(<MemoryRouter initialEntries={["/intelligence"]}><Routes><Route element={<ProtectedLayout />}><Route path="/intelligence" element={<h1>Evidence workspace</h1>} /></Route><Route path="/login" element={<h1>Sign in</h1>} /></Routes></MemoryRouter>);
@@ -23,7 +58,7 @@ describe("intelligence navigation access", () => {
     expect(screen.queryByRole("heading", { name: "Evidence workspace" })).not.toBeInTheDocument();
   });
   it("registers Settings under the authenticated workspace route", () => {
-    const workspace = router.routes.find((route) =>
+    const workspace = router.routes[0].children?.find((route) =>
       "children" in route && route.children?.some((child) => "path" in child && child.path === "/settings"),
     );
     expect(workspace).toBeDefined();
@@ -49,6 +84,6 @@ describe("intelligence navigation access", () => {
 
     const main = screen.getByRole("main");
     await waitFor(() => expect(document.activeElement).toBe(main));
-    expect(document.title).toBe("Intelligence · MannerAI Meetings");
+    expect(document.title).toBe("Intelligence · Converra");
   });
 });

@@ -6,6 +6,7 @@ import { meetingApi } from "../../services/meetingApi";
 import { ApiError } from "../../utils/apiClient";
 import MeetingsPage from "../Meetings";
 
+vi.mock("../../services/authApi", () => ({ authApi: { connection: async () => ({ connected: true }) } }));
 vi.mock("../../services/meetingApi", () => ({
   meetingApi: {
     recover: vi.fn(), send: vi.fn(), list: vi.fn(), getById: vi.fn(), getTranscript: vi.fn(), getSummary: vi.fn(), listTasks: vi.fn(), setTaskStatus: vi.fn(),
@@ -145,7 +146,15 @@ describe("MeetingDetailsPage", () => {
     fireEvent.change(screen.getByLabelText("Subject"), {target:{value:"New subject"}});
     expect(send).toBeDisabled();
     fireEvent.click(screen.getByRole("checkbox"));
+    await screen.findByText(/Gmail connected/);
     fireEvent.click(send);
+    const modal = screen.getByRole("dialog");
+    expect(modal).toHaveTextContent("test@example.com");
+    expect(modal).toHaveTextContent("New subject");
+    fireEvent.click(screen.getByText("Cancel send"));
+    expect(meetingApi.send).not.toHaveBeenCalled();
+    fireEvent.click(send);
+    fireEvent.click(screen.getByText("Send email"));
     expect(await screen.findByRole("alert")).toHaveTextContent("Delivery unconfirmed");
     expect(meetingApi.send).toHaveBeenCalledOnce();
     expect(screen.queryByText("Send via Gmail")).not.toBeInTheDocument();
@@ -213,7 +222,7 @@ describe("MeetingDetailsPage", () => {
     renderPage();
     fireEvent.click(await screen.findByRole("tab", { name: "Tasks" }));
     expect(await screen.findByText("Suggested assignee (unverified): Ravi")).toBeInTheDocument();
-    expect(screen.getByText("Assignee linked")).toBeInTheDocument();
+    expect(screen.getByText("Confirmed member linked")).toBeInTheDocument();
     expect(screen.queryByText("Suggested assignee (unverified): Asha")).toBeNull();
   });
 

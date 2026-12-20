@@ -27,20 +27,24 @@ describe("SettingsPage", () => {
     await screen.findByText("Gmail disconnected");
     fireEvent.click(screen.getByText("Connect Gmail"));
     fireEvent.click(await screen.findByText("Disconnect Gmail"));
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(authApi.disconnect).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Disconnect Gmail"));
+    fireEvent.click(screen.getByText("Disconnect"));
     await screen.findByText("Gmail disconnected");
     expect(auth.logout).not.toHaveBeenCalled();
   });
   it("shows supported account and workspace data without displaying internal IDs", async () => {
     render(<SettingsPage />);
     expect(await screen.findByText("Owner workspace")).toBeInTheDocument();
-    expect(screen.getByLabelText("Email address")).toHaveValue("owner@example.test");
+    expect(screen.getByLabelText("Email address")).toHaveTextContent("owner@example.test");
     expect(screen.queryByText("internal-org-id")).not.toBeInTheDocument();
-    expect(screen.getByText(/Preference controls are not available/)).toBeInTheDocument();
+    expect(screen.queryByText(/Preference controls/)).toBeNull();
   });
   it("does not let profile edits rebind the verified identity", async () => {
     render(<SettingsPage />);
     await screen.findByText("Owner workspace");
-    expect(screen.getByLabelText("Email address")).toHaveAttribute("readonly");
+    expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByText("Save profile")).not.toBeInTheDocument();
   });
   it("keeps account settings usable when workspace lookup fails", async () => {

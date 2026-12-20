@@ -1,9 +1,10 @@
+import { Excerpt } from "../../components/ui/Excerpt";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { searchApi, type SemanticSearchResult } from "../../services/searchApi";
 import { ApiError } from "../../utils/apiClient";
 import { PageHeader } from "../../components/ui/PageHeader";
-import { Panel } from "../../components/ui/Panel";
+import { Icon } from "../../components/ui/Icon";
 import { StatePanel } from "../../components/ui/StatePanel";
 import { Button } from "../../components/ui/Button";
 
@@ -74,11 +75,11 @@ export default function SearchPage() {
 
   return (
     <section className="search-page" aria-labelledby="search-title">
-      <PageHeader eyebrow="Find in your workspace" title="Search meetings" titleId="search-title" description="Search current, owner-authorized transcript excerpts with source context." />
-      <Panel id="semantic-search-panel" eyebrow="Transcript search" title="What are you looking for?" className="intelligence-query-panel">
+      <PageHeader eyebrow="Find in your workspace" title="Search your meetings" titleId="search-title" description="Find a passage in your transcripts and open the original meeting." />
       <form className="search-form" onSubmit={submit} noValidate>
-        <label htmlFor="meeting-search-query">Search query</label>
+        <label className="sr-only" htmlFor="meeting-search-query">Search query</label>
         <div className="search-controls">
+          <Icon name="search" />
           <input
             id="meeting-search-query"
             type="search"
@@ -100,9 +101,8 @@ export default function SearchPage() {
         </div>
         {validationError
           ? <p id="search-validation-error" className="form-message form-error" role="alert">{validationError}</p>
-          : <p id="search-score-help" className="field-hint">Higher scores indicate closer matches. Scores are not percentages.</p>}
+          : <p id="search-score-help" className="field-hint">Looking for an answer across meetings? <Link to="/intelligence">Explore Intelligence</Link></p>}
       </form>
-      </Panel>
 
       {loading && <p className="search-message" role="status" aria-busy="true">Searching transcripts…</p>}
       {!loading && error && <StatePanel kind="error" title="Search could not be completed" description={error} action={<Button variant="primary" type="button" onClick={() => void runSearch(submittedQuery)}>Retry search</Button>} />}
@@ -110,25 +110,35 @@ export default function SearchPage() {
       {!loading && results && results.length > 0 && <>
         <p className="search-result-count" role="status">{results.length} {results.length === 1 ? "result" : "results"} for “{submittedQuery}”</p>
         <ol className="search-results">
-          {results.map((result) => {
+          {results.map((result, index) => {
             const time = sourceTime(result.start_ms, result.end_ms);
             return <li className="search-result-card" key={result.chunk_id}>
               <div className="search-result-topline">
-                <span className="search-score" title="Raw Qdrant score; higher is more similar">Similarity score: {result.score}</span>
-                {result.language && <span className="search-language">{result.language}</span>}
+                <span>Transcript excerpt · Part {result.chunk_index + 1}</span>
+                {result.language && <span>{languageName(result.language)}</span>}
               </div>
-              <blockquote>{result.text}</blockquote>
+              <Excerpt text={result.text} />
               <div className="search-source">
-                <span className="source-reference">Transcript · chunk {result.chunk_index + 1}</span>
-                <details className="source-identifiers"><summary>Source references</summary><code>Meeting {result.meeting_id} · Transcript {result.transcript_id} · chunk {result.chunk_id}</code></details>
-                {result.source_segments.map((segment) => <span key={segment.index}>{segment.speaker ? `Speaker ${segment.speaker}` : `Segment ${segment.index + 1}`}</span>)}
+                {Array.from(new Set(result.source_segments.map(segment => segment.speaker))).filter(Boolean).map(name =>
+                  <span key={name}>Speaker {name}</span>)}
                 {time && <span>Transcript time · {time}</span>}
-                <Link to={`/meetings/${encodeURIComponent(result.meeting_id)}`} aria-label={`Open source meeting ${result.meeting_id}`}>Open source meeting</Link>
+                <Link to={`/meetings/${encodeURIComponent(result.meeting_id)}`} aria-label={`Open source meeting for result ${index + 1}`}>Open source meeting</Link>
               </div>
+              <details className="source-identifiers"><summary>Source details</summary>
+                <p title="Higher scores indicate closer matches">Similarity score: {result.score}</p>
+                <p>Higher scores indicate closer matches. Scores are not percentages.</p>
+                <code>Meeting {result.meeting_id} · Transcript {result.transcript_id} · chunk {result.chunk_id}</code>
+                {result.source_segments.map(segment => <div key={segment.index}>Segment {segment.index+1} · {segment.speaker || "Unknown speaker"}</div>)}
+              </details>
             </li>;
           })}
         </ol>
       </>}
     </section>
   );
+}
+
+function languageName(code: string) {
+  try { return new Intl.DisplayNames(["en"], {type:"language"}).of(code) ?? code; }
+  catch { return code; }
 }

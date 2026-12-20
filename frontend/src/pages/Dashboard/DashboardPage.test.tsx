@@ -59,7 +59,9 @@ describe("DashboardPage", () => {
   it("shows a retry action when requests fail", async () => {
     vi.mocked(analyticsApi.getOverview).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(overview);
     renderDashboard();
-    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t load totals");
+    expect(screen.getByText("No follow-ups are scheduled yet.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(analyticsApi.getOverview).toHaveBeenCalledTimes(2));
     expect(await screen.findByRole("heading", { name: "Open tasks" })).toBeInTheDocument();
   });

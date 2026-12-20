@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ApiError } from "../../utils/apiClient";
 import { analyticsApi, type AnalyticsOverview, type UpcomingFollowup } from "../../services/analyticsApi";
 import { meetingApi, type MeetingListItem } from "../../services/meetingApi";
 import { Button } from "../../components/ui/Button";
@@ -11,19 +10,15 @@ import { StatePanel } from "../../components/ui/StatePanel";
 import { StatusBadge } from "../../components/ui/StatusBadge";
 
 type DashboardData = {
-  overview: AnalyticsOverview;
-  followups: UpcomingFollowup[];
+  overview?: AnalyticsOverview;
+  followups?: UpcomingFollowup[];
   followupTotal: number;
-  meetings: MeetingListItem[];
+  meetings?: MeetingListItem[];
 };
-
-function messageFor(error: unknown): string {
-  return error instanceof ApiError ? error.message : "Unable to load dashboard data. Try again.";
-}
 
 function formatDate(value: string): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(date);
 }
 
 export default function DashboardPage() {
@@ -36,14 +31,23 @@ export default function DashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [overview, followups, meetings] = await Promise.all([
+      const [overview, followups, meetings] = await Promise.allSettled([
         analyticsApi.getOverview(),
         analyticsApi.getUpcomingFollowups(),
         meetingApi.list(1, 5),
       ]);
-      setData({ overview, followups: followups.items, followupTotal: followups.pagination.total, meetings: meetings.items });
-    } catch (reason) {
-      setError(messageFor(reason));
+      const failed = [
+        overview.status === "rejected" && "totals",
+        meetings.status === "rejected" && "recent meetings",
+        followups.status === "rejected" && "upcoming follow-ups",
+      ].filter(Boolean);
+      if (failed.length) setError(`Couldn’t load ${failed.join(", ")}.`);
+      setData({
+        overview: overview.status === "fulfilled" ? overview.value : undefined,
+        meetings: meetings.status === "fulfilled" ? meetings.value.items : undefined,
+        followups: followups.status === "fulfilled" ? followups.value.items : undefined,
+        followupTotal: followups.status === "fulfilled" ? followups.value.pagination.total : 0,
+      });
     } finally {
       setLoading(false);
     }
@@ -53,53 +57,45 @@ export default function DashboardPage() {
 
   if (loading) return (
     <section className="dashboard" aria-busy="true" aria-labelledby="dashboard-title">
-      <PageHeader eyebrow="Your workspace" title="Your meetings, in focus" titleId="dashboard-title" description="A clear view of the conversations and commitments that matter." />
+      <PageHeader eyebrow="Your workspace" title="Overview" titleId="dashboard-title" description="Recent meetings, commitments and upcoming follow-ups." />
       <p className="sr-only" role="status">Loading dashboard…</p>
       <div className="dashboard-skeleton" aria-hidden="true"><span /><span /><span /><span /></div>
       <div className="dashboard-content-grid"><div className="dashboard-panel skeleton-panel" /><div className="dashboard-panel skeleton-panel" /></div>
     </section>
   );
 
-  if (error) return (
-    <section className="dashboard" aria-labelledby="dashboard-title">
-        <PageHeader eyebrow="Your workspace" title="Your meetings, in focus" titleId="dashboard-title" description="A clear view of the conversations and commitments that matter." />
-      <StatePanel kind="error" title="We couldn’t reach your workspace" description={error} action={<Button variant="primary" icon={<Icon name="refresh" />} onClick={() => setAttempt((value) => value + 1)} type="button">Try again</Button>} />
-    </section>
-  );
   if (!data) return null;
 
-  const cards = [
+  const cards = data.overview ? [
     { label: "Meetings", value: data.overview.total_meetings, tone: "blue" },
     { label: "Open tasks", value: data.overview.open_tasks, tone: "amber" },
     { label: "Completed tasks", value: data.overview.completed_tasks, tone: "green" },
     { label: "Decisions", value: data.overview.decisions, tone: "violet" },
-  ] as const;
+  ] : [];
 
   return (
     <section className="dashboard" aria-labelledby="dashboard-title">
       <PageHeader
         eyebrow="Your workspace"
-        title="Your meetings, in focus"
+        title="Overview"
         titleId="dashboard-title"
-        description="A clear view of the conversations and commitments that matter."
-        action={<Button variant="quiet" icon={<Icon name="refresh" />} onClick={() => setAttempt((value) => value + 1)} type="button" disabled={loading}>Refresh</Button>}
+        description="Recent meetings, commitments and upcoming follow-ups."
+        action={<div className="actions"><Button variant="quiet" icon={<Icon name="refresh" />} onClick={() => setAttempt((value) => value + 1)} type="button" disabled={loading}>Refresh</Button>{!!data.meetings?.length && <Link className="button button-primary" to="/upload"><Icon name="plus" /> Add transcript</Link>}</div>}
       />
 
-      <div className="metric-grid" aria-label="Workspace overview">
+      {error && <div className="dashboard-message" role="alert">{error}
+        <Button variant="quiet" onClick={() => setAttempt(value => value + 1)} type="button">Try again</Button>
+      </div>}
+      {data.overview && data.overview.total_meetings > 0 && <div className="metric-grid" aria-label="Workspace overview">
         {cards.map((card) => <article className={`metric-card metric-${card.tone}`} key={card.label}>
-          <span className="metric-dot" aria-hidden="true" />
+          <Icon name={card.tone === "blue" ? "calendar" : card.tone === "amber" ? "tasks" : card.tone === "green" ? "check" : "decision"} size={20} />
           <h2>{card.label}</h2>
           <p>{card.value.toLocaleString()}</p>
         </article>)}
-        <article className="metric-card metric-cobalt">
-          <span className="metric-dot" aria-hidden="true" />
-          <h2>Upcoming follow-ups</h2>
-          <p>{data.followupTotal.toLocaleString()}</p>
-        </article>
-      </div>
+      </div>}
 
       <div className="dashboard-content-grid">
-        <Panel id="recent-meetings-title" className="recent-panel" eyebrow="Meeting library" title="Recent meetings" action={<Link className="text-action" to="/meetings">All meetings <Icon name="arrow" size={16} /></Link>}>
+        {data.meetings && <Panel id="recent-meetings-title" className="recent-panel" eyebrow="Meeting library" title="Recent meetings" action={<Link className="text-action" to="/meetings">All meetings <Icon name="arrow" size={16} /></Link>}>
           {data.meetings.length === 0 ? (
             <StatePanel kind="empty" className="dashboard-empty-state" title="Your meeting space starts here" description="Bring in a transcript to create your first meeting record." action={<Link className="button button-primary" to="/upload"><Icon name="plus" /><span>Add transcript</span></Link>} />
           ) : (
@@ -108,20 +104,29 @@ export default function DashboardPage() {
                 <span className="meeting-monogram" aria-hidden="true">{meeting.title.trim().charAt(0).toUpperCase() || "M"}</span>
                 <span className="meeting-copy"><strong>{meeting.title}</strong><span>{meeting.scheduled_at ? formatDate(meeting.scheduled_at) : `Added ${formatDate(meeting.created_at)}`}</span></span>
               </Link>
-              <div className="meeting-state"><StatusBadge status={meeting.processing_status ?? meeting.status} /><Icon name="arrow" size={16} /></div>
+              <div className="meeting-state"><StatusBadge status={meeting.processing_status ?? meeting.status} label={meeting.processing_status === "partial" ? "Needs attention" : undefined} /><Icon name="arrow" size={16} /></div>
             </li>)}</ul>
           )}
-        </Panel>
+        </Panel>}
 
-        <Panel id="upcoming-title" className="followups-panel" eyebrow="Keep momentum" title="Up next" action={<span className="count-badge" aria-label={`${data.followupTotal} scheduled follow-ups`}>{data.followupTotal}</span>}>
+        <aside className="attention">
+        {data.meetings?.some(m => ["partial","failed"].includes(m.processing_status ?? "")) &&
+          <section><h2>Needs attention</h2>{data.meetings.filter(m => ["partial","failed"].includes(m.processing_status ?? "")).map(m =>
+            <Link key={m.id} to={`/meetings/${encodeURIComponent(m.id)}`}>{m.title} · Review processing <Icon name="chevron" size={14} /></Link>)}</section>}
+        {data.followups && <Panel id="upcoming-title" className="followups-panel" eyebrow="Keep momentum" title="Upcoming follow-ups" action={<span className="count-badge" aria-label={`${data.followupTotal} scheduled follow-ups`}>{data.followupTotal}</span>}>
           {data.followups.length === 0 ? <div className="compact-empty"><span className="empty-state-mark" aria-hidden="true"><Icon name="calendar" size={20} /></span><p>No follow-ups are scheduled yet.</p></div> : <ul className="followup-list">{data.followups.map((item) => <li key={item.id}>
             <span className="followup-marker" aria-hidden="true" />
             <span className="followup-content"><Link className="followup-subject" to={`/meetings/${encodeURIComponent(item.meeting_id)}`}>{item.subject}</Link><time dateTime={item.scheduled_at}>{formatDate(item.scheduled_at)}</time></span>
           </li>)}</ul>}
           {data.followupTotal > data.followups.length && <p className="panel-footnote">Showing the next {data.followups.length} of {data.followupTotal} scheduled.</p>}
-        </Panel>
+        </Panel>}
+        <nav className="quick" aria-label="Workspace shortcuts">
+          <Link to="/search"><Icon name="search" /><span>Search transcripts<small>Locate a passage</small></span><Icon name="chevron" /></Link>
+          <Link to="/intelligence"><Icon name="branch" /><span>Intelligence<small>Compare meeting evidence</small></span><Icon name="chevron" /></Link>
+          <Link to="/analytics"><Icon name="chart" /><span>Analytics<small>Track completed work</small></span><Icon name="chevron" /></Link>
+        </nav>
+        </aside>
       </div>
-      <p className="dashboard-data-note">Overview reflects saved meeting records and follow-up schedules.</p>
     </section>
   );
 }

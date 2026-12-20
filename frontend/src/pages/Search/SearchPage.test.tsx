@@ -35,11 +35,11 @@ describe("SearchPage", () => {
     renderPage();
     submitQuery("  hiring plan  ");
     expect(await screen.findByText("The team approved the hiring plan.")).toBeInTheDocument();
-    expect(screen.getByText("Similarity score: 0.87")).toHaveAttribute("title", "Raw Qdrant score; higher is more similar");
-    fireEvent.click(screen.getByText("Source references"));
+    expect(screen.getByText("Similarity score: 0.87")).toHaveAttribute("title", "Higher scores indicate closer matches");
+    fireEvent.click(screen.getByText("Source details"));
     expect(screen.getByText(/00000000-0000-4000-8000-000000000001/)).toBeInTheDocument();
     expect(screen.getByText("Transcript time · 1:02–1:07")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Open source meeting/ })).toHaveAttribute("href", "/meetings/00000000-0000-4000-8000-000000000001");
+    expect(screen.getByRole("link", { name: "Open source meeting for result 1" })).toHaveAttribute("href", "/meetings/00000000-0000-4000-8000-000000000001");
     expect(searchApi.search).toHaveBeenCalledWith("hiring plan");
   });
 

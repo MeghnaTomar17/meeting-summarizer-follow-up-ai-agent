@@ -65,6 +65,20 @@ describe("AnalyticsPage", () => {
     expect(await screen.findByRole("img", { name: "Task completion over time. 2026-12-14: 2" })).toBeInTheDocument();
   });
 
+  it("exposes a zero bucket and keyboard feedback for exact UTC counts", async () => {
+    resolveAnalytics();
+    vi.mocked(analyticsApi.getTaskCompletionTrends).mockResolvedValue({available:true,weeks:[
+      {week_start:"2026-12-07",count:0}, {week_start:"2026-12-14",count:42},
+    ]});
+    render(<MemoryRouter><AnalyticsPage /></MemoryRouter>);
+    const datum = await screen.findByRole("button", {name:"Week starting 2026-12-14, 42"});
+    expect(screen.getByRole("button",{name:"Week starting 2026-12-07, 0"})).toBeInTheDocument();
+    fireEvent.focus(datum);
+    expect(screen.getByText("2026-12-14 · 42 events")).toBeInTheDocument();
+    fireEvent.keyDown(datum, {key:"Escape"});
+    expect(screen.queryByText("2026-12-14 · 42")).toBeNull();
+  });
+
   it("maps weekly meetings, decisions, current task counts, unavailable history, and exact topic totals", async () => {
     resolveAnalytics();
     render(<MemoryRouter><AnalyticsPage /></MemoryRouter>);
@@ -76,7 +90,7 @@ describe("AnalyticsPage", () => {
 
     expect(screen.getByText(/No completion timestamp or status-transition history/)).toBeInTheDocument();
     expect(screen.getByRole("img", { name: /Recurring topics\. Hiring: 3, Budget: 1/ })).toBeInTheDocument();
-    expect(screen.getByText(/Exact normalized topic strings/)).toBeInTheDocument();
+    expect(screen.getByText(/Counts group matching topic labels/)).toBeInTheDocument();
     expect(screen.getByText("Approval delays")).toBeInTheDocument();
     expect(screen.getByText("Sam")).toBeInTheDocument();
     expect(screen.getByText("8 segments · 1 without a speaker label")).toBeInTheDocument();

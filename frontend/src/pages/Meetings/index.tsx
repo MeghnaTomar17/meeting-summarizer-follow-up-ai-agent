@@ -24,7 +24,7 @@ function errorMessage(error: unknown): string {
 function meetingDate(value: string | null): string {
   if (!value) return "Date not set";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(date);
 }
 
 function restoredLibraryState(value: unknown): { page: number; query: string; processingFilter: ProcessingStatus | "all" } {
@@ -82,7 +82,7 @@ export default function MeetingsPage() {
         title="Meetings"
         titleId="meetings-title"
         description="A searchable record of your conversations and the work they set in motion."
-        action={<Button variant="quiet" icon={<Icon name="refresh" />} onClick={() => setAttempt((value) => value + 1)} type="button" disabled={loading}>Refresh</Button>}
+        action={<div className="actions"><Button variant="quiet" icon={<Icon name="refresh" />} onClick={() => setAttempt((value) => value + 1)} type="button" disabled={loading}>Refresh</Button>{result && result.pagination.total > 0 && <Link className="button button-primary" to="/upload"><Icon name="plus" /> Add transcript</Link>}</div>}
       />
 
       <div className="meeting-library-tools">
@@ -99,7 +99,7 @@ export default function MeetingsPage() {
           </select>
         </label>
       </div>
-      {result && <p className="meeting-library-count" aria-live="polite"><strong>{result.pagination.total.toLocaleString()}</strong> {result.pagination.total === 1 ? "meeting" : "meetings"} in your library <span>· Filters apply to this page of results</span></p>}
+      {result && <p className="meeting-library-count" aria-live="polite"><strong>{result.pagination.total.toLocaleString()}</strong> {result.pagination.total === 1 ? "meeting" : "meetings"} in your library <span>· Filters apply to this page of results{(query || processingFilter !== "all") && ` · ${meetings.length} matching on this page`}</span></p>}
 
       {loading && <div className="meeting-library-skeleton" role="status" aria-busy="true"><span className="sr-only">Loading meetings…</span><i /><i /><i /></div>}
       {!loading && error && <StatePanel kind="error" title="Your meetings couldn’t load" description={error} action={<Button variant="primary" icon={<Icon name="refresh" />} onClick={() => setAttempt((value) => value + 1)} type="button">Try again</Button>} />}
@@ -113,12 +113,12 @@ export default function MeetingsPage() {
               <span className="meeting-monogram" aria-hidden="true">{meeting.title.trim().charAt(0).toUpperCase() || "M"}</span>
               <div className="meeting-library-copy">
                 <h2><Link to={`/meetings/${encodeURIComponent(meeting.id)}`} state={{ fromMeetingLibrary: { page, query, processingFilter } }}>{meeting.title}</Link></h2>
-                <p><time dateTime={meeting.scheduled_at ?? meeting.created_at}>{meetingDate(meeting.scheduled_at ?? meeting.created_at)}</time><span aria-hidden="true">·</span><span>{meeting.scheduled_at ? "Scheduled" : "Added"}</span></p>
+                <p><time dateTime={meeting.scheduled_at ?? meeting.created_at}>{meetingDate(meeting.scheduled_at ?? meeting.created_at)}</time>{!meeting.scheduled_at && <span>Added</span>}</p>
               </div>
             </div>
             <div className="meeting-library-status" aria-label="Meeting and processing status">
-              <StatusBadge status={meeting.status} />
-              {meeting.processing_status ? <StatusBadge status={meeting.processing_status} label={`AI ${meeting.processing_status.replaceAll("_", " ")}`} /> : <span className="status-unavailable">No AI job</span>}
+              {meeting.processing_status !== "partial" && <span className="administrative" title="Meeting record state">{meeting.status}</span>}
+              {meeting.processing_status ? <StatusBadge status={meeting.processing_status} label={meeting.processing_status === "partial" ? "Needs attention" : `AI ${meeting.processing_status.replaceAll("_", " ")}`} /> : <span className="status-unavailable">No AI job</span>}
             </div>
             <Link className="meeting-open-link" to={`/meetings/${encodeURIComponent(meeting.id)}`} state={{ fromMeetingLibrary: { page, query, processingFilter } }} aria-label={`Open ${meeting.title}`}><span>Open</span><Icon name="arrow" size={17} /></Link>
           </li>
