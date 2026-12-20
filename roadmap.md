@@ -1,5 +1,19 @@
 # MannerAI Meetings Platform — Project Roadmap
 
+> **December 22 release amendment** — Audio upload, speech-to-text, Whisper,
+> diarization and transcription infrastructure are post-release enhancements.
+> The release accepts pasted text and existing transcript files. Google-only
+> sign-in, Gmail approval and delivery, and functional stabilization remain
+> release requirements. The owner confirmed functional acceptance through
+> Task 11C. Earlier phase notes are historical. Individual recovery was
+> exercised successfully. Initial extraction can still fail occasionally.
+> See the [local recovery procedure](docs/operations/task11-acceptance.md).
+>
+> The next phase is frontend refinement. Production work remains open,
+> including durable storage, backups, capacity verification, packaging,
+> CI/CD, deployment and production acceptance. Local RAM measurements
+> do not establish production capacity.
+
 > **Source of Truth**
 >
 > This document is the canonical roadmap for the entire Meeting Summarizer & Follow-Up AI Agent project.

@@ -2031,3 +2031,425 @@ application integration and sustained resource behavior remain unverified.
   peak memory under service load. The earlier 160-segment matrix predates
   the revised Insights request (small prompt changed from 597 to 651).
   Treat it as historical sizing. Account for the actual request each time.
+
+
+## Task 10 · December 19 stabilization evidence
+
+The reference commit is `e8174f067cd7c4d1f0483d266a32a76d49e99152`.
+Tasks 06–09 were a shared uncommitted tree. There is no independent Task 09
+commit for a binary regression comparison. The earlier owner runs established
+working ingestion and retrieval. Preserve the original reports and the failed
+meeting. A fresh shell passing Insights never established the previous cause.
+
+### What changed before the failure
+
+- Earlier integration added isolated Compose, a verified Alembic connection,
+  Windows launch and diagnostic scripts, Cedar fixtures and browser controls.
+  The dispatcher logged readiness, the outbox ordered indexing before AI on
+  tied creation times, and the worker deferred persistence imports until execution.
+- Task 09 added the task completion event migration and analytics, task updates,
+  input and layout changes, delivery-action filtering in Decisions, structured
+  `record_id` normalization, mixed-status prompt guidance and duplicate ID checks.
+  The follow-up agent, provider, structured validator, mapper and budget policy
+  matched the reference at the start of Task 10. Neither successful prior runs
+  nor unchanged source prove the precise cause of the later failure.
+
+### Evidence preserved before edits to the launcher
+
+The guarded read-only Task 06 diagnostic on revision 0018 found three meetings,
+three completed indexes, two complete jobs and one partial. Follow-ups had two
+successes and one `malformed_output`. Each other operation had three successes.
+There were two drafts, one task completion event, six published outbox entries,
+three Qwen points and zero queued or unacknowledged Celery messages. No records
+were changed. The owner identified Cedar Launch 1. No rejected output was retained.
+
+The Ollama client can reject an incomplete response, invalid envelope, empty
+content or length cutoff. The structured parser rejects invalid JSON, missing
+or extra fields and invalid values. Those routes share the same public failure.
+No original field diagnostic survives. Recipient constraints in the validators
+were more precise than the prompt. A bounded correction now runs only on a
+recipient validation issue, using the original transcript, the same strict schema,
+the same budget scope and fresh runtime checks. Rejected text never enters a prompt.
+A partially successful job can queue only failed operations with malformed,
+timeout or unavailable codes. The owner, latest source job, permissions and
+current transcript are checked under the meeting lock. The original results remain
+unchanged. Permanent failures, ambiguous job results, and wholly failed jobs
+without operation details require diagnosis. The latest job drives the status strip.
+
+### Answer failures
+
+At 21:20:05 the local log recorded AI 503, Gateway ERROR and Gateway 503.
+The browser retained evidence. Exploration and question answering independently
+retrieve evidence. The Gateway authenticates the user, queries structured records
+and Search, checks current transcript sources and forwards a signed owner request
+to `/internal/intelligence/answers`. The AI service builds the citation map,
+checks evidence eligibility, verifies the running identity, parity artifact,
+tokenizer and rendered request fit, then requests structured generation. Schema,
+duplicate, unknown ID and question-specific checks precede a successful response.
+Previously the AI route collapsed every exception into one 503 and the Gateway
+client and orchestration layer dropped its cause. An insufficiency answer is a
+successful response. The missing category prevents attributing the 503 to a
+particular check, Task 09 change, resource exhaustion or model behavior.
+
+Generation now constrains citation IDs to the verified evidence set. The same
+schema reaches rendering and generation. Independent citation checks remain.
+The API passes a short allowlist of failure codes. The launcher records safe
+failure labels and selected endpoint suffixes without IDs or text. The owner
+must verify the two-source question with a real local generation.
+
+### Resource and HTTP evidence
+
+On the second run the unsigned Meeting probe at 20:49:24 and proxied Gateway
+probe at 20:49:35 expected 401. Four paired Meeting and Gateway 404s appeared
+between 21:12:38 and 21:13:05 before the job finished at 21:14:43. A missing
+latest summary during processing is plausible. The old log did not retain paths,
+so these 404s and later Gateway 401s at 21:17:39 and 21:20:19 remain unclassified.
+Do not suppress access checks or assume every 401 is a defect.
+
+RAM measured 1.22 GiB free at 21:19:47, 1.18 at 21:20:47, 1.07 at 21:21:47
+and 5.15 at 21:25:47. The later idle check found 5.90 GiB free, no resident
+models via Ollama and stopped application services. No active residency trace
+was available for the failure. There is no demonstrated OOM or leak. Inspect
+the next sequential run using the launcher samples and residency diagnostics.
+
+The first Task 10 backend discovery exposed a stale table expectation, two
+partial-job fixtures without result metadata and three offline harness import
+errors from service roots sharing the app package name. The fixtures and
+test import isolation were corrected. A second discovery overlapped the
+change from a single recipient to an address list and loaded both contracts.
+The delivery test consequently failed on the earlier schema. A fresh focused
+run passed 89 tests. Use the subsequent clean discovery for release counts.
+
+Final fresh discovery on Windows ran 1,085 backend tests in 351.964 seconds.
+1,047 passed, 38 opt-in tests skipped and zero failed. Frontend passed all
+95 tests in 16 files. The final delivery-state change passed a focused rerun
+of all 18 meeting detail tests and another typechecked production build.
+The suite used mock providers. The separate intercepted Edge check exercised
+the built popup, callback, Gmail connection and disconnect. Synthetic DPAPI
+configuration verified the eight child environments. Temporary in-memory
+PostgreSQL exercised the 0018 and 0019 SQL on minimal tables, subject
+uniqueness and the compiled owner-scoped completion query. The real
+application database remained at 0018. No live Google, email or inference
+test was performed by the assistant. Owner acceptance is pending.
+
+## Task 11 · Cedar answer timeouts and operation recovery
+
+Owner acceptance supersedes the Task 10 pending note. 36 of 38 checks passed
+on disposable revision 0019. Both answer requests failed. The unsupported
+question never reached a completed sufficiency assessment. See the
+[remaining owner checks](../operations/task11-acceptance.md).
+
+### Timing evidence and correction
+
+Filtered Windows Ollama and launcher events, December 19 local time.
+Durations below are seconds. Runner start times are included in their phase.
+
+| Event | First request | Second request |
+| --- | ---: | ---: |
+| Embed completed | 23:27:35, 1.80 | 23:29:36, 1.97 |
+| Debug render completed | 23:27:42, 3.46 | 23:29:42, 3.72 |
+| First runner startup | 3.30 | 3.55 |
+| Reload, options changed, logged num_ctx 4096 | 23:27:42 | 23:29:42 |
+| Second runner startup | 4.06 | 3.80 |
+| Chat ended HTTP 500 | 23:28:12, 29.99 | 23:30:12, 29.99 |
+| AI ModelTimeoutError and both HTTP 503s | 23:28:12 | 23:30:12 |
+
+The launcher's AI environment inherited a 30 s Ollama timeout from local
+settings. Reproduced through the settings and HTTPX factory offline. The AI
+service recorded the timeout and the Gateway logged a downstream failure
+inside its 120 s allowance. A received Ollama 500 maps to provider unavailable.
+The two cutoffs strongly implicate the provider transport deadline. The old
+logs cannot identify the exact exception subtype, prove server-side cancellation
+or separate prompt evaluation from decoding. Rendering succeeded before chat.
+The interactive lock rejects contention immediately. No waiting, concurrent
+worker generation or embedding overlap was established. The worker had finished
+earlier. Thirty-second residency permits cold starts between questions.
+Available RAM fell to 2.54 and 2.23 GiB and recovered to 5.16 GiB with no
+resident model. No OOM, leak, model defect or sustainable CPU latency established.
+
+- scripts/task06.py sets 90 s for the AI process only. This provisional ceiling
+  allows room beyond the observed 30 s cutoff while retaining 20 s of nominal
+  headroom for preflight within the 110 s AI deadline and another 10 s before
+  the local Gateway timeout. HTTPX limits individual I/O phases. The service
+  deadline bounds the complete answer call. Neither the worker nor .env changed.
+- backend/ai-service/llm/ollama_runtime.py and ollama_client.py send the same
+  approved 10240 context for interactive debug rendering and chat, removing
+  the configuration mismatch. Keep 30 s residency, model identity, parity,
+  256 margin, 4096 ceiling and 2048 answer reserve. The reserve limits output,
+  without evidence that generation used it all. No retry or architecture change.
+- backend/ai-service/app/routes.py enforces the service deadline.
+  backend/gateway-service/app/routes/cross_meeting.py measures retrieval through
+  answer return. backend/gateway-service/app/services/ai_client.py distinguishes
+  Gateway transport timeouts in logs. scripts/task06_stack.py collects only
+  approved timing and error fields, RAM samples and model presence. Provider
+  [chat durations](https://docs.ollama.com/api/chat) are converted from ns to ms.
+  Missing counts are omitted. Debug render loading is part of preflight.
+- frontend/src/pages/Intelligence/index.tsx blocks overlapping submissions and
+  explains the wait. frontend/src/services/crossMeetingApi.ts and
+  frontend/src/utils/apiClient.ts apply a 215 s browser signal to answering,
+  allowing for structured retrieval, search, revision checks and generation.
+  Navigation suppresses stale UI results. Browser abort cannot guarantee that
+  a provider immediately stops. No automatic inference retry was added.
+
+### Relevance and grounding
+
+Qwen embeddings feed owner-scoped cosine nearest-neighbour retrieval. Default
+top ten can include every one of five eligible points. The separate structured
+pages can also include unrelated records. Ranking alone cannot establish support.
+Generate retrieves again and checks current transcript identity. No new cutoff.
+
+backend/ai-service/agents/cross_meeting_agent.py retains source text and exact
+record IDs, groups related records with short meeting numbers and omits scores,
+repeated IDs, nulls and segment metadata. The model must check each question
+part for direct support and distinguish documented uncertainty from silence.
+backend/ai-service/app/cross_meeting_answers.py keeps trusted citation resolution
+and existing eligibility checks, replaces speculative abstention prose with a
+fixed response and rejects unsupported currency-symbol amounts in positive
+answers. That narrow check cannot prove semantic entailment, detect every
+number format or verify every claim. Timeout, unavailable provider and invalid
+output remain errors. Live relevance and latency still need owner verification.
+
+### Persisted recovery evidence
+
+Read-only disposable metadata. IDs below are unique prefixes. Each job had
+one recorded attempt and one published AI outbox event. Both recoveries used
+the same owner and transcript with matching requested and reported operations.
+
+| Meeting | Transcript | Initial partial job | Completed recovery | Only retried operation |
+| --- | --- | --- | --- | --- |
+| Launch df932486 | 0eeba425 | 3b2491c4 23:16:13 | 905cd798 23:18:18 | tasks |
+| Pilot b2e37b5e | 85e79f4f | 1563a2be 23:19:13 | 1d17dfb6 23:22:09 | follow_ups |
+
+Each meeting had one index job, summary, task and draft. Prior partial jobs
+remain preserved. Successful operations were excluded from retry. No earlier
+row snapshots exist to prove byte equality. Latest status, selective retry,
+signed job authorization, outbox, idempotency and persistence were exercised
+offline. No recovery logic, Decision, Summary or Insights changes.
+
+Launch recorded malformed output without a field or reason. Tasks has no
+automatic correction. Pilot logged followup_invalid_recipient at 23:20:42.
+The next render and chat completed by 23:21:05, consistent with the single
+recipient correction in code. Follow-up still failed malformed. The rejected
+values and final issue were unavailable. No confirmed truncation, shared
+parser regression or precise invalid field. Variability remains possible.
+
+backend/ai-service/agents/task_agent.py and followup_agent.py expose existing
+nonempty constraints in the model schema, clarify null/date/address handling
+and retain strict validation. Follow-up records correction start and success.
+backend/ai-service/llm/structured_output.py emits bounded allowlisted field
+and error categories only for these two operations. No extra retries.
+
+### Offline verification
+
+31 selected backend modules. Initial run 377 passes and one new test setup
+error from writing to a frozen fixture. Changed to a copied fixture. All 17
+answer tests passed on rerun and one additional deadline cancellation test
+passed separately. Final distinct backend count 379 passed, zero failed or
+skipped. Updated backend/tests/test_ai_ollama_provider.py,
+test_cross_meeting_answer_service.py, test_gateway_ai_client.py,
+test_ai_task_agent.py and test_ai_followup_agent.py. Coverage includes timeout
+propagation, render context, sanitized metrics, grounding and correction bounds.
+Frontend 95 passed across 16 files. Typecheck and production build passed.
+474 distinct passes. Prior Task 10 totals excluded. Mock providers and offline
+settings checks cannot demonstrate live functional acceptance. Audio remains
+post-release. No migrations or production packaging.
+
+## Task 11A · Supported compound question returned insufficient evidence
+
+**Owner evidence, December 20.** 37 of 38 original checks passed. Maple also
+passed all five agents on the first attempt. This is a smoke test only.
+The supported and unsupported answers completed in 36.016 and 32.875 seconds
+at the Gateway. Prompt evaluation took 17.850 and 17.391 seconds. Sampled
+free RAM reached 0.64 and 0.96 GiB, recovering to 4.05 GiB with zero models
+resident. Treat capacity as an open production measurement. No demonstrated
+OOM, leak, hardware minimum, concurrency or throughput conclusion.
+
+**Finding.** The exact UI sentence is emitted only after a schema-valid
+model response with insufficient_evidence true. The UI adds the heading.
+Empty input, policy abstention, invalid citations and malformed output have
+different paths. The 30-token output alone does not show the model's choice.
+The previous prompt required total abstention whenever any part appeared
+unsupported, despite also treating documented uncertainty as valid support.
+That all-or-nothing behavior is confirmed. Why the model made that particular
+choice remains unknown.
+
+Generate retrieves afresh. Default semantic top ten is scoped by owner and
+checked against current transcript references. The Gateway sends the typed
+bundle separately from the browser preview. Each structured page is independently
+bounded. AI formerly serialized all returned records with record UUIDs and
+full chunk text. Duplicate source IDs fail validation. No evidence of silent
+truncation. The old prompt and response were not retained. Historical rankings,
+IDs selected by the model and exact request contents cannot be reconstructed.
+
+**Read-only reconstruction.** Validated disposable bindings and database
+identity at revision 0019. The original owner's current pages had three
+meetings, three tasks, six decisions and four insights. Three owner-filtered
+Qdrant points matched current transcripts. Both fixture statements matched
+stored turns, indexed chunks, reconstructed typed JSON and the old prompt.
+A scroll supplied candidate text without query embedding or score replay.
+After Maple, the same current bundle produced two parts and 24 selectable
+passages. Each expected passage mapped to the correct parent chunk and meeting.
+Instructions plus input measured 7,484 characters on the general path and
+3,290 on the new path, excluding the output schema. These are offline sizes.
+Live token counts and latency remain unmeasured.
+
+**Changed files and behavior**
+
+- backend/ai-service/agents/cross_meeting_agent.py corrects the abstention
+  rule. For explicit compound questions with transcript results, a strict
+  request-local schema asks for one passage key or missing per part. Shared
+  word pairs order passages without a cutoff. Turns ending in a question mark
+  are excluded as supporting statements. Decision parts accept only transcript
+  or decision keys.
+- backend/ai-service/app/cross_meeting_answers.py quotes selected source text
+  in question order. Numbered references map to validated original citations.
+  Missing parts are identified separately. All missing yields abstention.
+  Invalid selections remain errors. Task and recurrence rules remain on the
+  general path. Each path uses one budgeted call at most. Model choice still
+  determines relevance. A valid key alone cannot guarantee semantic correctness.
+- scripts/task06_stack.py admits fixed diagnostic labels and counts for
+  evidence, choices, abstention origin and rejection categories.
+- backend/tests/test_cross_meeting_answer_service.py exercises Cedar JSON
+  round-trip, documented uncertainty, partial and absent support, invalid
+  choices, timeout and shared-source references using provider doubles.
+- docs/operations/task11-acceptance.md replaces the earlier checklist with
+  two questions. roadmap.md records the remaining gate. This engineering
+  entry preserves the evidence and limits.
+
+**Verification.** 89 backend passes in nine targeted modules including unit,
+mocked provider, repository, orchestration and in-process HTTP checks. 13
+frontend passes across Intelligence and API client. 102 distinct tests,
+zero failures. No frontend or public API changes requiring a rebuild.
+The diagnostic collector filtered synthetic events without including adjacent
+text. No live inference, service restart or external delivery performed.
+Only [owner acceptance](../operations/task11-acceptance.md) can close the gate.
+
+### Task 11A amendment · Meeting occurrence limits
+
+The existing form in frontend/src/pages/Upload/index.tsx and timezone helper
+in frontend/src/utils/meetingTime.ts now compute the latest date and current
+minute in the chosen IANA zone. Recheck at minute boundaries, window focus,
+field changes and submit. Past days have no time ceiling. Both fields may
+remain empty. Existing skipped/repeated wall-time checks still apply.
+
+backend/shared/schemas/meeting.py validates supplied occurrence instants on
+create, nested atomic submission and partial edit at both HTTP boundaries.
+Compare in UTC against the server clock. Equality passes. An offset is
+required for an unambiguous instant. Future inputs return HTTP 422 with
+the future_meeting field error. No changes to response schemas, stored
+records, task due dates or follow-up scheduling. There is no browser
+meeting metadata editor in the current product.
+
+Controlled-clock coverage added in backend/tests/test_meeting_routes.py,
+test_gateway_meeting_routes.py, test_meeting_submission_contracts.py,
+frontend/src/pages/Upload/UploadPage.test.tsx and
+frontend/src/utils/meetingTime.test.ts. The focused suites passed 104
+backend and 24 frontend tests. Typecheck, production build and diff check
+passed. These 128 checks are separate from the earlier 102 Task 11A checks.
+The remaining browser check requires no saved meeting.
+
+## Task 11B · Two source IDs covered one fact
+
+The 00:29:40 request logged 19 records, three current chunks, 24 passages,
+two parts and 814 input tokens. At 00:29:58 it reported two supported parts
+and two citations. The owner saw one Launch transcript turn followed by
+the same Launch decision. The second selection occupied the approval slot.
+Assembly rendered both choices in order. The counter incremented for every
+non-missing selection without checking which fact it covered. The second
+request logged model abstention at 00:31:14, consistent with owner acceptance.
+
+The earlier read-only reconstruction had the same 19 records and three
+chunks, included both facts and produced the same 24 passages before selection.
+The previous builder included every non-question turn, including Pilot's
+documented unknown. The diagnostics contain counts only. Exact historical
+payload membership and order cannot be independently confirmed. This session
+could not reopen the original stores because the Docker Linux pipe and
+isolated listeners were unavailable. The launcher had stopped at 00:33:32.
+Temporary storage makes preservation uncertain. No store was started or reset.
+
+Replaying the two supplied transcript fixtures plus the reported Launch
+decision with a provider double reproduced the error. Both fields accepted
+all three keys. The new per-part lists in backend/ai-service/agents/cross_meeting_agent.py
+exclude shared question wording, retain distinct lexical matches and keep
+direct transcript support available alongside structured records. The model
+sees the same lists enforced by the decoder and strict response validator.
+In the replay, Launch transcript and decision qualify only for part one.
+Only Pilot qualifies for part two. Missing remains legal for each part.
+
+backend/ai-service/app/cross_meeting_answers.py rejects repeated or contained
+word sets before reporting coverage. It still allows separate facts from one
+chunk to share a citation. scripts/task06_stack.py retains sanitized candidate,
+missing and duplicate part counters. Counts show validated selections, never
+proof of entailment. Lexical filtering can miss synonyms, shared-subject
+questions and paraphrases. A relevant-looking selection can still be wrong.
+No threshold, second model call or automatic substitution for missing evidence.
+
+The existing occurrence checks cover the browser form, atomic submission,
+create and PATCH at both API boundaries. backend/shared/schemas/meeting.py now
+rejects out-of-range UTC conversions without raising a server error. Controlled
+tests also verify rollover without editing and future follow-up scheduling.
+
+Verification covered backend/tests/test_cross_meeting_answer_service.py,
+backend/tests/test_meeting_routes.py and frontend/src/pages/Upload/UploadPage.test.tsx
+alongside existing regression modules. Initially 195/196 backend tests passed.
+An extra-field test also used a now-ineligible citation, so it hit the citation
+guard first. Split the invalid inputs and reran all 26 answer tests successfully.
+Final distinct results were 196 backend and 38 frontend passes, zero failures.
+Typecheck, production build, sanitized diagnostic filtering and diff checks
+passed. Provider calls were mocked. Owner verification is still required.
+See the [three acceptance checks](../operations/task11-acceptance.md).
+
+## Task 11C · Container identity outlived disposable storage
+
+Read-only inspection on 2026-12-20 confirmed all three disposable containers
+were created December 19 and started again around 06:17:34 UTC December 20.
+Compose and live Docker metadata agree. PostgreSQL data, Redis /data, Qdrant
+storage and snapshots all use tmpfs. Redis has both RDB saves and AOF disabled.
+No project volumes or bind mounts back these paths. Stopping the containers,
+including a Docker Desktop shutdown, discards data even without recreation.
+
+The cluster PG_VERSION modification time matched restart. The identity-checked
+read-only connection to task06_browser on 55436 found zero public relations,
+user tables or extra user schemas, no Alembic table and no other sessions.
+WAL archiving was off. The broker on 56379/1 was idle and Qdrant on 16336
+had zero collections and snapshots. No recovery dump was found in the project
+or matching temporary files. The layout-tool SQL files contain migration DDL.
+Development containers use separate named volumes and mannerai-network.
+No development database or queue was queried. The existing DPAPI files were
+readable, including both Google client fields and a valid Fernet key. These
+do not contain the missing account rows, tokens, delivery receipts or meetings.
+
+[Owner recovery](../operations/task11-acceptance.md) uses only the guarded
+migration and normal application flow. Both original JSON fixtures passed
+offline submission-schema checks. No runtime recovery was performed.
+
+**Production Docker requirement.** Persist PostgreSQL data, Redis broker
+state with durable writes enabled, and Qdrant storage on dedicated durable
+volumes. Retain database backups and Qdrant snapshots independently of the
+containers. Protect the corresponding encryption keys separately. Verify
+restart, recreation and restore with record, queue, index and delivery
+idempotency checks before production acceptance. Never reuse this disposable
+Compose profile as a production storage configuration.
+
+## Functional checkpoint after Task 11C
+
+The owner reported completion of manual functional acceptance. This closes
+the pending local checks recorded above. No additional per-question timing
+or output was supplied for the final run. Earlier failures and the storage
+loss remain part of the record. The successful Maple first attempt does not
+establish a reliability rate. Tasks and Follow-up can still fail on initial
+extraction. The owner verified selective recovery without duplicating the
+successful work. Continue to check compound answers against their citations.
+
+This checkpoint covers local functionality only. Production requires durable
+storage and tested restoration, secure credential provisioning, capacity
+testing, packaging, CI/CD, deployment and separate production acceptance.
+
+Checkpoint verification used offline backend discovery on the combined tree.
+Of 1,103 tests, 1,065 passed and 38 were skipped. The first frontend run
+passed 99 tests and timed out after five seconds on the upload HTTP contract
+and analytics completion history tests. All 101 passed across 16 files on a
+single worker with the same timeout. Count the rerun once. TypeScript and
+the production frontend build passed. The 19 Alembic revisions form one
+chain ending at 0019_google_delivery. No live migrations, provider calls
+or deliveries were required for this checkpoint.

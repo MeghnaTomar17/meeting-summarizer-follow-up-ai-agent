@@ -1,6 +1,13 @@
 # Project Handoff — MannerAI Meetings Platform
 
-**Repository:** D:\projects-personal\meeting-summarizer-follow-up-ai-agent
+**Functional checkpoint through Task 11C.** The owner confirmed local manual
+acceptance. Preserve this behavior during the next frontend phase. Older
+status notes below describe prior milestones. See the [engineering record](problems-and-solutions.md)
+and the [disposable recovery procedure](../operations/task11-acceptance.md).
+Production persistence, backup restoration, capacity testing, CI/CD and
+deployment are still open. Audio transcription remains deferred.
+
+**Repository:** meeting-summarizer-follow-up-ai-agent
 **Branch:** main
 **Historical baseline recorded when this handoff was written:** the initial project roadmap and engineering handoff checkpoint.
 **Authoritative roadmap:** roadmap.md (the repository currently defines Phases 0–24).
