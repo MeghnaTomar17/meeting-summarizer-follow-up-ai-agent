@@ -1,4 +1,4 @@
-"""Signup and login use cases for gateway authentication."""
+"""Google and session operations. Legacy password helpers have no public routes."""
 
 from __future__ import annotations
 
@@ -69,6 +69,27 @@ class AuthenticationService:
         await self._session.commit()
         return response
 
+    async def google_login(self, subject: str, email: str) -> TokenResponse:
+        email = self.normalize_email(email)
+        user = await self._user_repository.get_by_google_sub(subject)
+        try:
+            if user is None:
+                if await self._user_repository.get_by_email(email) is not None:
+                    raise ConflictError("Existing account requires a verified migration.")
+                user = await self._user_repository.create(User(
+                    google_sub=subject, email=email, password_hash="!google-only",
+                ))
+                await self._organization_provisioner.create_personal_for_user(user)
+            elif user.email != email:
+                raise ConflictError("Google account email changed. Account review required.")
+            tokens, refresh = self._issue_token_pair(user)
+            await self._refresh_sessions.create(refresh)
+            await self._session.commit()
+            return tokens
+        except IntegrityError:
+            await self._session.rollback()
+            raise ConflictError("Account conflict. Sign in again or request review.") from None
+
     async def refresh(self, payload: RefreshRequest) -> TokenResponse:
         """Validate and atomically rotate one opaque refresh session."""
         token_hash = self._hash_refresh_token(payload.refresh_token)
@@ -81,7 +102,7 @@ class AuthenticationService:
         ):
             raise UnauthorizedError("Invalid refresh token.")
         user = await self._user_repository.get_by_id(refresh_session.user_id)
-        if user is None:
+        if user is None or not user.google_sub:
             raise UnauthorizedError("Invalid refresh token.")
 
         refresh_session.revoked_at = now

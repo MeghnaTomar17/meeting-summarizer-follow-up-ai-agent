@@ -123,6 +123,21 @@ class MeetingServiceClient:
         response = await self._request("GET", f"/meetings/{meeting_id}/insights?page={page}&page_size={page_size}", None, user_id, request_id)
         return PaginatedResponse[MeetingInsightInDB].model_validate(response)
 
+    async def claim_delivery(self, meeting: UUID, draft: UUID, reviewed, *, user_id, request_id):
+        result = await self._request("POST", f"/meetings/{meeting}/followups/{draft}/claim",
+                                     reviewed.model_dump(mode="json"), user_id, request_id)
+        return UUID(result["attempt"])
+
+    async def confirm_delivery(self, meeting: UUID, draft: UUID, attempt: UUID, receipt, *, user_id, request_id):
+        result = await self._request("POST", f"/meetings/{meeting}/followups/{draft}/confirm/{attempt}",
+                                     receipt.model_dump(), user_id, request_id)
+        return FollowupInDB.model_validate(result)
+
+    async def recover_processing(self, meeting_id: UUID, source_id: UUID, *, user_id: UUID, request_id: str | None):
+        return MeetingProcessingStatus.model_validate(await self._request(
+            "POST", f"/meetings/{meeting_id}/recover/{source_id}", None, user_id, request_id
+        ))
+
     async def get_meeting_processing_status(self, meeting_id: str, *, user_id: UUID, request_id: str | None) -> MeetingProcessingStatus:
         response = await self._request("GET", f"/meetings/{meeting_id}/processing-status", None, user_id, request_id)
         return MeetingProcessingStatus.model_validate(response)

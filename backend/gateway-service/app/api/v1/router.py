@@ -19,7 +19,9 @@ from app.routes.organizations import router as organizations_router
 from shared.api.constants import API_V1_PREFIX
 
 api_v1_router = APIRouter(prefix=API_V1_PREFIX)
+from app.routes.integrations import router as integrations_router
 api_v1_router.include_router(auth_router)
+api_v1_router.include_router(integrations_router)
 api_v1_router.include_router(meetings_router)
 api_v1_router.include_router(meeting_results_router)
 api_v1_router.include_router(search_router)

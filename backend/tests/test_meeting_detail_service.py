@@ -68,7 +68,7 @@ class MeetingDetailServiceTests(unittest.TestCase):
         self.assertEqual(result.updated_at, now)
 
         self.meeting_repository.latest_processing_job.return_value = SimpleNamespace(
-            transcript_id=current_transcript_id, status="partial", updated_at=now, completed_at=now
+            transcript_id=current_transcript_id, status="partial", updated_at=now, completed_at=now, result=None
         )
         result = asyncio.run(self.service.get_processing_status(str(self.meeting_id), self.owner_id))
         self.assertEqual(result.status, "partial")

@@ -8,7 +8,7 @@ import MeetingsPage from "../Meetings";
 
 vi.mock("../../services/meetingApi", () => ({
   meetingApi: {
-    list: vi.fn(), getById: vi.fn(), getTranscript: vi.fn(), getSummary: vi.fn(), listTasks: vi.fn(),
+    recover: vi.fn(), send: vi.fn(), list: vi.fn(), getById: vi.fn(), getTranscript: vi.fn(), getSummary: vi.fn(), listTasks: vi.fn(), setTaskStatus: vi.fn(),
     listDecisions: vi.fn(), listInsights: vi.fn(), listFollowups: vi.fn(), getProcessingStatus: vi.fn(),
   },
 }));
@@ -28,6 +28,19 @@ describe("MeetingDetailsPage", () => {
     vi.mocked(meetingApi.listDecisions).mockResolvedValue(page);
     vi.mocked(meetingApi.listInsights).mockResolvedValue(page);
     vi.mocked(meetingApi.listFollowups).mockResolvedValue(page);
+  });
+
+  it("persists completion and reopening through the meeting-scoped API", async () => {
+    const task = { id:"t", meeting_id:meeting.id, title:"Share brief", status:"open" as const, description:null,
+      assignee_id:null, due_at:null, created_at:meeting.created_at, updated_at:meeting.updated_at };
+    vi.mocked(meetingApi.listTasks).mockResolvedValue({ ...page, items:[task] });
+    vi.mocked(meetingApi.setTaskStatus).mockResolvedValueOnce({ ...task, status:"done" }).mockResolvedValueOnce(task);
+    renderPage();
+    fireEvent.click(await screen.findByRole("tab", {name:"Tasks"}));
+    fireEvent.click(await screen.findByRole("button", {name:"Mark done"}));
+    fireEvent.click(await screen.findByRole("button", {name:"Reopen"}));
+    expect(await screen.findByRole("button", {name:"Mark done"})).toBeEnabled();
+    expect(vi.mocked(meetingApi.setTaskStatus).mock.calls).toEqual([[meeting.id,"t","done"],[meeting.id,"t","open"]]);
   });
 
   it("opens on the AI summary, renders meeting metadata, and navigates between sections", async () => {
@@ -101,6 +114,41 @@ describe("MeetingDetailsPage", () => {
     renderPage();
     fireEvent.click(await screen.findByRole("tab", { name: "Summary" }));
     expect(await screen.findByText("No summary available.")).toBeInTheDocument();
+  });
+
+  it("offers only the server-selected recovery job", async () => {
+    const partial = {meeting_id: meeting.id, status:"partial" as const, recovery_job_id:"source", failed_operations:["follow_ups"],
+      updated_at:null, completed_at:null, indexing_status:null, indexing_updated_at:null, indexing_completed_at:null};
+    vi.mocked(meetingApi.getProcessingStatus).mockResolvedValueOnce(partial);
+    vi.mocked(meetingApi.recover).mockResolvedValue({...partial,status:"queued",recovery_job_id:null});
+    renderPage();
+    fireEvent.click(await screen.findByText("Retry failed operations"));
+    expect(meetingApi.recover).toHaveBeenCalledWith(meeting.id, "source");
+    await screen.findByText("No job");
+  });
+
+  it("requires explicit approval and blocks a second attempt when delivery is uncertain", async () => {
+    vi.mocked(meetingApi.listFollowups).mockResolvedValue({...page,items:[{
+      id:"draft",meeting_id:meeting.id,subject:"Review",body_html:"<p>Notes</p>",recipients:[],
+      suggested_recipients:[{name:"Alex",email:"alex@example.com"}],status:"draft",scheduled_at:null,sent_at:null,created_at:meeting.created_at,
+    }]});
+    vi.mocked(meetingApi.send).mockRejectedValue(new Error("timeout"));
+    renderPage();
+    fireEvent.click(await screen.findByRole("tab", { name:"Follow-up" }));
+    fireEvent.click(await screen.findByText("Review for Gmail"));
+    expect(screen.getByLabelText("Recipient emails (comma-separated)")).toHaveValue("");
+    fireEvent.change(screen.getByLabelText("Recipient emails (comma-separated)"), {target:{value:"test@example.com"}});
+    const send = await screen.findByText("Send via Gmail");
+    expect(send).toBeDisabled();
+    expect(meetingApi.send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.change(screen.getByLabelText("Subject"), {target:{value:"New subject"}});
+    expect(send).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(send);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Delivery unconfirmed");
+    expect(meetingApi.send).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Send via Gmail")).not.toBeInTheDocument();
   });
 
   it("shows follow-up draft text safely and requires recipient confirmation", async () => {
@@ -192,8 +240,10 @@ describe("MeetingDetailsPage", () => {
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(screen.getByText("running")).toBeInTheDocument();
     expect(meetingApi.getProcessingStatus).toHaveBeenCalledTimes(1);
+    vi.mocked(meetingApi.getProcessingStatus).mockResolvedValue({ meeting_id: "meeting-1", status: "completed", updated_at: null, completed_at: null, indexing_status: null, indexing_updated_at: null, indexing_completed_at: null });
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(meetingApi.getProcessingStatus).toHaveBeenCalledTimes(2);
+    expect(meetingApi.getSummary).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
   });
 

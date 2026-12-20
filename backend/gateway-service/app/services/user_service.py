@@ -28,6 +28,8 @@ class UserService:
         if email == user.email:
             return self._to_public(user)
 
+        if user.google_sub:
+            raise ConflictError("Google manages your account email.")
         existing = await self._user_repository.get_by_email(email)
         if existing is not None and existing.id != user.id:
             raise ConflictError("Email is already registered.")

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { authApi } from "../../services/authApi";
+vi.mock("../../services/authApi", () => ({ authApi: {connection:vi.fn(), gmail:vi.fn(), disconnect:vi.fn()} }));
 import SettingsPage from "./index";
 import { meetingApi } from "../../services/meetingApi";
 
@@ -13,9 +15,20 @@ vi.mock("../../services/meetingApi", async () => {
 describe("SettingsPage", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(authApi.connection).mockResolvedValue({connected:false});
     auth.user.email = "owner@example.test";
     vi.mocked(meetingApi.getPersonalOrganization).mockResolvedValue({ id: "internal-org-id", name: "Owner workspace", role: "owner", created_at: "2026-01-01T00:00:00Z" });
     auth.updateProfile.mockResolvedValue({ ...auth.user });
+  });
+  it("connects and disconnects Gmail independently", async () => {
+    vi.mocked(authApi.gmail).mockResolvedValue({connected:true});
+    vi.mocked(authApi.disconnect).mockResolvedValue({connected:false,revoked:true});
+    render(<SettingsPage />);
+    await screen.findByText("Gmail disconnected");
+    fireEvent.click(screen.getByText("Connect Gmail"));
+    fireEvent.click(await screen.findByText("Disconnect Gmail"));
+    await screen.findByText("Gmail disconnected");
+    expect(auth.logout).not.toHaveBeenCalled();
   });
   it("shows supported account and workspace data without displaying internal IDs", async () => {
     render(<SettingsPage />);
@@ -24,25 +37,11 @@ describe("SettingsPage", () => {
     expect(screen.queryByText("internal-org-id")).not.toBeInTheDocument();
     expect(screen.getByText(/Preference controls are not available/)).toBeInTheDocument();
   });
-  it("updates the supported profile field and reports success", async () => {
+  it("does not let profile edits rebind the verified identity", async () => {
     render(<SettingsPage />);
-    const input = screen.getByLabelText("Email address");
-    fireEvent.change(input, { target: { value: "updated@example.test" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save profile" }));
-    expect(await screen.findByText("Profile updated.")).toBeInTheDocument();
-    expect(auth.updateProfile).toHaveBeenCalledWith({ email: "updated@example.test" });
-  });
-  it("validates profile email and reports API failures safely", async () => {
-    render(<SettingsPage />);
-    fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "bad" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save profile" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("valid email");
-    expect(auth.updateProfile).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "valid@example.test" } });
-    auth.updateProfile.mockRejectedValueOnce(new Error("private backend detail"));
-    fireEvent.click(screen.getByRole("button", { name: "Save profile" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Unable to update your profile");
-    expect(screen.queryByText("private backend detail")).not.toBeInTheDocument();
+    await screen.findByText("Owner workspace");
+    expect(screen.getByLabelText("Email address")).toHaveAttribute("readonly");
+    expect(screen.queryByText("Save profile")).not.toBeInTheDocument();
   });
   it("keeps account settings usable when workspace lookup fails", async () => {
     vi.mocked(meetingApi.getPersonalOrganization).mockRejectedValueOnce(new Error("network"));

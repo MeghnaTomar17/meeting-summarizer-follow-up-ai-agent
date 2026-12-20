@@ -15,7 +15,7 @@ from app.services.meeting_service import MeetingService
 from shared.database.session import get_db_session
 from shared.exceptions.common import NotFoundError
 from shared.schemas.followup import (
-    FollowupBase,
+    FollowupBase, ReviewedMessage, DeliveryReceipt,
     FollowupCreate,
     FollowupInDB,
     FollowupStatus,
@@ -84,3 +84,17 @@ async def update_followup(
         raise NotFoundError("Follow-up not found.")
     followup = await service.update_followup(followup_id, payload, user_id)
     return followup
+
+
+@router.post("/{followup_id}/claim")
+async def claim_delivery(meeting_id: UUID, followup_id: UUID, message: ReviewedMessage,
+                         owner: UUID = Depends(get_authenticated_user_id),
+                         service: FollowUpService = Depends(get_followup_service)):
+    return await service.claim_delivery(meeting_id, followup_id, owner, message)
+
+
+@router.post("/{followup_id}/confirm/{attempt}", response_model=FollowupInDB)
+async def confirm_delivery(meeting_id: UUID, followup_id: UUID, attempt: UUID, receipt: DeliveryReceipt,
+                           owner: UUID = Depends(get_authenticated_user_id),
+                           service: FollowUpService = Depends(get_followup_service)):
+    return await service.confirm_delivery(meeting_id, followup_id, owner, attempt, receipt)

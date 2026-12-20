@@ -363,6 +363,61 @@ class MeetingService:
             page_size=page_size, total=len(items),
         )
 
+    @staticmethod
+    def failed_operations(job: ProcessingJobRecord | None) -> list[str]:
+        # A wholly failed job has no validated per-operation results. Never
+        # assume its failure was retryable from a broad lifecycle category.
+        if job is None or job.status != "partial" or not isinstance(job.result, dict):
+            return []
+        rows = job.result.get("results")
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            return []
+        if (job.result.get("meeting_id") != str(job.meeting_id)
+                or job.result.get("transcript_id") != str(job.transcript_id)
+                or job.result.get("requested_operations") != job.requested_operations
+                or [row.get("operation") for row in rows] != job.requested_operations):
+            return []
+        if any(row.get("status") not in ("completed", "failed") for row in rows):
+            return []
+        # A subset retry must not hide another permanent failure in its parent.
+        failed = [row for row in rows if row["status"] == "failed"]
+        if not failed or len(failed) == len(rows) or any((row.get("error") or {}).get("code") not in {
+            "malformed_output", "provider_timeout", "provider_unavailable"
+        } for row in failed):
+            return []
+        return [row["operation"] for row in failed]
+
+    async def recover_processing(self, meeting_id: str, owner_id: UUID, source_id: UUID):
+        async with self._session.begin():
+            meeting = await self.require_owned_meeting(meeting_id, owner_id, for_update=True)
+            await self._organization_authorization.require(
+                owner_id, meeting.organization_id, OrganizationPermission.SUBMIT_MEETING
+            )
+            source = await self._meeting_repository.latest_processing_job(meeting.id, owner_id)
+            transcript = await self._transcript_repository.get_by_meeting_id(meeting.id)
+            operations = self.failed_operations(source)
+            if (not operations or source.job_id != source_id or transcript is None
+                    or transcript.id != source.transcript_id):
+                raise ConflictError("No matching failed operations on the current transcript.")
+            job_id = uuid4()
+            envelope = AIProcessingJobEnvelope(
+                job_id=job_id, meeting_id=meeting.id, transcript_id=transcript.id,
+                requested_operations=operations,
+            )
+            self._session.add(ProcessingJobRecord(
+                job_id=job_id, meeting_id=meeting.id, transcript_id=transcript.id,
+                owner_id=owner_id, requested_operations=operations, status="queued",
+                attempt_count=0, max_attempts=3,
+            ))
+            await self._session.flush()
+            self._session.add(JobOutboxEvent(
+                id=uuid4(), job_id=job_id, processing_job_id=job_id, owner_id=owner_id,
+                event_type="ai.processing.requested.v1", payload=envelope.model_dump(mode="json"),
+                status="pending", attempt_count=0,
+            ))
+            meeting.status = ORMMeetingStatus.PENDING
+        return MeetingProcessingStatus(meeting_id=UUID(meeting_id), status=JobStatus.QUEUED)
+
     async def get_processing_status(
         self, meeting_id: str, owner_id: UUID
     ) -> MeetingProcessingStatus:
@@ -376,8 +431,22 @@ class MeetingService:
             indexing_job = await self._transcript_index_job_repository.status_for_source(
                 owner_id=owner_id, meeting_id=meeting.id, transcript_id=transcript.id
             )
+        failed = self.failed_operations(job)
+        operations = {}
+        if job is not None and isinstance(getattr(job, "requested_operations", None), list):
+            operations = {name: job.status for name in job.requested_operations}
+            for row in (job.result or {}).get("results", []):
+                if row.get("operation") in operations:
+                    code = (row.get("error") or {}).get("code")
+                    operations[row["operation"]] = code if code in {
+                        "malformed_output", "provider_timeout", "provider_unavailable",
+                        "token_budget_unverified", "token_budget_exceeded", "provider_rejected"
+                    } else row.get("status", "failed")
         return MeetingProcessingStatus(
             meeting_id=meeting.id,
+            recovery_job_id=job.job_id if failed else None,
+            failed_operations=failed or None,
+            operation_statuses=operations or None,
             status=job.status if job is not None else None,
             updated_at=job.updated_at if job is not None else None,
             completed_at=job.completed_at if job is not None else None,

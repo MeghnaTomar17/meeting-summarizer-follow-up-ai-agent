@@ -37,3 +37,12 @@ async def get_meeting_processing_status(
     service: MeetingService = Depends(get_meeting_service),
 ) -> MeetingProcessingStatus:
     return await service.get_processing_status(meeting_id, authenticated_user_id)
+
+
+@router.post("/recover/{source_id}", response_model=MeetingProcessingStatus, status_code=202)
+async def recover_processing(
+    meeting_id: str, source_id: UUID,
+    owner: UUID = Depends(get_authenticated_user_id),
+    service: MeetingService = Depends(get_meeting_service),
+):
+    return await service.recover_processing(meeting_id, owner, source_id)

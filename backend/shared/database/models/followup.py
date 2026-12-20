@@ -65,6 +65,8 @@ class Followup(UUIDPrimaryKeyMixin, Base):
         default=FollowupStatus.DRAFT,
         server_default=FollowupStatus.DRAFT.value,
     )
+    delivery_attempt: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), unique=True)
+    provider_message_id: Mapped[str | None] = mapped_column(Text)
     scheduled_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

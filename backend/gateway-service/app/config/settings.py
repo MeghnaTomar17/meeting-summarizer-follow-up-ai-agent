@@ -50,6 +50,11 @@ class GatewaySettings(SharedSettings):
     """Gateway-specific settings (auth + downstream service URLs)."""
 
     service_name: str = "gateway-service"
+    google_client_id: str = ""
+    google_client_secret: SecretStr = SecretStr("")
+    gmail_encryption_key: SecretStr = SecretStr("")
+    google_redirect_uri: str = Field(default="http://127.0.0.1:5173/google-callback.html",
+                                     pattern=r"^http://127\.0\.0\.1:5173/google-callback\.html$")
     jwt_secret: SecretStr = Field(default=SecretStr(_DEV_JWT_SECRET))
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60

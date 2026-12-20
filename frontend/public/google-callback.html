@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<title>Return to MannerAI</title></head><body>
+<p>Return to MannerAI. You can close this window.</p>
+<script>
+  const params = new URLSearchParams(location.search);
+  history.replaceState(null, "", location.pathname);
+  const state = params.get("state");
+  if (state) {
+    const channel = new BroadcastChannel("google-" + state);
+    channel.postMessage({state, code: params.get("code")});
+    channel.close();
+    window.close();
+  }
+</script></body></html>

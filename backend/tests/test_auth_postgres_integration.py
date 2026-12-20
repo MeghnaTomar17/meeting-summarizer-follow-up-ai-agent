@@ -70,8 +70,10 @@ class RefreshSessionPostgresIntegrationTestCase(unittest.IsolatedAsyncioTestCase
                 self.settings,
                 RefreshSessionRepository(session),
             )
-            user = await self.service.signup(self.user_payload)
-            self.user_id = uuid.UUID(user.id)
+            self.subject = str(uuid.uuid4())
+            await self.service.google_login(self.subject, str(self.user_payload.email))
+            user = await UserRepository(session).get_by_google_sub(self.subject)
+            self.user_id = user.id
 
     async def asyncTearDown(self) -> None:
         from shared.database.session import close_database
@@ -85,13 +87,9 @@ class RefreshSessionPostgresIntegrationTestCase(unittest.IsolatedAsyncioTestCase
             await close_database()
 
     async def _login(self) -> str:
-        from app.schemas.auth import LoginRequest
-
         async with self.session_factory() as session:
             service = self._service(session)
-            pair = await service.login(
-                LoginRequest(email=self.user_payload.email, password=self.user_payload.password)
-            )
+            pair = await service.google_login(self.subject, str(self.user_payload.email))
             return pair.refresh_token
 
     @staticmethod
@@ -148,12 +146,8 @@ class RefreshSessionPostgresIntegrationTestCase(unittest.IsolatedAsyncioTestCase
         self.assertEqual(role.value, "owner")
 
     async def test_login_persists_only_hash_for_correct_user_and_expiration(self) -> None:
-        from app.schemas.auth import LoginRequest
-
         async with self.session_factory() as session:
-            pair = await self._service(session).login(
-                LoginRequest(email=self.user_payload.email, password=self.user_payload.password)
-            )
+            pair = await self._service(session).google_login(self.subject, str(self.user_payload.email))
         stored = await self._session_for_token(pair.refresh_token)
         self.assertIsNotNone(stored)
         self.assertEqual(stored.user_id, self.user_id)

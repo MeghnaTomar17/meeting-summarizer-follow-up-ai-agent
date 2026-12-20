@@ -64,39 +64,25 @@ class AuthenticationRouteTestCase(unittest.TestCase):
 
     def test_auth_router_is_mounted_under_api_v1(self) -> None:
         paths = {route.path for route in self.app.routes}
-        self.assertIn("/api/v1/auth/signup", paths)
-        self.assertIn("/api/v1/auth/login", paths)
+        self.assertNotIn("/api/v1/auth/signup", paths)
+        self.assertNotIn("/api/v1/auth/login", paths)
+        self.assertIn("/api/v1/auth/google", paths)
         self.assertIn("/api/v1/auth/refresh", paths)
         self.assertIn("/api/v1/auth/logout", paths)
 
-    def test_signup_returns_safe_public_user(self) -> None:
-        user = self._user_public()
-        self.service.signup.return_value = user
+    def test_password_grants_are_closed(self):
+        for path in ("login", "signup"):
+            response = self.client.post("/api/v1/auth/" + path, json={
+                "email": "owner@example.com", "password": "placeholder",
+            })
+            self.assertEqual(response.status_code, 404)
+        self.service.login.assert_not_called()
+        self.service.signup.assert_not_called()
 
-        response = self.client.post(
-            "/api/v1/auth/signup",
-            json={"email": "user@example.com", "password": "password1"},
-        )
-
-        self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.json()["email"], "user@example.com")
-        self.assertNotIn("password_hash", response.json())
-        payload = self.service.signup.await_args.args[0]
-        self.assertEqual(str(payload.email), "user@example.com")
-        self.assertEqual(payload.password, "password1")
-
-    def test_login_returns_token_response(self) -> None:
-        self.service.login.return_value = self.TokenResponse(access_token="signed-token", refresh_token="opaque-token")
-
-        response = self.client.post(
-            "/api/v1/auth/login",
-            json={"email": "user@example.com", "password": "password1"},
-        )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"access_token": "signed-token", "refresh_token": "opaque-token", "token_type": "bearer"})
-        payload = self.service.login.await_args.args[0]
-        self.assertEqual(str(payload.email), "user@example.com")
+    def test_google_login_rejects_missing_state_without_exchanging_code(self):
+        response = self.client.post("/api/v1/auth/google", json={"code": "secret"})
+        self.assertEqual(response.status_code, 422)
+        self.assertNotIn("secret", response.text)
 
     def test_refresh_uses_refresh_body_without_access_authorization(self) -> None:
         from app.schemas.auth import RefreshRequest
@@ -130,65 +116,159 @@ class AuthenticationRouteTestCase(unittest.TestCase):
                 self.assertEqual(response.status_code, 422)
         self.service.refresh.assert_not_called()
 
-    def test_signup_validation_error_uses_standard_response_and_request_id(self) -> None:
-        response = self.client.post(
-            "/api/v1/auth/signup",
-            json={"email": "invalid", "password": "short"},
-            headers={"X-Request-ID": "auth-validation"},
-        )
-
-        self.assertEqual(response.status_code, 422)
-        self.assertEqual(response.json()["error"]["code"], "VALIDATION_ERROR")
-        self.assertEqual(response.json()["error"]["request_id"], "auth-validation")
-        self.assertEqual(response.headers["X-Request-ID"], "auth-validation")
-        self.service.signup.assert_not_called()
-
-    def test_duplicate_signup_uses_standard_conflict_response(self) -> None:
-        self.service.signup.side_effect = self.ConflictError("Email is already registered.")
-
-        response = self.client.post(
-            "/api/v1/auth/signup",
-            json={"email": "user@example.com", "password": "password1"},
-        )
-
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.json()["error"]["code"], "CONFLICT")
-
-    def test_invalid_credentials_use_safe_unauthorized_response(self) -> None:
-        self.service.login.side_effect = self.UnauthorizedError("Invalid email or password.")
-
-        response = self.client.post(
-            "/api/v1/auth/login",
-            json={"email": "user@example.com", "password": "password1"},
-        )
-
-        self.assertEqual(response.status_code, 401)
-        self.assertEqual(response.json()["error"]["message"], "Invalid email or password.")
-
-    def test_signup_unexpected_service_error_uses_safe_500_response(self) -> None:
-        self.service.signup.side_effect = RuntimeError("database password failure")
-
-        response = self.client.post(
-            "/api/v1/auth/signup",
-            json={"email": "user@example.com", "password": "password1"},
-        )
-
+    def test_google_unexpected_service_error_uses_safe_500_response(self):
+        from unittest.mock import patch
+        with patch("app.routes.integrations.exchange", new=AsyncMock(side_effect=RuntimeError("private"))):
+            response = self.client.post("/api/v1/auth/google", json={
+                "code": "private", "state": "x"*43, "binding": "y"*43,
+            })
         self.assertEqual(response.status_code, 500)
-        self.assertEqual(response.json()["error"]["code"], "INTERNAL_SERVER_ERROR")
-        self.assertEqual(response.json()["error"]["message"], "An unexpected error occurred.")
+        self.assertNotIn("private", response.text)
 
-    def test_unexpected_service_error_uses_safe_500_response(self) -> None:
-        self.service.login.side_effect = RuntimeError("database password failure")
+    def test_state_is_bound_to_purpose_and_single_use(self):
+        from app.services import google_oauth as oauth
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from pydantic import SecretStr
+        import asyncio
+        with patch.object(oauth, "get_settings", return_value=SimpleNamespace(
+            google_client_id="id", google_client_secret=SecretStr("secret"),
+            google_redirect_uri="http://127.0.0.1:5173/google-callback.html",
+        )):
+            begin = oauth.start()
+            self.assertNotIn("secret", begin["url"])
+            self.assertNotIn("gmail.send", begin["url"])
+            self.assertIn("code_challenge_method=S256", begin["url"])
+            callback = oauth.Callback(code="code", state=begin["state"], binding=begin["binding"])
+            with self.assertRaises(self.UnauthorizedError):
+                asyncio.run(oauth.exchange(callback, uuid.uuid4()))
+            with self.assertRaises(self.UnauthorizedError):
+                asyncio.run(oauth.exchange(callback))
 
-        response = self.client.post(
-            "/api/v1/auth/login",
-            json={"email": "user@example.com", "password": "password1"},
-        )
+    def test_gmail_refresh_is_encrypted_and_owner_bound(self):
+        from app.services import gmail
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from cryptography.fernet import Fernet
+        from pydantic import SecretStr
+        user = SimpleNamespace(id=uuid.uuid4(), google_sub="subject", email="owner@example.com")
+        with patch.object(gmail, "get_settings", return_value=SimpleNamespace(
+            gmail_encryption_key=SecretStr(Fernet.generate_key().decode())
+        )):
+            with self.assertRaises(self.UnauthorizedError):
+                gmail.protect(user, ("wrong", user.email, "token"))
+            user.gmail_refresh_encrypted = gmail.protect(user, ("subject", user.email, "private grant"))
+            self.assertNotIn("private grant", user.gmail_refresh_encrypted)
+            self.assertEqual(gmail.reveal(user), "private grant")
+            user.id = uuid.uuid4()
+            with self.assertRaises(self.ConflictError):
+                gmail.reveal(user)
 
-        self.assertEqual(response.status_code, 500)
-        self.assertEqual(response.json()["error"]["code"], "INTERNAL_SERVER_ERROR")
-        self.assertEqual(response.json()["error"]["message"], "An unexpected error occurred.")
+    def test_gmail_requires_review_and_rejects_header_injection(self):
+        from shared.schemas.followup import ReviewedMessage
+        from pydantic import ValidationError
+        valid = dict(recipients=["owner@example.com"], subject="Test", body="Notes", confirmed=True)
+        for invalid in [{"confirmed":False}, {"subject":"Hi\r\nBcc: x@example.com"},
+                        {"recipients":["multiple@example.com, other@example.com"]},
+                        {"recipients":["x@example.com", "X@example.com"]}, {"recipients": []}, {"body":" "}]:
+            with self.assertRaises(ValidationError):
+                ReviewedMessage.model_validate({**valid, **invalid})
 
+    def test_mock_google_exchange_requires_nonce_verified_email_and_scope(self):
+        import asyncio
+        from app.services import google_oauth as oauth
+        from unittest.mock import patch
+        from urllib.parse import parse_qs, urlsplit
+        from types import SimpleNamespace
+        from pydantic import SecretStr
+        config = SimpleNamespace(google_client_id="client", google_client_secret=SecretStr("private"),
+                                  google_redirect_uri="http://127.0.0.1:5173/google-callback.html")
+        owner = uuid.uuid4()
+        with (patch.object(oauth, "get_settings", return_value=config),
+              patch.object(oauth.httpx, "AsyncClient") as client,
+              patch.object(oauth, "verify_oauth2_token") as verify):
+            response = MagicMock()
+            client.return_value.__aenter__.return_value.post = AsyncMock(return_value=response)
+            for failure in ("nonce", "email", "scope", None):
+                start = oauth.start(owner)
+                query = parse_qs(urlsplit(start["url"]).query)
+                self.assertEqual(query["access_type"], ["offline"])
+                callback = oauth.Callback(state=start["state"], binding=start["binding"], code="test-code")
+                response.json.return_value = dict(id_token="signed", scope="" if failure == "scope" else oauth.SEND,
+                                                  refresh_token="private-grant")
+                verify.return_value = dict(email_verified=failure != "email", email="user@example.com", sub="sub",
+                                           nonce="wrong" if failure == "nonce" else query["nonce"][0])
+                if failure:
+                    with self.assertRaises(self.UnauthorizedError):
+                        asyncio.run(oauth.exchange(callback, owner))
+                else:
+                    self.assertEqual(asyncio.run(oauth.exchange(callback, owner)), ("sub","user@example.com","private-grant"))
+                    self.assertEqual(verify.call_args.args[2], "client")
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_mock_gmail_refresh_revocation_and_disconnect(self):
+        import asyncio
+        from app.services import gmail
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from pydantic import SecretStr
+        config = SimpleNamespace(google_client_id="client", google_client_secret=SecretStr("private"))
+        session = AsyncMock()
+        user = SimpleNamespace(gmail_refresh_encrypted="encrypted")
+        with (patch.object(gmail, "get_settings", return_value=config),
+              patch.object(gmail, "locked_user", new=AsyncMock(return_value=user)),
+              patch.object(gmail, "reveal", return_value="refresh"),
+              patch.object(gmail.httpx, "AsyncClient") as client):
+            response = MagicMock()
+            http = client.return_value.__aenter__.return_value
+            http.post = AsyncMock(return_value=response)
+            response.json.return_value = {"access_token":"temporary", "scope":gmail.SEND}
+            self.assertEqual(asyncio.run(gmail.access(session, user)), "temporary")
+            self.assertEqual(http.post.call_args.kwargs["data"]["grant_type"], "refresh_token")
+            response.json.return_value = {"error":"invalid_grant"}
+            with self.assertRaises(self.ConflictError):
+                asyncio.run(gmail.access(session, user))
+            self.assertIsNone(user.gmail_refresh_encrypted)
+            user.gmail_refresh_encrypted = "encrypted"
+            response.status_code = 200
+            self.assertTrue(asyncio.run(gmail.disconnect(session, user))["revoked"])
+            self.assertIsNone(user.gmail_refresh_encrypted)
+            self.assertEqual(http.post.call_args.args[0], "https://oauth2.googleapis.com/revoke")
+
+    def test_mock_gmail_mime_and_ambiguous_send_never_replays(self):
+        import asyncio
+        import base64
+        from app.routes import integrations
+        from shared.schemas.followup import ReviewedMessage
+        from shared.exceptions.common import ServiceUnavailableError
+        from email import policy
+        from email.parser import BytesParser
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        message = ReviewedMessage(subject="Notes", body="<p>Plain text only</p>", recipients=["test@example.com"], confirmed=True)
+        with patch.object(integrations.httpx, "AsyncClient") as client:
+            reply = MagicMock()
+            reply.json.return_value = {"id":"gmail-id"}
+            http = client.return_value.__aenter__.return_value
+            http.post = AsyncMock(return_value=reply)
+            receipt = asyncio.run(integrations.deliver("private", "owner@example.com", message))
+            self.assertEqual(receipt.message_id, "gmail-id")
+            raw = base64.urlsafe_b64decode(http.post.call_args.kwargs["json"]["raw"])
+            mail = BytesParser(policy=policy.default).parsebytes(raw)
+            self.assertEqual(mail["To"], "test@example.com")
+            self.assertEqual(mail.get_content_type(), "text/plain")
+            self.assertNotIn(b"private", raw)
+            reply.status_code = 403
+            failure = asyncio.run(integrations.deliver("private", "owner@example.com", message))
+            self.assertTrue(failure.rejected)
+            self.assertIsNone(failure.message_id)
+        meeting = AsyncMock()
+        user = SimpleNamespace(id=uuid.uuid4(), email="owner@example.com")
+        with (patch.object(integrations.gmail, "access", new=AsyncMock(return_value="token")),
+              patch.object(integrations, "_request_id", return_value=None),
+              patch.object(integrations, "deliver", new=AsyncMock(side_effect=TimeoutError("private"))) as send):
+            with self.assertRaises(ServiceUnavailableError) as caught:
+                asyncio.run(integrations.send_message(uuid.uuid4(), uuid.uuid4(), message, None, None, user, meeting))
+            self.assertNotIn("private", str(caught.exception))
+            send.assert_awaited_once()
+            meeting.claim_delivery.assert_awaited_once()
+            meeting.confirm_delivery.assert_not_called()

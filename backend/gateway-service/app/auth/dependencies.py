@@ -45,7 +45,7 @@ async def get_current_user(
         raise UnauthorizedError() from None
 
     user = await UserRepository(session).get_by_id(user_id)
-    if user is None:
+    if user is None or not user.google_sub:
         raise UnauthorizedError()
     return user
 

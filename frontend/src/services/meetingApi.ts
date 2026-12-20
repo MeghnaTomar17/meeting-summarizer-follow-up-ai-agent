@@ -29,11 +29,14 @@ export interface TaskRecord { id: string; meeting_id: string; title: string; des
 export interface DecisionRecord { id: string; meeting_id: string; statement: string; context: string | null; participants: string[]; created_at: string }
 export interface InsightRecord { id: string; meeting_id: string; category: string; title: string; description: string; created_at: string }
 export interface SuggestedRecipient { name: string | null; email: string | null }
-export interface FollowupRecord { id: string; meeting_id: string; subject: string; body_html: string; recipients: string[]; suggested_recipients?: SuggestedRecipient[]; recipients_confirmed_at?: string | null; status: "draft" | "scheduled" | "sent" | "failed"; scheduled_at: string | null; sent_at: string | null; created_at: string }
+export interface FollowupRecord { delivery_uncertain?: boolean; id: string; meeting_id: string; subject: string; body_html: string; recipients: string[]; suggested_recipients?: SuggestedRecipient[]; recipients_confirmed_at?: string | null; status: "draft" | "scheduled" | "sent" | "failed"; scheduled_at: string | null; sent_at: string | null; created_at: string }
 export interface Page<T> { items: T[]; pagination: { page: number; page_size: number; total: number; total_pages: number } }
 type JobStatus = "queued" | "running" | "completed" | "partial" | "failed";
 export type TranscriptIndexingStatus = "pending" | "running" | "completed" | "failed" | "superseded";
 export interface MeetingProcessingStatus {
+  recovery_job_id?: string | null;
+  operation_statuses?: Record<string, string>;
+  failed_operations?: string[] | null;
   meeting_id: string;
   status: JobStatus | null;
   updated_at: string | null;
@@ -67,9 +70,15 @@ export const meetingApi = {
   getPersonalOrganization: () => apiClient.get<PersonalOrganization>("organizations/personal"),
   list: (page = 1, pageSize = 20) =>
     apiClient.get<MeetingListResponse>(`meetings?page=${page}&page_size=${pageSize}`),
+  send: (meeting: string, draft: string, payload: {recipients: string[]; subject: string; body: string; confirmed: boolean}) =>
+    apiClient.post<FollowupRecord>("integrations/gmail/" + encodeURIComponent(meeting) + "/" + encodeURIComponent(draft) + "/send",
+      payload, {retryOnUnauthorized: false}),
+  recover: (id: string, source: string) => apiClient.post<MeetingProcessingStatus>("meetings/" + encodeURIComponent(id) + "/recover/" + encodeURIComponent(source)),
   getById: (id: string) => apiClient.get<MeetingDetails>(`meetings/${encodeURIComponent(id)}`),
   getTranscript: (id: string) => apiClient.get<TranscriptRecord>(`meetings/${encodeURIComponent(id)}/transcript`),
   getSummary: (id: string) => apiClient.get<SummaryRecord>(`meetings/${encodeURIComponent(id)}/summaries/latest`),
+  setTaskStatus: (meeting: string, task: string, status: "open" | "done") =>
+    apiClient.patch<TaskRecord>(`meetings/${encodeURIComponent(meeting)}/tasks/${encodeURIComponent(task)}`, { status }),
   listTasks: (id: string) => apiClient.get<Page<TaskRecord>>(`meetings/${encodeURIComponent(id)}/tasks`),
   listDecisions: (id: string) => apiClient.get<Page<DecisionRecord>>(`meetings/${encodeURIComponent(id)}/decisions`),
   listInsights: (id: string) => apiClient.get<Page<InsightRecord>>(`meetings/${encodeURIComponent(id)}/insights`),

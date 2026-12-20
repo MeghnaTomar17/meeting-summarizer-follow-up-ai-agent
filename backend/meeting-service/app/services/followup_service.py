@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from uuid import UUID
+from uuid import UUID, uuid4
+from html import escape
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories.followup_repository import FollowupRepository
 from app.services.meeting_service import MeetingService
 from shared.database.models.followup import Followup, FollowupStatus as ORMFollowupStatus
-from shared.exceptions.common import NotFoundError
+from shared.exceptions.common import NotFoundError, ConflictError
 from shared.exceptions.common import ValidationError as AppValidationError
 from shared.schemas.followup import FollowupBase, FollowupInDB
 from shared.schemas.followup import FollowupStatus as SchemaFollowupStatus
@@ -18,7 +19,7 @@ from shared.schemas.followup import FollowupUpdate
 
 
 DELIVERY_UNAVAILABLE_MESSAGE = (
-    "Follow-up delivery is not available; drafts remain review-only."
+    "Delivery status changes require the approved Gmail workflow."
 )
 
 
@@ -105,6 +106,8 @@ class FollowUpService:
             str(followup.meeting_id), authenticated_user_id
         )
 
+        if followup.delivery_attempt or followup.status != ORMFollowupStatus.DRAFT:
+            raise ConflictError("Delivery records cannot be edited.")
         changes = payload.model_dump(exclude_unset=True)
         if not changes:
             return self._to_in_db(followup)
@@ -116,8 +119,7 @@ class FollowUpService:
         if "status" in changes:
             changes["status"] = self._to_orm_status(changes["status"])
             if changes["status"] is not ORMFollowupStatus.DRAFT:
-                # No delivery workflow exists (Phase 16); a draft must not be
-                # marked scheduled, sent or failed without one.
+                # Only the delivery endpoint may confirm a Gmail receipt.
                 raise AppValidationError(DELIVERY_UNAVAILABLE_MESSAGE)
         for field_name, value in changes.items():
             setattr(followup, field_name, value)
@@ -125,6 +127,37 @@ class FollowUpService:
         updated = await self._followup_repository.update(followup)
         await self._session.commit()
         return self._to_in_db(updated)
+
+    async def claim_delivery(self, meeting_id, followup_id, owner, message):
+        await self._meeting_service.require_owned_meeting(str(meeting_id), owner, for_update=True)
+        draft = await self._followup_repository.get_by_id(followup_id)
+        if draft is None or draft.meeting_id != meeting_id:
+            raise NotFoundError("Follow-up not found.")
+        if draft.delivery_attempt or draft.status != ORMFollowupStatus.DRAFT:
+            raise ConflictError("Delivery already attempted. Check Gmail Sent before taking any action.")
+        attempt = uuid4()
+        draft.delivery_attempt = attempt
+        draft.recipients = list(message.recipients)
+        draft.recipients_confirmed_at = self._now()
+        draft.subject = message.subject
+        draft.body_html = "<p>" + escape(message.body).replace("\n", "<br>") + "</p>"
+        await self._session.commit()
+        return {"attempt": str(attempt)}
+
+    async def confirm_delivery(self, meeting_id, followup_id, owner, attempt, receipt):
+        await self._meeting_service.require_owned_meeting(str(meeting_id), owner, for_update=True)
+        draft = await self._followup_repository.get_by_id(followup_id)
+        if draft is None or draft.meeting_id != meeting_id or draft.delivery_attempt != attempt:
+            raise NotFoundError("Delivery attempt not found.")
+        if draft.status != ORMFollowupStatus.DRAFT:
+            raise ConflictError("Already confirmed.")
+        draft.provider_message_id = receipt.message_id
+        draft.sent_at = None if receipt.rejected else self._now()
+        draft.status = ORMFollowupStatus.FAILED if receipt.rejected else ORMFollowupStatus.SENT
+        await self._session.flush()
+        result = self._to_in_db(draft)
+        await self._session.commit()
+        return result
 
     @staticmethod
     def _now() -> datetime:
@@ -160,5 +193,6 @@ class FollowUpService:
             status=SchemaFollowupStatus(followup.status.value),
             scheduled_at=followup.scheduled_at,
             sent_at=followup.sent_at,
+            delivery_uncertain=bool(followup.delivery_attempt and followup.status == ORMFollowupStatus.DRAFT),
             created_at=followup.created_at,
         )

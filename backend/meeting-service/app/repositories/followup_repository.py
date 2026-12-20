@@ -22,7 +22,7 @@ class FollowupRepository:
         return followup
 
     async def get_by_id(self, followup_id: UUID) -> Followup | None:
-        statement = select(Followup).where(Followup.id == followup_id)
+        statement = select(Followup).where(Followup.id == followup_id).with_for_update()
         result = await self._session.execute(statement)
         return result.scalar_one_or_none()
 

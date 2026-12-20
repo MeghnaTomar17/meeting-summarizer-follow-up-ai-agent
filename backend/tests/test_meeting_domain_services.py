@@ -192,6 +192,83 @@ class MeetingDomainServiceTestCase(unittest.TestCase):
             created_at=self.now,
         )
 
+    def test_partial_recovery_locks_and_registers_only_failed_operations(self):
+        from types import SimpleNamespace
+        transcript = SimpleNamespace(id=uuid.uuid4())
+        ops = ["summary", "tasks", "follow_ups"]
+        source = SimpleNamespace(job_id=uuid.uuid4(), meeting_id=self.meeting.id, status="partial",
+            transcript_id=transcript.id, requested_operations=ops, result={
+                "meeting_id": str(self.meeting.id), "transcript_id": str(transcript.id),
+                "requested_operations": ops, "results": [
+                    {"operation": op, "status": "failed" if op == "follow_ups" else "completed", "error":{"code":"malformed_output"}} for op in ops
+                ]})
+        meetings = AsyncMock()
+        meetings.latest_processing_job.return_value = source
+        transcripts = AsyncMock()
+        transcripts.get_by_meeting_id.return_value = transcript
+        service = self.MeetingService(self.session, meetings, transcripts)
+        service.require_owned_meeting = self.meeting_service.require_owned_meeting
+        service._organization_authorization = AsyncMock()
+        recover = lambda: service.recover_processing(str(self.meeting.id), self.user_id, source.job_id)
+        asyncio.run(recover())
+        service.require_owned_meeting.assert_awaited_once_with(str(self.meeting.id), self.user_id, for_update=True)
+        job, event = (call.args[0] for call in self.session.add.call_args_list)
+        self.assertEqual(job.requested_operations, ["follow_ups"])
+        self.assertEqual(event.payload["requested_operations"], job.requested_operations)
+        self.assertEqual(event.processing_job_id, job.job_id)
+        self.assertNotEqual(source.job_id, job.job_id)
+        self.assertEqual(source.status, "partial")
+        meetings.latest_processing_job.return_value = job
+        with self.assertRaises(self.ConflictError):
+            asyncio.run(recover())
+        meetings.latest_processing_job.return_value = source
+        transcript.id = uuid.uuid4()
+        with self.assertRaises(self.ConflictError):
+            asyncio.run(recover())
+        self.assertEqual(self.session.add.call_count, 2)
+
+    def test_recovery_never_retries_rejected_jobs(self):
+        from types import SimpleNamespace
+        job = SimpleNamespace(status="failed", result=None, failure_category="security",
+                              requested_operations=["follow_ups"])
+        self.assertEqual(self.MeetingService.failed_operations(job), [])
+        job.failure_category = "application_processing"
+        self.assertEqual(self.MeetingService.failed_operations(job), [])
+
+    def test_rejected_delivery_is_closed_without_a_sent_timestamp(self):
+        from shared.schemas.followup import DeliveryReceipt
+        draft = self._followup()
+        draft.delivery_attempt = uuid.uuid4()
+        self.followup_repository.get_by_id.return_value = draft
+        result = asyncio.run(self.followup_service.confirm_delivery(
+            draft.meeting_id, draft.id, self.user_id, draft.delivery_attempt, DeliveryReceipt(rejected=True)
+        ))
+        self.assertEqual(result.status.value, "failed")
+        self.assertIsNone(result.sent_at)
+        self.assertFalse(result.delivery_uncertain)
+
+    def test_delivery_claim_blocks_duplicate_and_requires_matching_receipt(self):
+        from shared.schemas.followup import ReviewedMessage, DeliveryReceipt
+        draft = self._followup()
+        self.followup_repository.get_by_id.return_value = draft
+        message = ReviewedMessage(recipients=["owner@example.com"], subject="Test", body="<unsafe>", confirmed=True)
+        args = (draft.meeting_id, draft.id, self.user_id)
+        attempt = asyncio.run(self.followup_service.claim_delivery(*args, message))
+        self.assertEqual(draft.recipients, ["owner@example.com"])
+        self.assertNotIn("<unsafe>", draft.body_html)
+        self.assertIsNone(draft.sent_at)
+        with self.assertRaises(self.ConflictError):
+            asyncio.run(self.followup_service.claim_delivery(*args, message))
+        receipt = DeliveryReceipt(message_id="receipt-id")
+        with self.assertRaises(self.NotFoundError):
+            asyncio.run(self.followup_service.confirm_delivery(*args, uuid.uuid4(), receipt))
+        result = asyncio.run(self.followup_service.confirm_delivery(*args, uuid.UUID(attempt["attempt"]), receipt))
+        self.assertEqual(result.status.value, "sent")
+        self.assertFalse(result.delivery_uncertain)
+        self.assertIsNotNone(result.sent_at)
+        with self.assertRaises(self.ConflictError):
+            asyncio.run(self.followup_service.update_followup(str(draft.id), self.FollowupUpdate(subject="changed"), self.user_id))
+
     def _assert_no_commit(self) -> None:
         self.session.commit.assert_not_awaited()
 

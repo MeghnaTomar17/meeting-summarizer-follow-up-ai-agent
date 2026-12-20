@@ -15,6 +15,8 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "users"
     __table_args__ = (UniqueConstraint("email", name="uq_users_email"),)
 
+    gmail_refresh_encrypted: Mapped[str | None] = mapped_column(String(2048))
+    google_sub: Mapped[str | None] = mapped_column(String(255), unique=True)
     email: Mapped[str] = mapped_column(
         String(320),
         nullable=False,

@@ -91,6 +91,8 @@ export default function MeetingDetailsPage() {
   const [activeTab, setActiveTab] = useState<Tab>("Summary");
   const [sections, setSections] = useState<Partial<Record<Tab, { data?: SectionData; error?: string; loading?: boolean; empty?: boolean }>>>({});
   const [sectionAttempt, setSectionAttempt] = useState(0);
+  const [recovering, setRecovering] = useState(false);
+  const [recoveryError, setRecoveryError] = useState(false);
   const [processing, setProcessing] = useState<MeetingProcessingStatus | null>(null);
   const [processingError, setProcessingError] = useState(false);
   const [processingLoading, setProcessingLoading] = useState(true);
@@ -116,7 +118,7 @@ export default function MeetingDetailsPage() {
       setSections((current) => ({ ...current, [activeTab]: isMissing(error) ? { empty: true } : { error: "Unable to load this section. Try again." } }));
     });
     return () => { active = false; };
-  }, [meetingId, activeTab, sectionAttempt]);
+  }, [meetingId, activeTab, sectionAttempt, processing?.status === "completed" || processing?.status === "partial"]);
 
   const refreshStatus = useCallback(async (active: () => boolean): Promise<MeetingProcessingStatus | null> => {
     if (active()) setProcessingLoading(true);
@@ -175,6 +177,22 @@ export default function MeetingDetailsPage() {
         <div className="processing-indicator"><span className="processing-icon processing-icon-index" aria-hidden="true"><Icon name="search" size={17} /></span><span><strong>Transcript indexing</strong><small>{processing?.indexing_updated_at ? `Updated ${formatDate(processing.indexing_updated_at)}` : "Search availability"}</small></span>{processingLoading ? <span className="status-unavailable">Checking</span> : processingError ? <span className="status-unavailable">Unavailable</span> : processing?.indexing_status ? <StatusBadge status={processing.indexing_status} /> : <span className="status-unavailable">No current index</span>}</div>
       </section>
 
+      {processing?.operation_statuses && <ul className="topic-list" aria-label="Latest AI operations">
+        {Object.entries(processing.operation_statuses).map(([name, status]) =>
+          <li key={name} className="topic-chip">{name.replaceAll("_"," ")} · {status.replaceAll("_"," ")}</li>)}
+      </ul>}
+      {processing?.recovery_job_id && <div role="status">
+        Failed operations: {processing.failed_operations?.join(", ")}. Successful results are preserved.{" "}
+        <Button type="button" disabled={recovering} onClick={async () => {
+          setRecovering(true);
+          setRecoveryError(false);
+          try {
+            setProcessing(await meetingApi.recover(meetingId, processing.recovery_job_id!));
+          } catch { setRecoveryError(true); }
+          finally { setRecovering(false); setStatusAttempt(n => n + 1); }
+        }}>{recovering ? "Queuing…" : "Retry failed operations"}</Button>
+        {recoveryError && <p role="alert">Could not confirm recovery. Check the latest processing status.</p>}
+      </div>}
       <dl className="meeting-quick-meta" aria-label="Meeting details">
         <div><dt>Date</dt><dd>{formatDate(meeting.scheduled_at) ?? "Not scheduled"}</dd></div>
         <div><dt>Participants</dt><dd>{meeting.participants.length ? meeting.participants.join(", ") : "None listed"}</dd></div>
@@ -223,16 +241,27 @@ function SectionContent({ tab, data }: { tab: Tab; data: SectionData }) {
     const summary = data as SummaryRecord;
     return <article className="summary-reading"><p>{summary.content}</p>{summary.key_topics.length > 0 && <div className="topic-list" aria-label="Key topics">{summary.key_topics.map((topic) => <span className="topic-chip" key={topic}>{topic}</span>)}</div>}<p className="source-provenance">Saved meeting summary{summary.model_name ? ` · ${summary.model_name}` : ""}{summary.version ? ` · Version ${summary.version}` : ""}</p></article>;
   }
-  if (tab === "Tasks") return <ul className="detail-list task-list">{(data as TaskRecord[]).map((item) => <li key={item.id}>
-    <div className="record-title-line"><strong>{item.title}</strong><StatusBadge status={item.status} /></div>
-    {item.description && <p>{item.description}</p>}
-    <div className="task-meta">{item.assignee_id ? <span className="task-assignee">Assignee linked</span> : item.suggested_assignee_name && <span className="task-assignee-suggested">Suggested assignee (unverified): {item.suggested_assignee_name}</span>}{item.due_at && <span>Due <time dateTime={item.due_at}>{formatDate(item.due_at)}</time></span>}</div>
-  </li>)}</ul>;
+  if (tab === "Tasks") return <ul className="detail-list task-list">{(data as TaskRecord[]).map((item) =>
+    <TaskRow key={item.id} initial={item} />)}</ul>;
   if (tab === "Decisions") return <ul className="detail-list decision-list">{(data as DecisionRecord[]).map((item) => <li key={item.id}><span className="record-marker" aria-hidden="true" /><div><strong>{item.statement}</strong>{item.context && <p>{item.context}</p>}{item.participants.length > 0 && <small>Participants: {item.participants.join(", ")}</small>}</div></li>)}</ul>;
   if (tab === "Insights") return <ul className="detail-list insight-list">{(data as InsightRecord[]).map((item) => <li key={item.id}><StatusBadge status={item.category} /><strong>{item.title}</strong><p>{item.description}</p></li>)}</ul>;
-  return <ul className="detail-list follow-up-list">{(data as FollowupRecord[]).map((item) => <li key={item.id}>
+  return <ul className="detail-list follow-up-list">{(data as FollowupRecord[]).map(item =>
+    <Draft key={item.id} initial={item} />)}</ul>;
+}
+
+function Draft({ initial }: { initial: FollowupRecord }) {
+  const [item, setItem] = useState(initial);
+  const [review, setReview] = useState(false);
+  const [recipient, setRecipient] = useState("");
+  const [subject, setSubject] = useState(item.subject);
+  const [body, setBody] = useState(draftHtmlToText(item.body_html));
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [uncertain, setUncertain] = useState(item.delivery_uncertain);
+  return <li>
     <div className="record-title-line"><strong>{item.subject}</strong><StatusBadge status={item.status} label={item.status === "draft" ? "Draft" : item.status} /></div>
-    <p className="draft-owner-note">Draft for owner review. Recipients and content need confirmation before any use.</p>
+    {item.status === "draft" && !uncertain && <p className="draft-owner-note">Draft for owner review. Recipients and content need confirmation before any use.</p>}
     <h3>Draft message</h3>
     <p className="followup-draft-body" role="note" aria-label="Draft message">{draftHtmlToText(item.body_html) || "No draft content."}</p>
     {item.recipients_confirmed_at && item.recipients.length > 0
@@ -240,9 +269,67 @@ function SectionContent({ tab, data }: { tab: Tab; data: SectionData }) {
       : item.recipients.length > 0 && <p className="draft-recipients"><strong>Unconfirmed recipients — review before any use:</strong> {item.recipients.join(", ")}</p>}
     <p className="draft-recipients"><strong>Suggested recipients (unverified, from the transcript):</strong> {formatSuggestedRecipients(item.suggested_recipients) || "None suggested"}</p>
     {item.scheduled_at && <small>Scheduled <time dateTime={item.scheduled_at}>{formatDate(item.scheduled_at)}</time></small>}
-  </li>)}</ul>;
+    {uncertain && <p role="alert">Delivery unconfirmed. Check Gmail Sent before taking any action. Automatic retries are blocked.</p>}
+    {item.status === "failed" && <p role="alert">Delivery failed. Check the recipient and Gmail permissions. This attempt is closed.</p>}
+    {item.status === "sent" && <p role="status">Sent via Gmail. {formatDate(item.sent_at)}</p>}
+    {item.status === "draft" && !uncertain && (!review
+      ? <Button type="button" onClick={() => setReview(true)}>Review for Gmail</Button>
+      : <form className="settings-form" onSubmit={async e => {
+          e.preventDefault();
+          if (!confirmed || busy) return;
+          setBusy(true);
+          setError("");
+          try {
+            setItem(await meetingApi.send(item.meeting_id, item.id, {recipients: recipient.split(",").map(address => address.trim()), subject, body, confirmed}));
+          } catch (err) {
+            setConfirmed(false);
+            if (err instanceof ApiError && [401,403,422].includes(err.status)) setError("Verify your session, recipient and message before approving again.");
+            else if (err instanceof ApiError && (err.code === "GMAIL_AUTH" || err.code === "GMAIL_CONNECT")) setError("Check Gmail in Settings and reconnect if needed. No send attempted.");
+            else setUncertain(true);
+          } finally { setBusy(false); }
+        }}>
+        <fieldset disabled={busy} onChange={() => setConfirmed(false)}>
+          <label>Recipient emails (comma-separated)<input required multiple type="email" value={recipient} autoComplete="off" onChange={e => setRecipient(e.target.value)} /></label>
+          <label>Subject<input required maxLength={200} value={subject} onChange={e => setSubject(e.target.value)} /></label>
+          <label>Plain text message<textarea required maxLength={8000} rows={6} value={body} onChange={e => setBody(e.target.value)} /></label>
+        </fieldset>
+        {error && <p role="alert">{error}</p>}
+        <p>Connect Gmail in Settings before sending. All recipients will see each other’s addresses.</p>
+          <label><input type="checkbox" disabled={busy} checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /> I reviewed the recipients and message and approve sending this email.</label>
+          <Button type="submit" disabled={busy || !confirmed || !recipient || !subject.trim() || !body.trim()}>{busy ? "Sending…" : "Send via Gmail"}</Button>
+        <Button type="button" disabled={busy} onClick={() => { setReview(false); setConfirmed(false); }}>Cancel</Button>
+      </form>)}
+  </li>;
 }
 
 function formatSuggestedRecipients(items: FollowupRecord["suggested_recipients"]): string {
   return (items ?? []).map((item) => item.name && item.email ? `${item.name} <${item.email}>` : item.name ?? item.email ?? "").filter(Boolean).join(", ");
+}
+
+function TaskRow({ initial }: { initial: TaskRecord }) {
+  const [task, setTask] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const done = task.status === "done";
+  async function toggle() {
+    if (busy) return;
+    setBusy(true);
+    setError(false);
+    try {
+      setTask(await meetingApi.setTaskStatus(task.meeting_id, task.id, done ? "open" : "done"));
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <li>
+    <div className="record-title-line"><strong>{task.title}</strong><StatusBadge status={task.status} /></div>
+    {task.description && <p>{task.description}</p>}
+    <div className="task-meta">{task.assignee_id ? <span className="task-assignee">Assignee linked</span> : task.suggested_assignee_name && <span className="task-assignee-suggested">Suggested assignee (unverified): {task.suggested_assignee_name}</span>}
+      {task.due_at && <span>Due <time dateTime={task.due_at}>{formatDate(task.due_at)}</time></span>}
+      {task.status !== "cancelled" && <Button type="button" disabled={busy} onClick={() => void toggle()}>{busy ? "Saving…" : done ? "Reopen" : "Mark done"}</Button>}
+    </div>
+    {error && <p role="alert">Couldn’t confirm the change. Reopen the Tasks tab to check its status.</p>}
+  </li>;
 }

@@ -70,6 +70,7 @@ class CurrentUserDependencyTestCase(unittest.TestCase):
     def _user(self, user_id: uuid.UUID) -> object:
         now = datetime.now(timezone.utc)
         return self.User(
+            google_sub="verified-test-subject",
             id=user_id,
             email="user@example.com",
             password_hash="persisted-hash",

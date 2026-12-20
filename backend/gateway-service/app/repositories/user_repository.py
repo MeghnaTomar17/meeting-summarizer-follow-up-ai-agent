@@ -26,6 +26,9 @@ class UserRepository:
         result = await self._session.execute(statement)
         return result.scalar_one_or_none()
 
+    async def get_by_google_sub(self, subject: str) -> User | None:
+        return await self._session.scalar(select(User).where(User.google_sub == subject))
+
     async def get_by_email(self, email: str) -> User | None:
         statement = select(User).where(User.email == email)
         result = await self._session.execute(statement)

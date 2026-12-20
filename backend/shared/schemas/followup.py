@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 
 class FollowupStatus(str, Enum):
@@ -67,7 +67,7 @@ class FollowupInDB(FollowupBase):
     sent_at: datetime | None = None
     created_at: datetime
 
-    # TODO: provider_message_id, retry_count
+    delivery_uncertain: bool = False
 
 
 class FollowupUpdate(BaseModel):
@@ -85,4 +85,44 @@ class FollowupUpdate(BaseModel):
         for field_name in ("subject", "body_html", "recipients", "status"):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"{field_name} cannot be null")
+        return self
+
+
+class ReviewedMessage(BaseModel):
+    """One explicitly reviewed plain text message, never model HTML."""
+    model_config = ConfigDict(extra="forbid")
+    recipients: list[EmailStr] = Field(min_length=1, max_length=20)
+    subject: str = Field(min_length=1, max_length=200)
+    body: str = Field(min_length=1, max_length=8000)
+    confirmed: bool = Field(strict=True)
+
+    @field_validator("recipients", mode="before")
+    @classmethod
+    def explicit_addresses(cls, values):
+        if not isinstance(values, list) or any(
+            not isinstance(v, str) or not v.isascii() or any(c.isspace() or c in "<>,;" for c in v)
+            for v in values
+        ):
+            raise ValueError("Enter individual email addresses without display names.")
+        if len(set(v.casefold() for v in values)) != len(values):
+            raise ValueError("Remove duplicate recipients.")
+        return values
+
+    @model_validator(mode="after")
+    def reviewed(self):
+        if (not self.confirmed or not self.body.strip() or not self.subject.strip()
+                or any(ord(c) < 32 for c in self.subject)):
+            raise ValueError("Confirm the recipients, subject and plain text body.")
+        return self
+
+
+class DeliveryReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    message_id: str | None = Field(default=None, min_length=1, max_length=255)
+    rejected: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def require_one_outcome(self):
+        if self.rejected == (self.message_id is not None):
+            raise ValueError("Expected a provider receipt or a definitive rejection.")
         return self

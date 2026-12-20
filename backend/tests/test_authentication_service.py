@@ -77,9 +77,23 @@ class AuthenticationServiceTestCase(unittest.TestCase):
         self.ConflictError = ConflictError
         self.UnauthorizedError = UnauthorizedError
 
+    def test_verified_subject_login_and_email_collision(self):
+        user = self._user()
+        self.repository.get_by_google_sub = AsyncMock(return_value=user)
+        tokens = asyncio.run(self.service.google_login(user.google_sub, user.email))
+        self.assertTrue(tokens.access_token)
+        self.repository.create.assert_not_called()
+        self.repository.get_by_google_sub.return_value = None
+        self.repository.get_by_email.return_value = user
+        with self.assertRaises(self.ConflictError):
+            asyncio.run(self.service.google_login("different-subject", user.email))
+        self.repository.create.assert_not_called()
+        self.refresh_repository.create.assert_awaited_once()
+
     def _user(self, *, email: str = "user@example.com") -> object:
         now = datetime.now(timezone.utc)
         return self.User(
+            google_sub="verified-test-subject",
             id=uuid.uuid4(),
             email=email,
             password_hash="persisted-hash",

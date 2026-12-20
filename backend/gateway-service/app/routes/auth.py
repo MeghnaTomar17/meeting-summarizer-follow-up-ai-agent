@@ -1,12 +1,8 @@
-"""
-Purpose: Authentication HTTP routes (login, register, refresh, logout).
-Future responsibilities: JWT issuance, OAuth callbacks, session invalidation.
-Service ownership: gateway-service.
-"""
+"""Google-backed session refresh, logout and authenticated profile."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import get_current_user
@@ -15,12 +11,12 @@ from app.repositories.refresh_session_repository import RefreshSessionRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.organization_provisioning_repository import OrganizationProvisioningRepository
 from app.routes.users import get_user_service
-from app.schemas.auth import LoginRequest, LogoutResponse, RefreshRequest, TokenResponse
+from app.schemas.auth import LogoutResponse, RefreshRequest, TokenResponse
 from app.services.authentication_service import AuthenticationService
 from app.services.user_service import UserService
 from shared.database.models.user import User
 from shared.database.session import get_db_session
-from shared.schemas.user import UserCreate, UserPublic
+from shared.schemas.user import UserPublic
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -36,24 +32,6 @@ async def get_authentication_service(
         RefreshSessionRepository(session),
         OrganizationProvisioningRepository(session),
     )
-
-
-@router.post("/signup", response_model=UserPublic, status_code=status.HTTP_201_CREATED)
-async def signup(
-    payload: UserCreate,
-    service: AuthenticationService = Depends(get_authentication_service),
-) -> UserPublic:
-    """Register a user through the authentication application service."""
-    return await service.signup(payload)
-
-
-@router.post("/login", response_model=TokenResponse)
-async def login(
-    payload: LoginRequest,
-    service: AuthenticationService = Depends(get_authentication_service),
-) -> TokenResponse:
-    """Authenticate credentials and issue an access token."""
-    return await service.login(payload)
 
 
 @router.post("/refresh", response_model=TokenResponse)

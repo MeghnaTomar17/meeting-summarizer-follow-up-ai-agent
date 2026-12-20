@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request, status
 
 from app.auth.dependencies import get_current_user
@@ -106,3 +107,11 @@ async def get_followup(meeting_id: str, followup_id: str, request: Request, user
 @router.patch("/followups/{followup_id}", response_model=FollowupInDB)
 async def update_followup(meeting_id: str, followup_id: str, payload: FollowupUpdate, request: Request, user: User = Depends(get_current_user), client: MeetingServiceClient = Depends(get_meeting_client)) -> FollowupInDB:
     return await client.update_followup(meeting_id, followup_id, payload, **_identity(request, user))
+
+
+@router.post("/recover/{source_id}", response_model=MeetingProcessingStatus, status_code=202)
+async def recover_processing(
+    meeting_id: UUID, source_id: UUID, request: Request,
+    user: User = Depends(get_current_user), client: MeetingServiceClient = Depends(get_meeting_client),
+):
+    return await client.recover_processing(meeting_id, source_id, **_identity(request, user))

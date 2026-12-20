@@ -6,10 +6,12 @@ vi.mock("../utils/apiClient", () => ({ apiClient: { get: vi.fn(), post: vi.fn(),
 
 describe("authApi profile contract", () => {
   beforeEach(() => vi.resetAllMocks());
-  it("updates only the authenticated user's supported email field", async () => {
-    const updated = { id: "user-1", email: "new@example.test", created_at: "2026-01-01T00:00:00Z" };
-    vi.mocked(apiClient.patch).mockResolvedValue(updated);
-    await expect(authApi.updateProfile({ email: updated.email })).resolves.toEqual(updated);
-    expect(apiClient.patch).toHaveBeenCalledWith("/users/me", { email: updated.email });
+  it("rejects an unexpected OAuth server before navigating", async () => {
+    const replace = vi.fn();
+    const popup = vi.spyOn(window,"open").mockReturnValue({location:{replace}, close:vi.fn()} as unknown as Window);
+    vi.mocked(apiClient.post).mockResolvedValue({url:"https://untrusted.invalid/"});
+    await expect(authApi.login()).rejects.toThrow("Invalid authorization origin");
+    expect(replace).not.toHaveBeenCalled();
+    popup.mockRestore();
   });
 });

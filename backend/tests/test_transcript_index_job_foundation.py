@@ -178,7 +178,7 @@ class TranscriptIndexJobRegistrationTests(unittest.TestCase):
 
         # When the AI job belongs to the current revision, expose its real state.
         meeting_repository.latest_processing_job.return_value = SimpleNamespace(
-            transcript_id=current_transcript_id, status="partial", updated_at=now, completed_at=now
+            transcript_id=current_transcript_id, status="partial", updated_at=now, completed_at=now, result=None
         )
         current_index_job.status = "superseded"
         result = _drive_mocked_coroutine(service.get_processing_status(str(meeting_id), owner_id))
