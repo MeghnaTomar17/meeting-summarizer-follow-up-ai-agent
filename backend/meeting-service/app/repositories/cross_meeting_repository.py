@@ -6,7 +6,7 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Date, cast, func, select
+from sqlalchemy import Date, and_, cast, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.database.models.decision import Decision
@@ -38,8 +38,13 @@ class CrossMeetingRepository:
         task_filter: StructuredTaskFilter, as_of: datetime,
         page: int, page_size: int, meeting_id: UUID | None = None,
         due_on: date | None = None, unassigned_only: bool = False,
+        statuses: list[TaskStatus] | None = None, assignee: str | None = None,
     ) -> tuple[list[Task], int]:
         filters: list[Any] = []
+        if statuses:
+            filters.append(Task.status.in_(tuple(statuses)))
+        if assignee:
+            filters.append(self._assignee_matches(assignee))
         if due_on is not None:
             # The calendar day in each task's own meeting timezone (UTC if none is set).
             local_day = cast(
@@ -83,6 +88,30 @@ class CrossMeetingRepository:
             since=since, until=until, page=page, page_size=page_size,
             meeting_id=meeting_id,
         )
+
+    @staticmethod
+    def _name_matches(column: Any, key: str) -> Any:
+        """Whole name or a leading first name, case-insensitive; ``key`` is bound, never inlined."""
+        escaped = key.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        lowered = func.lower(func.btrim(column))
+        return or_(lowered == key, lowered.like(escaped + " %", escape="\\"))
+
+    @classmethod
+    def _assignee_matches(cls, assignee: str) -> Any:
+        """The owner's choice wins; the AI suggestion only counts while none was chosen."""
+        key = " ".join(assignee.split()).lower()
+        chosen = exists(
+            select(1).where(
+                MeetingParticipant.id == Task.assignee_participant_id,
+                MeetingParticipant.meeting_id == Task.meeting_id,
+                cls._name_matches(MeetingParticipant.display_name, key),
+            )
+        )
+        suggested = and_(
+            Task.assignee_participant_id.is_(None),
+            cls._name_matches(Task.suggested_assignee_name, key),
+        )
+        return or_(chosen, suggested)
 
     async def task_context(
         self, owner_id: UUID, tasks: list[Task]

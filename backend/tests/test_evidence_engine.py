@@ -74,6 +74,33 @@ class QuestionAnalysisTests(unittest.TestCase):
         for term in analysis.terms:
             self.assertRegex(term, r"^[\w'’\-]+$")
 
+    def test_status_filters_are_allowlisted_values_and_need_a_list_or_count_of_tasks(self) -> None:
+        self.assertEqual(analyze_question("How many open tasks are there?", today=TODAY).statuses, ("open", "in_progress"))
+        self.assertEqual(analyze_question("List all completed tasks", today=TODAY).statuses, ("done",))
+        self.assertEqual(analyze_question("Show cancelled action items", today=TODAY).statuses, ("cancelled",))
+        for text in ("Is the release done?", "Who finished the report?", "What is open for discussion?"):
+            with self.subTest(text=text):
+                self.assertEqual(analyze_question(text, today=TODAY).statuses, ())
+
+    def test_assignee_is_taken_only_when_one_clear_person_is_named(self) -> None:
+        cases = {
+            "Which tasks are assigned to Priya?": "Priya",
+            "What are Priya Mehta's open tasks?": "Priya Mehta",
+            "How many tasks are owned by Dev?": "Dev",
+            "List all done tasks assigned to Priya": "Priya",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(analyze_question(text, today=TODAY).assignee, expected)
+        for text in (
+            "Tasks assigned to Priya and Dev",              # two people: not one clear person
+            "Which tasks in Atlas are assigned to Priya?",  # a project too: scope could change
+            "Who is responsible for the payment fix?",      # not a task list
+            "List all unassigned tasks",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(analyze_question(text, today=TODAY).assignee)
+
     def test_entities_and_quoted_phrases(self) -> None:
         analysis = analyze_question('Did Priya approve the "payment threshold" for Atlas?', today=TODAY)
         self.assertIn("Priya", analysis.names)
@@ -401,6 +428,46 @@ class AnswerPathTests(unittest.IsolatedAsyncioTestCase):
             "List all unassigned items", bundle=bundle, unassigned_only=True))
         self.assertIn(f"{len(unassigned)} tasks with no assignee", response.answer)
         self.assertEqual(len(response.citations), len(unassigned))
+
+    async def test_status_and_assignee_lists_state_their_criteria_exactly(self) -> None:
+        from shared.schemas.pagination import build_paginated_response
+        from shared.schemas.task import TaskStatus
+        priya = [t for t in self.fx.structured.tasks.items if t.assignee_name == "Priya Mehta"]
+        page = build_paginated_response(priya, page=1, page_size=100, total=len(priya))
+        bundle = self.fx.bundle.model_copy(update={"structured": self.fx.structured.model_copy(update={"tasks": page})})
+        provider = FakeProvider()
+        response = await self.Service(provider).answer(self.fx.request(
+            "How many open tasks are assigned to Priya Mehta?", bundle=bundle, assignee="Priya Mehta",
+            statuses=[TaskStatus.OPEN, TaskStatus.IN_PROGRESS]))
+        self.assertEqual(provider.requests, [])
+        self.assertIn("assigned to Priya Mehta (chosen by the owner, or suggested by the AI where none was chosen)", response.answer)
+        self.assertIn("that are open or in progress", response.answer)
+        self.assertTrue(response.answer.startswith("There is 1 task assigned to Priya Mehta"))
+
+    async def test_an_assignee_with_no_match_is_never_reported_as_a_definite_none(self) -> None:
+        from shared.schemas.cross_meeting import CrossMeetingEvidenceBundle
+        from shared.schemas.pagination import build_paginated_response
+        from shared.schemas.semantic_search import SemanticSearchResponse
+        empty = lambda: build_paginated_response([], page=1, page_size=100, total=0)  # noqa: E731
+        structured = self.fx.structured.model_copy(update={"meetings": empty(), "tasks": empty(), "decisions": empty(), "insights": empty()})
+        bundle = CrossMeetingEvidenceBundle(structured=structured, semantic=SemanticSearchResponse(results=[self.fx.excerpt]))
+        provider = FakeProvider({"answer": "Not stated.", "insufficient_evidence": True, "evidence_ids": []})
+        response = await self.Service(provider).answer(self.fx.request("List all tasks for Atlas", bundle=bundle, assignee="Atlas"))
+        self.assertEqual(len(provider.requests), 1)  # fell through to the normal path
+        self.assertNotIn("No tasks", response.answer)
+
+    async def test_a_status_only_empty_result_is_definite(self) -> None:
+        from shared.schemas.cross_meeting import CrossMeetingEvidenceBundle
+        from shared.schemas.pagination import build_paginated_response
+        from shared.schemas.semantic_search import SemanticSearchResponse
+        from shared.schemas.task import TaskStatus
+        empty = lambda: build_paginated_response([], page=1, page_size=100, total=0)  # noqa: E731
+        structured = self.fx.structured.model_copy(update={"meetings": empty(), "tasks": empty(), "decisions": empty(), "insights": empty()})
+        bundle = CrossMeetingEvidenceBundle(structured=structured, semantic=SemanticSearchResponse(results=[]))
+        response = await self.Service(FakeProvider()).answer(self.fx.request(
+            "List all cancelled tasks", bundle=bundle, statuses=[TaskStatus.CANCELLED]))
+        self.assertEqual(response.answer, "No tasks that are cancelled were found in your meetings.")
+        self.assertFalse(response.insufficient_evidence)
 
     async def test_evidence_outside_the_requested_meeting_fails_closed(self) -> None:
         from llm.errors import MalformedModelOutputError

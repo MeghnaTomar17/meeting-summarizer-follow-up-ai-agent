@@ -161,6 +161,42 @@ class CrossMeetingPostgresTestCase(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((page.items, page.pagination.total), ([], 0))
         self.assertNotIn("Someone else", result.model_dump_json())
 
+    async def test_status_filters_are_exact(self) -> None:
+        from shared.database.models.task import Task, TaskStatus
+        from sqlalchemy import update
+
+        async with self.session_factory() as session:
+            await session.execute(update(Task).where(Task.id == self.t["ist_dec24"]).values(status=TaskStatus.DONE))
+            await session.execute(update(Task).where(Task.id == self.t["no_due"]).values(status=TaskStatus.CANCELLED))
+            await session.commit()
+        done = await self._query(statuses=["done"])
+        self.assertEqual([t.title for t in done.tasks.items], ["ist_dec24"])
+        both = await self._query(statuses=["done", "cancelled"])
+        self.assertEqual(sorted(t.title for t in both.tasks.items), ["ist_dec24", "no_due"])
+        active = await self._query(statuses=["open", "in_progress"])
+        self.assertEqual(sorted(t.title for t in active.tasks.items), ["ist_dec23", "la_dec23", "utc_dec23"])
+        self.assertNotIn("foreign_dec23", [t.title for t in active.tasks.items])
+
+    async def test_assignee_matches_the_owners_choice_first_and_the_ai_suggestion_only_without_one(self) -> None:
+        # ist_dec23: participant "Priya Mehta" chosen AND AI suggestion "Ananya".
+        by_participant = await self._query(assignee="priya mehta")
+        self.assertEqual([t.title for t in by_participant.tasks.items], ["ist_dec23"])
+        self.assertEqual([t.title for t in (await self._query(assignee="Priya")).tasks.items], ["ist_dec23"])  # first name
+        # The AI suggestion "Ananya" is overridden by the owner's choice, so it must not match.
+        self.assertEqual((await self._query(assignee="Ananya")).tasks.pagination.total, 0)
+        # With no chosen participant the AI suggestion counts.
+        self.assertEqual([t.title for t in (await self._query(assignee="Dev")).tasks.items], ["ist_dec24"])
+        self.assertEqual((await self._query(assignee="Dev", statuses=["done"])).tasks.pagination.total, 0)
+
+    async def test_assignee_text_is_only_ever_a_bound_value(self) -> None:
+        for hostile in ("%", "_", "Priya%", "x' OR '1'='1", "Priya Mehta'; DROP TABLE tasks; --", "\\"):
+            with self.subTest(hostile=hostile):
+                self.assertEqual((await self._query(assignee=hostile)).tasks.pagination.total, 0)
+        # the table is intact and the real match still works
+        self.assertEqual((await self._query(assignee="Priya Mehta")).tasks.pagination.total, 1)
+        # a partial word is not a first-name match
+        self.assertEqual((await self._query(assignee="Pri")).tasks.pagination.total, 0)
+
     async def test_scope_combines_with_the_other_filters_instead_of_widening_them(self) -> None:
         result = await self._query(meeting_id=self.la, due_on=date(2026, 12, 23))
         self.assertEqual([t.title for t in result.tasks.items], ["la_dec23"])

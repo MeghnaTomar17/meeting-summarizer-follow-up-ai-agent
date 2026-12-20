@@ -70,7 +70,7 @@ class CrossMeetingServiceTests(unittest.TestCase):
         )
         repository.list_tasks.assert_awaited_once_with(
             owner_id, since=now, until=None, page=2, page_size=5, meeting_id=None,
-            task_filter=StructuredTaskFilter.OVERDUE, as_of=now, due_on=None, unassigned_only=False,
+            task_filter=StructuredTaskFilter.OVERDUE, as_of=now, due_on=None, unassigned_only=False, statuses=None, assignee=None,
         )
         self.assertNotIn("assignee_id", result.tasks.items[0].model_dump())
 

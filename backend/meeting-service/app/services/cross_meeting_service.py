@@ -48,6 +48,8 @@ class CrossMeetingService:
             as_of=self._clock(),
             due_on=query.due_on,
             unassigned_only=query.unassigned_only,
+            statuses=query.statuses,
+            assignee=query.assignee,
         )
         participant_names, meeting_zones = await self._repository.task_context(owner_id, tasks)
         decisions, decision_total = await self._repository.list_decisions(owner_id, **common)

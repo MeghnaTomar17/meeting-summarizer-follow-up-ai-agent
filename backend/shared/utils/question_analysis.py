@@ -35,7 +35,7 @@ _INTENT_PATTERNS: dict[str, re.Pattern[str]] = {
     STATUS: re.compile(
         r"\bstatus\b|\bdone\b|\bcompleted?\b|\bopen\b|\bpending\b|\bprogress\b|\bblocked\b|\bresolved\b",
         re.I),
-    LIST: re.compile(r"\ball\b|\bevery\b|\beach\b|\blist\b|\bwhich\b|\bshow\b|\benumerate\b", re.I),
+    LIST: re.compile(r"\ball\b|\bevery\b|\beach\b|\blist\b|\bwhich\b|\bshow\b|\benumerate\b|\bwhat (?:are|were)\b", re.I),
     COUNT: re.compile(r"\bhow many\b|\bnumber of\b|\bcount\b", re.I),
     COMPARE: re.compile(r"\bcompar\w*|\bversus\b|\bvs\.?\b|\bdifferen\w*", re.I),
     UNASSIGNED: re.compile(
@@ -43,6 +43,21 @@ _INTENT_PATTERNS: dict[str, re.Pattern[str]] = {
         r"|\bnot assigned\b|\bownerless\b", re.I),
     DECISION: re.compile(r"\bdecisions?\b|\bdecid\w+|\bagreed?\b", re.I),
 }
+# Allowlisted status words -> enum values. "overdue" is handled by its own typed filter.
+_STATUS_WORDS = (
+    (re.compile(r"\b(?:open|pending|unresolved|outstanding|not (?:yet )?(?:done|completed?)|still open|in progress)\b", re.I),
+     ("open", "in_progress")),
+    (re.compile(r"\b(?:done|completed?|finished|closed)\b", re.I), ("done",)),
+    (re.compile(r"\b(?:cancell?ed)\b", re.I), ("cancelled",)),
+)
+_NAME = r"[A-Z][A-Za-z'’\-]{1,40}(?:\s+[A-Z][A-Za-z'’\-]{1,40})?"
+# "assigned to Priya", "owned by Priya Mehta", "Priya's tasks", "what does Priya own".
+_ASSIGNEE_PATTERNS = (
+    re.compile(rf"\b(?:assigned to|owned by|belong(?:s|ing)? to|for)\s+({_NAME})"),
+    re.compile(rf"({_NAME})['’]s\s+(?:open |pending |overdue |outstanding )?(?:tasks?|action items?|to-?dos?)\b"),
+    re.compile(rf"\b(?:does|is|are)\s+({_NAME})\s+(?:own|assigned|responsible|working on|have)\b"),
+)
+_NAME_NOT_PEOPLE = frozenset({"The", "This", "That", "These", "Those", "All", "Each", "Every", "Any", "Which", "What", "When", "Where", "Who", "How", "List", "Show"})
 _TASK_NOUN = re.compile(r"\btasks?\b|\baction items?\b|\bto-?dos?\b|\bwork items?\b|\bdeliverables?\b", re.I)
 _DUE_WORD = re.compile(r"\bdue\b|\bdeadlines?\b", re.I)
 
@@ -94,6 +109,8 @@ class QuestionAnalysis:
     task_focus: bool
     due_on: date | None = None
     unassigned_only: bool = False
+    statuses: tuple[str, ...] = ()
+    assignee: str | None = None
     notes: tuple[str, ...] = field(default_factory=tuple)
 
 
@@ -114,6 +131,31 @@ def analyze_question(question: str, *, today: date | None = None) -> QuestionAna
         if parsed is not None:
             due_on = parsed[0]
     unassigned_only = UNASSIGNED in intents and (task_focus or LIST in intents or COUNT in intents)
+
+    aggregate_shape = task_focus and (LIST in intents or COUNT in intents)
+    statuses: tuple[str, ...] = ()
+    if aggregate_shape and not unassigned_only:
+        found: list[str] = []
+        for pattern, values in _STATUS_WORDS:
+            if pattern.search(text):
+                found.extend(value for value in values if value not in found)
+        statuses = tuple(found)
+    assignee: str | None = None
+    if task_focus and not unassigned_only:
+        candidates = {
+            " ".join(match.split())
+            for pattern in _ASSIGNEE_PATTERNS for match in pattern.findall(text)
+            if match.split()[0] not in _NAME_NOT_PEOPLE
+        }
+        # Exactly one clear person and no other named entity (a project, a second person):
+        # anything else could silently change the scope, so it stays on the semantic path.
+        if len(candidates) == 1:
+            person = next(iter(candidates))
+            clean = lambda word: re.sub(r"['’]s$", "", word)  # noqa: E731
+            known = {clean(part) for part in person.split()}
+            others = [name for name in names if clean(name) not in known]
+            if not others:
+                assignee = person
     return QuestionAnalysis(
         terms=tuple(content_terms(text)),
         names=names,
@@ -122,6 +164,8 @@ def analyze_question(question: str, *, today: date | None = None) -> QuestionAna
         task_focus=task_focus,
         due_on=due_on,
         unassigned_only=unassigned_only,
+        statuses=statuses,
+        assignee=assignee,
     )
 
 

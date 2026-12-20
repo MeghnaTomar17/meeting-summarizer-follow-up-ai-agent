@@ -24,6 +24,7 @@ from shared.schemas.semantic_search import SemanticSearchRequest, SemanticSearch
 from shared.schemas.transcript_indexing import TranscriptSourceReference
 from shared.api.constants import MAX_PAGE_SIZE
 from shared.schemas.cross_meeting import StructuredTaskFilter
+from shared.schemas.task import TaskStatus
 
 _logger = logging.getLogger(__name__)
 
@@ -174,9 +175,14 @@ class CrossMeetingEvidenceService:
             structured_query = structured_query.model_copy(update={"meeting_id": scope})
         due_on = structured_query.due_on or analysis.due_on
         unassigned_only = structured_query.unassigned_only or analysis.unassigned_only
-        if due_on is not None or unassigned_only:
+        statuses = structured_query.statuses or (
+            [TaskStatus(value) for value in analysis.statuses] or None
+        )
+        assignee = structured_query.assignee or analysis.assignee
+        if due_on is not None or unassigned_only or statuses or assignee:
             structured_query = structured_query.model_copy(update={
                 "due_on": due_on, "unassigned_only": unassigned_only,
+                "statuses": statuses, "assignee": assignee,
                 "page": 1, "page_size": MAX_PAGE_SIZE,
             })
         if calendar_month:
@@ -219,6 +225,8 @@ class CrossMeetingEvidenceService:
                     task_filter=structured_query.task_filter,
                     due_on=structured_query.due_on,
                     unassigned_only=structured_query.unassigned_only,
+                    statuses=structured_query.statuses,
+                    assignee=structured_query.assignee,
                     scope_meeting_id=scope,
                 ),
                 user_id=user_id,

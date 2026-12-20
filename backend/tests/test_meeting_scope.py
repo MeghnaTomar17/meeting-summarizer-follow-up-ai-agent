@@ -171,6 +171,13 @@ class MeetingScopeTests(unittest.IsolatedAsyncioTestCase):
         await self.service.answer(self._request("Show all unassigned items"), user_id=self.owner, request_id=None)
         query = self.meeting_client.query_cross_meeting_data.await_args.args[0]
         self.assertTrue(query.unassigned_only)
+        await self.service.answer(self._request("How many open tasks are assigned to Priya?"), user_id=self.owner, request_id=None)
+        query = self.meeting_client.query_cross_meeting_data.await_args.args[0]
+        self.assertEqual(sorted(s.value for s in query.statuses), ["in_progress", "open"])
+        self.assertEqual((query.assignee, query.page_size), ("Priya", 100))
+        generation = self.ai_client.answer.await_args.args[0]
+        self.assertEqual(generation.assignee, "Priya")
+        self.assertEqual(sorted(s.value for s in generation.statuses), ["in_progress", "open"])
         await self.service.answer(self._request("Who owns the fix?"), user_id=self.owner, request_id=None)
         query = self.meeting_client.query_cross_meeting_data.await_args.args[0]
         self.assertEqual((query.due_on, query.unassigned_only, query.page_size), (None, False, 20))

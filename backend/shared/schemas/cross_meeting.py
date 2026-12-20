@@ -36,6 +36,12 @@ class CrossMeetingDataQuery(BaseModel):
     due_on: date | None = None
     # Tasks with no owner-chosen, member or AI-suggested assignee.
     unassigned_only: bool = False
+    # Exact task statuses (an allowlisted enum, never free text).
+    statuses: list[TaskStatus] | None = Field(default=None, max_length=4)
+    # A person's name: matches the owner-chosen participant, or the AI suggestion only
+    # while no participant was chosen. Compared case-insensitively, as a whole name or a
+    # leading first name; always a bound parameter.
+    assignee: str | None = Field(default=None, min_length=1, max_length=200)
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE)
 
@@ -186,6 +192,8 @@ class CrossMeetingAnswerGenerationRequest(BaseModel):
     # can state exact coverage. ``scope_meeting_id`` re-checks scope inside the AI service.
     due_on: date | None = None
     unassigned_only: bool = False
+    statuses: list[TaskStatus] | None = Field(default=None, max_length=4)
+    assignee: str | None = Field(default=None, max_length=200)
     scope_meeting_id: UUID | None = None
 
     @field_validator("question")

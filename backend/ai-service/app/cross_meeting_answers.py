@@ -370,7 +370,8 @@ class CrossMeetingAnswerService:
 
     def _aggregate_answer(self, request, analysis, evidence_by_id):
         """List/count tasks exhaustively from the authorized database page, never from top-k."""
-        if request.due_on is None and not request.unassigned_only:
+        if (request.due_on is None and not request.unassigned_only
+                and not request.statuses and not request.assignee):
             return None
         structured = request.evidence.structured
         tasks = list(structured.tasks.items)
@@ -380,7 +381,17 @@ class CrossMeetingAnswerService:
             criteria.append(f"due on {request.due_on.day} {request.due_on:%b %Y}")
         if request.unassigned_only:
             criteria.append("with no assignee")
+        if request.assignee:
+            criteria.append(f"assigned to {request.assignee} (chosen by the owner, or suggested by the AI where none was chosen)")
+        if request.statuses:
+            names = {"open": "open", "in_progress": "in progress", "done": "done", "cancelled": "cancelled"}
+            criteria.append("that are " + " or ".join(names[s.value] for s in request.statuses))
         phrase = " and ".join(criteria)
+        if total == 0 and request.assignee:
+            # A name we could not match might be a project or a misread entity: never turn
+            # "no match" into a definite "no tasks"; let the normal path answer or abstain.
+            logger.info("answer_aggregate assignee_no_match")
+            return None
         if total == 0:
             logger.info("answer_aggregate tasks=0")
             return CrossMeetingQuestionResponse(
