@@ -1,3 +1,4 @@
+import { answersEnabled, describeAnswerError } from "../../utils/answerErrors";
 import { Excerpt } from "../../components/ui/Excerpt";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
@@ -32,7 +33,7 @@ export default function IntelligencePage() {
   const [answer, setAnswer] = useState<CrossMeetingAnswer | null>(null);
   const [answerError, setAnswerError] = useState("");
   const [asking, setAsking] = useState(false);
-  const canAsk = import.meta.env.DEV && import.meta.env.VITE_LOCAL_ANSWERS === "1";
+  const canAsk = answersEnabled();
   const seq = useRef(0);
   useEffect(() => () => { seq.current += 1; }, []);
 
@@ -58,19 +59,7 @@ export default function IntelligencePage() {
         || !Array.isArray(result.citations) || (!result.insufficient_evidence && !result.citations.length)) throw new ApiError("Missing citations", 502, "ANSWER_MALFORMED_OUTPUT");
       if (seq.current === id) setAnswer(result);
     } catch (error) {
-      const reasons: Record<string,string> = {
-        ANSWER_TOKEN_BUDGET_EXCEEDED: "The evidence exceeds the verified context. Narrow the question.",
-        ANSWER_TOKEN_BUDGET_UNVERIFIED: "Runtime or token verification failed. Check local diagnostics.",
-        ANSWER_MALFORMED_OUTPUT: "The answer or citations failed validation. Review the sources before retrying.",
-        CLIENT_TIMEOUT: "The request timed out. Check local diagnostics before retrying.",
-        ANSWER_PROVIDER_TIMEOUT: "Local inference timed out. Wait for processing to finish before retrying.",
-        ANSWER_PROVIDER_REJECTED: "The model rejected this request. Check local diagnostics.",
-        ANSWER_INTERNAL_AUTH: "Internal service authorization failed. Check local diagnostics.",
-        ANSWER_PROVIDER_NOT_CONFIGURED: "Configure the local model provider before retrying.",
-      };
-      const reason = error instanceof ApiError && [401,403].includes(error.status)
-        ? "Check your account and sign in again."
-        : error instanceof ApiError && reasons[error.code] || "Local inference is unavailable. Check diagnostics before retrying.";
+      const reason = describeAnswerError(error);
       if (seq.current === id) setAnswerError(reason);
     } finally {
       if (seq.current === id) setAsking(false);

@@ -308,7 +308,7 @@ describe("MeetingDetailsPage", () => {
     expect(screen.getByRole("link", { name: "Meeting library" })).toHaveAttribute("href", "/meetings");
     expect(container.querySelector(".meeting-detail-loading-header")).toBeInTheDocument();
     expect(container.querySelector(".meeting-detail-meta-loading")).toBeInTheDocument();
-    expect(container.querySelectorAll(".meeting-detail-tab-skeleton")).toHaveLength(7);
+    expect(container.querySelectorAll(".meeting-detail-tab-skeleton")).toHaveLength(8);
     expect(container.querySelector(".meeting-detail-panel-loading")).toBeInTheDocument();
     expect(container.querySelector(".skeleton-panel")).not.toBeInTheDocument();
   });

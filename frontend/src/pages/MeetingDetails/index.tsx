@@ -8,6 +8,7 @@ import { formatDeadline } from "../../utils/meetingTime";
 import { ParticipantsPanel } from "./ParticipantsPanel";
 import { TaskEditor } from "./TaskEditor";
 import { RecipientHelper } from "./RecipientHelper";
+import { AskMeetingPanel } from "./AskMeetingPanel";
 import { meetingApi, type DecisionRecord, type FollowupRecord, type InsightRecord, type MeetingDetails as Meeting, type ParticipantRecord, type MeetingProcessingStatus, type ProcessingStatus, type SummaryRecord, type TaskRecord, type TranscriptRecord } from "../../services/meetingApi";
 import { Button } from "../../components/ui/Button";
 import { Icon } from "../../components/ui/Icon";
@@ -15,7 +16,7 @@ import { PageHeader } from "../../components/ui/PageHeader";
 import { StatePanel } from "../../components/ui/StatePanel";
 import { StatusBadge } from "../../components/ui/StatusBadge";
 
-const tabs = ["Summary", "Tasks", "Decisions", "Transcript", "Insights", "Participants", "Follow-up"] as const;
+const tabs = ["Summary", "Tasks", "Decisions", "Transcript", "Insights", "Participants", "Ask AI", "Follow-up"] as const;
 type Tab = typeof tabs[number];
 type SectionData = TranscriptRecord | SummaryRecord | TaskRecord[] | DecisionRecord[] | InsightRecord[] | ParticipantRecord[] | FollowupRecord[];
 const loaders: Record<Tab, (id: string) => Promise<SectionData>> = {
@@ -25,6 +26,7 @@ const loaders: Record<Tab, (id: string) => Promise<SectionData>> = {
   Decisions: async (id) => (await meetingApi.listDecisions(id)).items,
   Insights: async (id) => (await meetingApi.listInsights(id)).items,
   Participants: async (id) => (await meetingApi.listParticipants(id)).items,
+  "Ask AI": async () => [],
   "Follow-up": async (id) => (await meetingApi.listFollowups(id)).items,
 };
 
@@ -264,14 +266,15 @@ export default function MeetingDetailsPage() {
         <div className="detail-section-heading"><div><p className="eyebrow">Meeting record</p><h2>{activeTab === "Summary" ? "AI summary" : activeTab === "Follow-up" ? "Follow-up drafts" : activeTab}</h2></div>{activeTab === "Follow-up" && <span className="draft-review-label">Owner review required</span>}</div>
         {section?.loading && <p role="status">Loading {activeTab.toLowerCase()}…</p>}
         {section?.error && <StatePanel kind="error" title={`${activeTab} couldn’t load`} description={section.error} action={<Button variant="primary" onClick={() => setSectionAttempt((number) => number + 1)} type="button">Try again</Button>} />}
-        {section?.empty && activeTab !== "Participants" && <StatePanel kind="empty" title={activeTab === "Tasks" && (processing?.operation_statuses?.tasks === "completed" || processing?.status === "completed") ? "No action items identified" : `No ${activeTab.toLowerCase()} available.`} description={activeTab === "Summary" ? "A summary will appear here when processing has produced one." : `There is no ${activeTab.toLowerCase()} content for this meeting yet.`} />}
-        {section?.data && <SectionContent tab={activeTab} data={section.data} zone={meeting.timezone_name} meetingId={meeting.id} reloadToken={sectionAttempt} onReload={() => setSectionAttempt((number) => number + 1)} />}
+        {section?.empty && activeTab !== "Participants" && activeTab !== "Ask AI" && <StatePanel kind="empty" title={activeTab === "Tasks" && (processing?.operation_statuses?.tasks === "completed" || processing?.status === "completed") ? "No action items identified" : `No ${activeTab.toLowerCase()} available.`} description={activeTab === "Summary" ? "A summary will appear here when processing has produced one." : `There is no ${activeTab.toLowerCase()} content for this meeting yet.`} />}
+        {section?.data && <SectionContent tab={activeTab} data={section.data} zone={meeting.timezone_name} meetingId={meeting.id} meetingTitle={meeting.title} reloadToken={sectionAttempt} onReload={() => setSectionAttempt((number) => number + 1)} />}
       </section>
     </>}
   </section>;
 }
 
-function SectionContent({ tab, data, zone, meetingId, onReload, reloadToken }: { tab: Tab; data: SectionData; zone?: string | null; meetingId: string; onReload: () => void; reloadToken: number }) {
+function SectionContent({ tab, data, zone, meetingId, meetingTitle, onReload, reloadToken }: { tab: Tab; data: SectionData; zone?: string | null; meetingId: string; meetingTitle: string; onReload: () => void; reloadToken: number }) {
+  if (tab === "Ask AI") return <AskMeetingPanel key={meetingId} meetingId={meetingId} meetingTitle={meetingTitle} />;
   if (tab === "Participants") return <ParticipantsPanel key={reloadToken} meetingId={meetingId} initial={data as ParticipantRecord[]} onReload={onReload} />;
   if (tab === "Transcript") {
     const transcript = data as TranscriptRecord;
