@@ -1,6 +1,6 @@
-# MannerAI Meetings Platform
+# Converra — AI Meeting Intelligence
 
-MannerAI processes meeting transcripts into summaries, action items, decisions and follow-up drafts. The workspace supports owner-scoped transcript search, cross-meeting evidence and analytics.
+Converra processes meeting transcripts into summaries, action items, decisions and follow-up drafts. The workspace supports owner-scoped transcript search, cross-meeting evidence and analytics.
 
 ## Status
 

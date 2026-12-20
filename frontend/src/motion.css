@@ -1,0 +1,22 @@
+@keyframes arrive { from { opacity: 0; transform: translateY(6px); } }
+@keyframes unfold { from { opacity: .1; transform: translateY(12px); } }
+@keyframes slide-in { from { transform: translateX(-100%); } }
+@keyframes shade { from { background: transparent; } }
+@keyframes draw { from { transform: scaleY(0); } }
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open], .account-popover { animation: arrive var(--control) var(--ease); }
+  dialog.drawer[open] { animation: slide-in var(--layout) var(--ease); }
+  dialog::backdrop { animation: shade var(--control); }
+  .page-container > section, .detail-section > article, .answer, details[open] > :not(summary), .stage, .scene { animation: arrive var(--enter) var(--ease); }
+  .pitch, .story-frame, .story-frame [role=tabpanel] { animation: unfold var(--editorial) var(--ease) backwards; }
+  .story-frame { animation-delay: 100ms; }
+  .column-fill { transform-origin: bottom; animation: draw 500ms var(--ease); }
+  .button svg, .meeting-open-link svg, .meeting-state svg, .file-zone svg, .sample-link { transition: transform var(--control) var(--interaction); }
+  .file-zone.dragging svg { transform: translateY(-4px); }
+}
+@media (hover:hover) and (pointer:fine) {
+  .button-primary:hover > svg:last-child, .meeting-library-card:hover .meeting-open-link svg, .recent-meeting-list li:hover .meeting-state svg { transform: translateX(3px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, dialog::backdrop { animation: none !important; transition: none !important; scroll-behavior: auto !important; transform: none; }
+}

@@ -1,6 +1,17 @@
-type IconName = "upload" | "wave" | "check" | "account" | "grid" | "calendar" | "search" | "chart" | "plus" | "refresh" | "arrow" | "sparkles" | "settings";
+export type IconName = "rail" | "close" | "branch" | "chevron" | "clock" | "menu" | "document" | "mail" | "shield" | "tasks" | "decision" | "upload" | "wave" | "check" | "account" | "grid" | "calendar" | "search" | "chart" | "plus" | "refresh" | "arrow" | "sparkles" | "settings";
 
 const paths: Record<IconName, string> = {
+  rail: "M3 4h18v16H3zM9 4v16",
+  close: "M5 5l14 14M19 5 5 19",
+  branch: "M5 8v5q0 5 5 5h5M5 12h6q5 0 5-5M2 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M13 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M15 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0",
+  chevron: "m9 5 7 7-7 7",
+  clock: "M12 7v5l3 2M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0",
+  menu: "M3 5h18M3 12h18M3 19h18",
+  document: "M5 3h10l4 4v14H5zM14 3v5h5M9 12h6m-6 4h4",
+  mail: "M3 5h18v14H3zM3 6l9 7 9-7",
+  shield: "M12 2l9 4v5q0 6-9 11-9-5-9-11V6zM8 12l3 3 5-6",
+  tasks: "M3 6l2 2 4-5M12 6h9M3 16l2 2 4-5m3 3h9",
+  decision: "M12 22V10m0 5 7-7m-5 0h5v5M12 12 5 5m0 5V5h5",
   upload: "M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5",
   wave: "M3 10v4m4-9v14m5-16v18m5-15v12m4-8v4",
   check: "M5 12l4 4L19 6",
