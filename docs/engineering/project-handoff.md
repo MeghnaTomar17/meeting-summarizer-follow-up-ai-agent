@@ -1,5 +1,14 @@
 # Project Handoff — MannerAI Meetings Platform
 
+> **Stabilization update (Gates A to H, December 2026).** Deadline grounding, participant
+> management, task editing, follow-up recipient reliability, a shared answer evidence
+> engine and meeting-scoped Ask AI were implemented and tested offline; migrations 0020 and
+> 0021 were added. Read [stabilization-status.md](stabilization-status.md) first for the
+> item-by-item status, behavior changes and open decisions, and
+> [the live test guide](../operations/stabilization-live-test-guide.md) for everything that
+> still needs the model machine. Model-quality claims are **unmeasured**. Older notes below
+> describe prior milestones.
+
 **Functional checkpoint through Task 11C.** The owner confirmed local manual
 acceptance. Preserve this behavior during the next frontend phase. Older
 status notes below describe prior milestones. See the [engineering record](problems-and-solutions.md)

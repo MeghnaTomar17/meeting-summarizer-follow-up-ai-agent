@@ -54,10 +54,20 @@ class FakeProvider:
 
 
 def _bootstrap():
-    for path in (str(BACKEND), str(AI_ROOT), str(BACKEND / "tests")):
-        if path not in sys.path:
-            sys.path.insert(0, path)
     import importlib
+
+    # Several services have an ``app`` package; make sure the AI service's is the one used,
+    # even when other code in the same process has imported a different one.
+    for name in list(sys.modules):
+        if name == "app" or name.startswith(("app.", "agents", "llm", "test_evidence_engine")):
+            del sys.modules[name]
+    for root in BACKEND.glob("*-service"):
+        while str(root) in sys.path:
+            sys.path.remove(str(root))
+    for path in (str(BACKEND / "tests"), str(AI_ROOT), str(BACKEND)):
+        while path in sys.path:
+            sys.path.remove(path)
+        sys.path.insert(0, path)
 
     return (
         importlib.import_module("test_evidence_engine"),

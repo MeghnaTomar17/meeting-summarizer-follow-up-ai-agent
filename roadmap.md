@@ -3113,3 +3113,19 @@ pass mock/in-memory tests, but live migrations and deployed execution are
 unverified. Deletion and stale-vector reconciliation, an audited operator
 requeue path, and live integration remain open. Preserve the existing Meeting,
 authentication, AI, outbox, and worker boundaries when completing this work.
+
+
+---
+
+# 38. Stabilization checkpoint (December 2026)
+
+A stabilization pass (docs/engineering/stabilization-status.md) added: meeting-date-grounded
+deadline resolution, owner-managed meeting participants (migration 0020), versioned task
+editing with assignee verification (migration 0021), grounded follow-up recipients, an
+evidence-ranking and budgeting engine with exact-data answers for task facts and typed list
+filters, meeting-scoped Ask AI with server-enforced scope, summary-request gating on
+durable status, and a bounded embedding window for indexing authorization. Implemented and
+tested offline (unit, real PostgreSQL 16 integration, frontend); live model, Docker and
+browser verification is pending and described in docs/operations/stabilization-live-test-guide.md.
+Open: owner decision on the indexing authorization fix, production topology (no CI, CORS,
+limits, TLS), and enabling answer generation outside dev builds.
