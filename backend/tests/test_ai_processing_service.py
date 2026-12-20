@@ -207,7 +207,9 @@ class AIProcessingServiceTests(unittest.TestCase):
         request = self._request(operations)
         self.orchestrator.process.return_value = self._orchestrated_result(request)
 
-        result = asyncio.run(self.service.process(request, self._transcript()))
+        result = asyncio.run(self.service.process(
+            request, self._transcript(text="Ravi, please email the plan to ravi@example.com.")
+        ))
 
         self.assertEqual(result.status, self.contracts.ProcessingStatus.COMPLETED)
         summary, tasks, decisions, followups, insights = [

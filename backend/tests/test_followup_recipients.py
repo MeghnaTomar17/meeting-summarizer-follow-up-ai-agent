@@ -1,0 +1,146 @@
+"""Gate D: follow-up recipient sanitization, grounding and mapping (IMP-01)."""
+
+from __future__ import annotations
+
+import importlib
+import logging
+import sys
+import unittest
+import uuid
+from pathlib import Path
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+AI_SERVICE_ROOT = BACKEND_ROOT / "ai-service"
+MEETING_ID = uuid.UUID("d146f98d-d557-4b89-a746-3e48e73d46b1")
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
+
+from shared.utils.recipients import (  # noqa: E402
+    MAX_RECIPIENTS_PER_DRAFT,
+    clean_name,
+    sanitize_suggested_recipients,
+)
+
+TRANSCRIPT = (
+    "Aarav: Priya, send the idempotency notes to Rohan. "
+    "Rohan: You can reach me at Rohan.Gupta@Example.com or ask Neha."
+)
+
+
+def sanitize(*pairs, source=TRANSCRIPT):
+    return sanitize_suggested_recipients(list(pairs), source_text=source)
+
+
+class NameTests(unittest.TestCase):
+    def test_names_are_cleaned_and_identifiers_or_placeholders_dropped(self) -> None:
+        self.assertEqual(clean_name("  Priya   Mehta "), "Priya Mehta")
+        self.assertEqual(clean_name("Priya\nMehta\x00"), "Priya Mehta")
+        for bad in (None, "", "   ", "null", "N/A", "Unknown", "-", 5, "x" * 201,
+                    "d146f98d-d557-4b89-a746-3e48e73d46b1"):
+            with self.subTest(bad=str(bad)[:8]):
+                self.assertIsNone(clean_name(bad))
+
+
+class GroundingTests(unittest.TestCase):
+    def test_only_an_address_present_in_the_transcript_survives(self) -> None:
+        result = sanitize(("Rohan", "rohan.gupta@example.com"))
+        self.assertEqual(result.recipients, [("Rohan", "rohan.gupta@example.com")])  # case-insensitive match
+        self.assertEqual((result.ungrounded_email, result.invalid_email), (0, 0))
+
+    def test_an_invented_address_is_dropped_to_a_name_only_suggestion(self) -> None:
+        result = sanitize(("Priya", "priya@example.com"), ("Neha", "neha.verma@company.com"))
+        self.assertEqual(result.recipients, [("Priya", None), ("Neha", None)])
+        self.assertEqual(result.ungrounded_email, 2)
+
+    def test_a_name_is_never_turned_into_an_address(self) -> None:
+        self.assertEqual(sanitize(("Priya Mehta", None)).recipients, [("Priya Mehta", None)])
+
+    def test_malformed_and_placeholder_emails_do_not_cost_the_recipient(self) -> None:
+        for bad in ("", "N/A", "null", "Priya", "priya@", "not an email", "<priya@x.com>", "a@b", None, 7):
+            with self.subTest(bad=str(bad)):
+                result = sanitize(("Priya", bad))
+                self.assertEqual(result.recipients, [("Priya", None)])
+        self.assertEqual(sanitize(("Priya", "not an email")).invalid_email, 1)
+
+    def test_a_substring_of_a_longer_address_is_not_grounding(self) -> None:
+        source = "write to xrohan@example.com or rohan@example.com.au"
+        self.assertEqual(sanitize(("R", "rohan@example.com"), source=source).recipients, [("R", None)])
+        self.assertEqual(sanitize(("R", "rohan@example.com.au"), source=source).recipients,
+                         [("R", "rohan@example.com.au")])
+
+    def test_without_a_transcript_only_syntax_is_checked(self) -> None:
+        self.assertEqual(sanitize(("A", "a@example.com"), source=None).recipients, [("A", "a@example.com")])
+        self.assertEqual(sanitize(("A", "nope"), source=None).recipients, [("A", None)])
+
+
+class StructureTests(unittest.TestCase):
+    def test_empty_recipients_are_dropped_and_duplicates_collapsed(self) -> None:
+        result = sanitize((None, None), (" ", "bad"), ("Priya", None), ("priya", None),
+                          ("Rohan", "rohan.gupta@example.com"), (None, "ROHAN.GUPTA@example.com"))
+        self.assertEqual(result.recipients, [("Priya", None), ("Rohan", "rohan.gupta@example.com")])
+        self.assertEqual((result.dropped_empty, result.duplicates), (2, 2))
+
+    def test_an_address_alone_is_a_valid_recipient(self) -> None:
+        self.assertEqual(sanitize((None, "rohan.gupta@example.com")).recipients,
+                         [(None, "rohan.gupta@example.com")])
+
+    def test_the_list_is_capped_and_order_is_kept(self) -> None:
+        result = sanitize(*[(f"Person {i}", None) for i in range(MAX_RECIPIENTS_PER_DRAFT + 5)])
+        self.assertEqual(len(result.recipients), MAX_RECIPIENTS_PER_DRAFT)
+        self.assertEqual(result.recipients[0], ("Person 0", None))
+        self.assertEqual(result.truncated, 5)
+
+    def test_no_recipient_at_all_is_a_valid_unresolved_draft(self) -> None:
+        self.assertEqual(sanitize().recipients, [])
+
+
+class MappingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        for name in list(sys.modules):
+            if any(name == p or name.startswith(p + ".") for p in ("app", "agents", "llm")):
+                del sys.modules[name]
+        for root in ("gateway-service", "meeting-service", "ai-service"):
+            while str(BACKEND_ROOT / root) in sys.path:
+                sys.path.remove(str(BACKEND_ROOT / root))
+        sys.path.insert(0, str(AI_SERVICE_ROOT))
+        self.mapping = importlib.import_module("app.domain_mapping")
+        self.agent = importlib.import_module("agents.followup_agent")
+
+    def _output(self, recipients):
+        return self.agent.FollowUpAgentOutput.model_validate({"followups": [
+            {"subject": "Notes", "body_html": "<p>Notes</p>", "recipients": recipients}]})
+
+    def test_a_draft_with_bad_recipients_is_kept_with_valid_content_and_clean_suggestions(self) -> None:
+        output = self._output([
+            {"name": "Rohan", "email": "rohan.gupta@example.com"},
+            {"name": "Priya", "email": "priya@invented.example"},
+            {"name": "Neha", "email": "N/A"},
+            {"email": "garbage"}, {}, "Aarav",
+        ])
+        draft = self.mapping.map_followup_output(output, meeting_id=MEETING_ID, source_text=TRANSCRIPT)[0]
+        self.assertEqual(draft.subject, "Notes")
+        self.assertEqual(draft.recipients, [])  # never auto-confirmed
+        self.assertEqual([(s.name, s.email) for s in draft.suggested_recipients],
+                         [("Rohan", "rohan.gupta@example.com"), ("Priya", None), ("Neha", None), ("Aarav", None)])
+
+    def test_only_counts_are_logged_never_the_rejected_values(self) -> None:
+        output = self._output([{"name": "Priya", "email": "secret-priya@invented.example"}])
+        with self.assertLogs("app.domain_mapping", level=logging.INFO) as logs:
+            self.mapping.map_followup_output(output, meeting_id=MEETING_ID, source_text=TRANSCRIPT)
+        text = " ".join(logs.output)
+        self.assertIn("ungrounded_email=1", text)
+        self.assertNotIn("secret-priya", text)
+        self.assertNotIn("Priya", text)
+
+    def test_the_prompt_asks_for_null_not_guesses(self) -> None:
+        text = self.agent.FOLLOWUP_AGENT_INSTRUCTIONS.lower()
+        for fragment in ("do not invent recipients", "set email to null unless that exact address appears",
+                         "never build, guess or complete an address", '"email": null', "use [] when no recipient"):
+            self.assertIn(fragment, text)
+        schema = self.agent.FollowUpAgentOutput.model_json_schema()
+        email = schema["$defs"]["FollowUpRecipient"]["properties"]["email"]
+        self.assertNotIn("format", str(email))  # no 'email' format the decoder cannot enforce
+
+
+if __name__ == "__main__":
+    unittest.main()

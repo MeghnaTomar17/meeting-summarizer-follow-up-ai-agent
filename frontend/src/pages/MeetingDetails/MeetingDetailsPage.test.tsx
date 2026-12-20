@@ -29,6 +29,7 @@ describe("MeetingDetailsPage", () => {
     vi.mocked(meetingApi.listDecisions).mockResolvedValue(page);
     vi.mocked(meetingApi.listInsights).mockResolvedValue(page);
     vi.mocked(meetingApi.listFollowups).mockResolvedValue(page);
+    vi.mocked(meetingApi.listParticipants).mockResolvedValue({ items: [] });
   });
 
   it("persists completion and reopening through the meeting-scoped API", async () => {

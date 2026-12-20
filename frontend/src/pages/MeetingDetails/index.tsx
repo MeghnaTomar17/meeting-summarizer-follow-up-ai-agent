@@ -7,6 +7,7 @@ import { ApiError } from "../../utils/apiClient";
 import { formatDeadline } from "../../utils/meetingTime";
 import { ParticipantsPanel } from "./ParticipantsPanel";
 import { TaskEditor } from "./TaskEditor";
+import { RecipientHelper } from "./RecipientHelper";
 import { meetingApi, type DecisionRecord, type FollowupRecord, type InsightRecord, type MeetingDetails as Meeting, type ParticipantRecord, type MeetingProcessingStatus, type ProcessingStatus, type SummaryRecord, type TaskRecord, type TranscriptRecord } from "../../services/meetingApi";
 import { Button } from "../../components/ui/Button";
 import { Icon } from "../../components/ui/Icon";
@@ -356,6 +357,8 @@ function Draft({ initial }: { initial: FollowupRecord }) {
           setPrompt(true);
         }}>
         <p>Suggested names are not verified addresses. Enter the email addresses you confirmed.</p>
+        <RecipientHelper meetingId={item.meeting_id} suggestions={item.suggested_recipients ?? []} value={recipient}
+          onChange={(next) => { setRecipient(next); setConfirmed(false); }} />
         <fieldset disabled={busy} onChange={() => setConfirmed(false)}>
           <label>Recipient emails (comma-separated)<input required multiple type="email" value={recipient} autoComplete="off" onChange={e => setRecipient(e.target.value)} /></label>
           <label>Subject<input required maxLength={200} value={subject} onChange={e => setSubject(e.target.value)} /></label>

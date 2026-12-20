@@ -218,11 +218,6 @@ class FollowUpAgentTestCase(unittest.IsolatedAsyncioTestCase):
         invalid = (
             '{"followups":[{"subject":"  ","body_html":"<p>Body</p>","recipients":[]}]}',
             '{"followups":[{"subject":"Subject","body_html":" ","recipients":[]}]}',
-            '{"followups":[{"subject":"Subject","body_html":"<p>Body</p>","recipients":[{}]}]}',
-            '{"followups":[{"subject":"Subject","body_html":"<p>Body</p>","recipients":[{"name":" "}]}]}',
-            '{"followups":[{"subject":"Subject","body_html":"<p>Body</p>","recipients":[{"name":"d146f98d-d557-4b89-a746-3e48e73d46b1"}]}]}',
-            '{"followups":[{"subject":"Subject","body_html":"<p>Body</p>","recipients":[{"email":"not-an-email"}]}]}',
-            '{"followups":[{"subject":"Subject","body_html":"<p>Body</p>","recipients":null}]}',
             '{"followups":[{"subject":"Subject","body_html":"<p>Body</p>","recipients":[],"status":"sent"}]}',
             '{"followups":{}}',
             '{}',
@@ -230,6 +225,29 @@ class FollowUpAgentTestCase(unittest.IsolatedAsyncioTestCase):
         for raw in invalid:
             with self.subTest(raw=raw), self.assertRaises(ValidationError):
                 output.model_validate_json(raw)
+
+    def test_loose_recipients_parse_and_are_cleaned_later_not_rejected(self) -> None:
+        """Recipient problems must never fail the draft (the cause of IMP-01)."""
+        output = self.followup_module.FollowUpAgentOutput
+        loose = (
+            '[{}]', '[{"name":" "}]', '[{"email":"not-an-email"}]', '[{"email":""}]', 'null',
+            '[{"name":"d146f98d-d557-4b89-a746-3e48e73d46b1"}]', '"Priya"', '5', '[null, 3, ["x"]]',
+            '[{"name":"Ravi","email":"N/A","role":"owner"}]', '["Ravi", "ravi@example.com"]',
+        )
+        for recipients in loose:
+            with self.subTest(recipients=recipients):
+                parsed = output.model_validate_json(
+                    '{"followups":[{"subject":"Subject","body_html":"<p>Body</p>","recipients":%s}]}' % recipients
+                )
+                self.assertEqual(len(parsed.followups), 1)
+        strings = output.model_validate_json(
+            '{"followups":[{"subject":"S","body_html":"B","recipients":["Ravi","ravi@example.com"]}]}'
+        ).followups[0].recipients
+        self.assertEqual([(r.name, r.email) for r in strings], [("Ravi", None), (None, "ravi@example.com")])
+        many = output.model_validate_json(
+            '{"followups":[{"subject":"S","body_html":"B","recipients":[%s]}]}' % ",".join(['{"name":"p"}'] * 30)
+        )
+        self.assertEqual(len(many.followups[0].recipients), 20)
 
     async def test_malformed_model_output_uses_shared_error_path(self) -> None:
         for content in (
@@ -242,25 +260,29 @@ class FollowUpAgentTestCase(unittest.IsolatedAsyncioTestCase):
                         self.agent_input
                     )
 
-    async def test_recipient_correction_is_bounded_and_budgeted(self):
+    async def test_a_bad_recipient_costs_an_address_not_a_second_model_call(self):
         from app.contracts import ModelResponse
         from unittest.mock import AsyncMock
-        invalid = '{"followups":[{"subject":"Notes","body_html":"Notes","recipients":[{"email":"invalid"}]}]}'
-        provider = FakeModelProvider(invalid)
-        provider.generate = AsyncMock(return_value=ModelResponse(content=invalid))
+        loose = '{"followups":[{"subject":"Notes","body_html":"Notes","recipients":[{"email":"invalid"}]}]}'
+        provider = FakeModelProvider(loose)
+        provider.generate = AsyncMock(return_value=ModelResponse(content=loose))
+        result = await self._agent(provider).execute(self.agent_input)
+        self.assertEqual(provider.generate.await_count, 1)  # no correction round trip
+        self.assertEqual(len(result.followups), 1)
+
+    async def test_real_schema_failures_are_not_retried_and_log_only_a_category(self):
+        from app.contracts import ModelResponse
+        from unittest.mock import AsyncMock
+        bad = '{"followups":[{"subject":" ","body_html":"Notes","recipients":[]}]}'
+        provider = FakeModelProvider(bad)
+        provider.generate = AsyncMock(return_value=ModelResponse(content=bad))
         with self.assertLogs(level="WARNING") as logs:
             with self.assertRaises(self.errors.MalformedModelOutputError):
                 await self._agent(provider).execute(self.agent_input)
-        self.assertEqual(str(logs.output).count("invalid_follow_up_email_value_error"), 2)
-        self.assertIn("followup_correction_started", str(logs.output))
-        self.assertNotIn(invalid, str(logs.output))
-        self.assertEqual(provider.generate.await_count, 2)
-        first, second = [call.args[0] for call in provider.generate.await_args_list]
-        self.assertEqual(first.budget_scope, "follow_up")
-        self.assertEqual(first.budget_scope, second.budget_scope)
-        self.assertEqual(first.response_schema, second.response_schema)
-        self.assertEqual(first.input_text, second.input_text)
-        self.assertNotIn(invalid, second.instructions)
+        self.assertEqual(provider.generate.await_count, 1)
+        self.assertIn("followup_invalid_schema", str(logs.output))
+        self.assertNotIn("followup_correction_started", str(logs.output))
+        self.assertNotIn(bad, str(logs.output))
 
     async def test_provider_failures_remain_controlled(self) -> None:
         with self.assertRaises(self.errors.ProviderNotConfiguredError):

@@ -75,7 +75,11 @@ class DomainOutputMapper(Protocol):
     ) -> list[DecisionBase]: ...
 
     def map_followup_output(
-        self, output: FollowUpAgentOutput, *, meeting_id: UUID | str
+        self,
+        output: FollowUpAgentOutput,
+        *,
+        meeting_id: UUID | str,
+        source_text: str | None = None,
     ) -> list[FollowupBase]: ...
 
     def map_insight_output(
@@ -250,9 +254,9 @@ class AIProcessingService:
             kwargs["meeting_reference_date"] = (
                 None if reference is None else reference.local_date
             )
-            kwargs["source_text"] = "\n".join(
-                segment.text for segment in agent_input.transcript.segments
-            )
+            kwargs["source_text"] = self._source_text(agent_input)
+        elif operation == ProcessingOperation.FOLLOW_UPS:
+            kwargs["source_text"] = self._source_text(agent_input)
         mapped = method(output, **kwargs)
         expected = _MAPPED_ITEM_TYPES[operation]
         if expected is SummaryBase:
@@ -264,6 +268,10 @@ class AIProcessingService:
         ):
             raise ValueError("Mapper returned the wrong domain inputs.")
         return _MAPPED_OUTPUT_TYPES[operation](items=mapped)
+
+    @staticmethod
+    def _source_text(agent_input: AgentInput) -> str:
+        return "\n".join(segment.text for segment in agent_input.transcript.segments)
 
     @staticmethod
     def _failed_result(

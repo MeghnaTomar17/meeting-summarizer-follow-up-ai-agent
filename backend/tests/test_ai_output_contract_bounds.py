@@ -88,14 +88,10 @@ class AIOutputContractBoundsTestCase(unittest.TestCase):
         self.assert_rejected(self.followup, followups=[{"subject": "s", "body_html": "b", "recipients": []}] * 21)
         self.assert_rejected(self.followup_item, subject="x" * 201, body_html="body", recipients=[])
         self.assert_rejected(self.followup_item, subject="subject", body_html="x" * 8001, recipients=[])
-        self.assert_rejected(
-            self.followup_item,
-            subject="subject",
-            body_html="body",
-            recipients=[{"name": "speaker"}] * 21,
-        )
-        self.assert_rejected(self.recipient, name="x" * 201)
-        self.assert_rejected(self.recipient, email=f"{'x' * 244}@example.com")
+        # Recipients are deliberately lenient at the model boundary (capped, not rejected);
+        # over-long names and addresses are dropped by shared.utils.recipients.
+        capped = self.followup_item(subject="subject", body_html="body", recipients=[{"name": "speaker"}] * 21)
+        self.assertEqual(len(capped.recipients), 20)
 
     def test_insight_bounds(self) -> None:
         self.assert_rejected(

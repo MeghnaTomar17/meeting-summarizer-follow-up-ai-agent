@@ -7,6 +7,7 @@ remain responsible for invoking the corresponding domain service.
 
 from __future__ import annotations
 
+import logging
 from datetime import date
 from typing import TypeVar
 from uuid import UUID
@@ -24,6 +25,7 @@ from shared.schemas.meeting_insight import MeetingInsightBase
 from shared.schemas.summary import SummaryBase
 from shared.schemas.task import TaskBase
 from shared.utils.deadlines import DeadlineRepresentationError, resolve_task_deadline
+from shared.utils.recipients import sanitize_suggested_recipients
 
 TOutput = TypeVar("TOutput", bound=BaseModel)
 
@@ -128,12 +130,28 @@ def map_decision_output(
 
 
 def map_followup_output(
-    output: FollowUpAgentOutput, *, meeting_id: UUID | str
+    output: FollowUpAgentOutput,
+    *,
+    meeting_id: UUID | str,
+    source_text: str | None = None,
 ) -> list[FollowupBase]:
+    """Map drafts; recipients are cleaned deterministically (see ``shared.utils.recipients``).
+
+    An address survives only if it is valid and appears in ``source_text``;
+    otherwise the recipient stays name-only. A bad recipient never fails the
+    draft. Only counts are logged, never the rejected values.
+    """
     value = _validated_output(FollowUpAgentOutput, output)
     trusted_id = _trusted_meeting_id(meeting_id)
     followups: list[FollowupBase] = []
+    totals = {"invalid_email": 0, "ungrounded_email": 0, "dropped_empty": 0, "duplicates": 0}
     for item in value.followups:
+        cleaned = sanitize_suggested_recipients(
+            [(recipient.name, recipient.email) for recipient in item.recipients],
+            source_text=source_text,
+        )
+        for key in totals:
+            totals[key] += getattr(cleaned, key)
         # Participant identity policy: model-suggested names and addresses are
         # never authorized recipients. They are preserved as review-only
         # suggestions (names are never turned into addresses) and the
@@ -145,10 +163,16 @@ def map_followup_output(
                 body_html=item.body_html,
                 recipients=[],
                 suggested_recipients=[
-                    SuggestedRecipient(name=recipient.name, email=recipient.email)
-                    for recipient in item.recipients
+                    SuggestedRecipient(name=name, email=email)
+                    for name, email in cleaned.recipients
                 ],
             )
+        )
+    if any(totals.values()):
+        logging.getLogger(__name__).info(
+            "followup_recipients_sanitized invalid_email=%d ungrounded_email=%d dropped_empty=%d duplicates=%d",
+            totals["invalid_email"], totals["ungrounded_email"],
+            totals["dropped_empty"], totals["duplicates"],
         )
     return followups
 

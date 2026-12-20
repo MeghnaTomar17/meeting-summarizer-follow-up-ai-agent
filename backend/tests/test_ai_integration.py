@@ -368,10 +368,12 @@ class AIApplicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.transcript_id, TRANSCRIPT_ID)
         self.assertEqual(outputs[1].items[0].assignee_id, None)
         self.assertEqual(outputs[3].items[0].recipients, [])
+        # The model proposed an address that is not in the transcript: it is dropped,
+        # the recipient stays a name-only suggestion (grounding, never an invented address).
         self.assertEqual(
-            [str(item.email) for item in outputs[3].items[0].suggested_recipients],
-            ["partner@example.com"],
+            [item.email for item in outputs[3].items[0].suggested_recipients], [None]
         )
+        self.assertTrue(outputs[3].items[0].suggested_recipients[0].name)
         self.assertEqual(outputs[4].items[0].category.value, "risk")
 
         transcript_payload = json.loads(provider.requests[0].input_text.split("\n", 1)[1])
