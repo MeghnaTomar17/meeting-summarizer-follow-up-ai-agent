@@ -10,7 +10,8 @@ from uuid import UUID
 from app.services.meeting_client import MeetingServiceClient
 from app.services.search_client import SearchServiceClient
 from app.services.ai_client import AIServiceClient
-from shared.exceptions.common import ServiceUnavailableError
+from shared.exceptions.common import ServiceUnavailableError, ValidationError
+from shared.utils.question_analysis import analyze_question
 from shared.schemas.cross_meeting import (
     CrossMeetingEvidenceBundle,
     CrossMeetingEvidenceRequest,
@@ -148,6 +149,36 @@ class CrossMeetingEvidenceService:
             task_filter = StructuredTaskFilter.UNRESOLVED
 
         structured_query = request.structured.model_copy(update={"task_filter": task_filter})
+
+        # Typed, allowlisted filters derived from the wording. Anything the analysis is
+        # unsure about is left out and the question follows the normal semantic path.
+        analysis = analyze_question(request.question, today=self._clock().astimezone(timezone.utc).date())
+        scope = request.meeting_id
+        if scope is not None:
+            if structured_query.meeting_id not in (None, scope):
+                raise ValidationError("The meeting scope is ambiguous.")
+            # Ownership and existence are enforced by the Meeting Service for this exact
+            # caller; another owner's meeting is denied the same way as everywhere else.
+            await self._meeting_client.get_meeting(str(scope), user_id=user_id, request_id=request_id)
+            progress = await self._meeting_client.get_meeting_processing_status(
+                str(scope), user_id=user_id, request_id=request_id
+            )
+            if getattr(progress, "status", None) in ("queued", "running") or getattr(
+                progress, "indexing_status", None
+            ) in ("queued", "running", "pending"):
+                return CrossMeetingQuestionResponse(
+                    answer="This meeting is still being processed. Ask again once processing and indexing have finished.",
+                    insufficient_evidence=True,
+                    citations=[],
+                )
+            structured_query = structured_query.model_copy(update={"meeting_id": scope})
+        due_on = structured_query.due_on or analysis.due_on
+        unassigned_only = structured_query.unassigned_only or analysis.unassigned_only
+        if due_on is not None or unassigned_only:
+            structured_query = structured_query.model_copy(update={
+                "due_on": due_on, "unassigned_only": unassigned_only,
+                "page": 1, "page_size": MAX_PAGE_SIZE,
+            })
         if calendar_month:
             now = self._clock()
             if now.utcoffset() is None:
@@ -171,7 +202,10 @@ class CrossMeetingEvidenceService:
                 "page_size": MAX_PAGE_SIZE,
             })
         retrieval = CrossMeetingEvidenceRequest(
-            semantic=SemanticSearchRequest(query=request.question, top_k=request.top_k),
+            semantic=SemanticSearchRequest(
+                query=request.question, top_k=request.top_k,
+                meeting_ids=[scope] if scope is not None else None,
+            ),
             structured=structured_query,
         )
         evidence = await self.retrieve(
@@ -179,14 +213,22 @@ class CrossMeetingEvidenceService:
             restrict_semantic_to_structured_meetings=calendar_month,
         )
         try:
-            return await self._ai_client.answer(
+            response = await self._ai_client.answer(
                 CrossMeetingAnswerGenerationRequest(
                     question=request.question, evidence=evidence,
                     task_filter=structured_query.task_filter,
+                    due_on=structured_query.due_on,
+                    unassigned_only=structured_query.unassigned_only,
+                    scope_meeting_id=scope,
                 ),
                 user_id=user_id,
                 request_id=request_id,
             )
+            if scope is not None and any(c.meeting_id != scope for c in response.citations):
+                # Defence in depth: a citation outside the scope is never returned.
+                _logger.error("cross_meeting_scope_violation_in_answer")
+                raise ServiceUnavailableError("The answer service is unavailable.")
+            return response
         except ServiceUnavailableError as error:
             _logger.warning("cross_meeting_answer_generation_failed")
             raise ServiceUnavailableError("The answer service is unavailable.", code=error.code) from None

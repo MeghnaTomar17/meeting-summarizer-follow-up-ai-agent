@@ -44,6 +44,7 @@ RELEVANCE_FLOOR = 0.2          # of the question's total term weight
 TAIL_RATIO = 0.35              # keep only units scoring at least this share of the best
 CONTEXT_SCORE_RATIO = 0.5      # a hit this strong also pulls in its neighbouring turns
 DUPLICATE_JACCARD = 0.85
+SMALL_SET_UNITS = 12           # a set this small that fits the budget is kept whole
 SEMANTIC_PRIOR_WEIGHT = 0.5
 _ASSIGNMENT_CUES = re.compile(
     r"\b(please|will|i'll|i will|we'll|assign\w*|owner|own|responsible|can you|take|handle|lead)\b", re.I)
@@ -228,6 +229,12 @@ def select_evidence(
 
     chosen: dict[str, _Unit] = {}
     spent = 0
+    if len(units) <= SMALL_SET_UNITS:
+        # Trimming a handful of units saves almost nothing and risks the one that matters.
+        whole = sum(estimate_tokens(f"{u.speaker}: {u.text}" if u.speaker else u.text) for u in units)
+        if whole <= budget_tokens:
+            chosen = {unit.key: unit for unit in units}
+            spent = whole
 
     def cost(unit: _Unit) -> int:
         return estimate_tokens(f"{unit.speaker}: {unit.text}" if unit.speaker else unit.text)
@@ -248,13 +255,13 @@ def select_evidence(
 
     # Coverage first: the best qualifying unit of every meeting.
     covered: set[str] = set()
-    for unit in ranked:
+    for unit in () if chosen else ranked:
         if scores[unit.key] < cutoff and has_topic:
             break
         if unit.meeting not in covered and try_add(unit):
             covered.add(unit.meeting)
     # Then the strongest remaining units while they are still clearly relevant.
-    for unit in ranked:
+    for unit in () if chosen else ranked:
         if scores[unit.key] < cutoff and has_topic:
             break
         try_add(unit)

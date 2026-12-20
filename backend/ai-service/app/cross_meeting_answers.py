@@ -170,6 +170,7 @@ class CrossMeetingAnswerService:
                 citations=[],
             )
 
+        allowed_ids: tuple[str, ...] | None = None
         selection = None
         if not (task_question or recurrence_question or overdue_question) and request.task_filter == StructuredTaskFilter.ALL:
             selection = compound_selection(request.question, evidence)
@@ -246,6 +247,10 @@ class CrossMeetingAnswerService:
             raise MalformedModelOutputError() from None
 
         if len(set(generated.evidence_ids)) != len(generated.evidence_ids):
+            logger.warning("answer_invalid_citation")
+            raise MalformedModelOutputError() from None
+        if allowed_ids is not None and not set(generated.evidence_ids) <= set(allowed_ids):
+            # The model may only cite what it was actually shown, whatever the decoder enforced.
             logger.warning("answer_invalid_citation")
             raise MalformedModelOutputError() from None
         if generated.insufficient_evidence and not generated.answer.strip():
