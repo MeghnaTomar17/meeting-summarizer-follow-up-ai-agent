@@ -73,6 +73,22 @@ class CrossMeetingServiceTests(unittest.TestCase):
             task_filter=StructuredTaskFilter.OVERDUE, as_of=now, due_on=None, unassigned_only=False, statuses=None, assignee=None,
         )
         self.assertNotIn("assignee_id", result.tasks.items[0].model_dump())
+        # Assigned to a workspace member (no participant): the owner's choice, name not stored.
+        task = result.tasks.items[0]
+        self.assertEqual((task.assignee_name, task.assignee_source), ("a workspace member", "owner"))
+
+    def test_assignee_precedence_is_participant_then_member_then_ai_suggestion(self):
+        from types import SimpleNamespace as NS
+        Service = _load_service()
+        pid = uuid.uuid4()
+        owner_participant = Service._assignee(NS(assignee_participant_id=pid, assignee_id=None, suggested_assignee_name="Ananya"), {pid: "Priya Mehta"})
+        member = Service._assignee(NS(assignee_participant_id=None, assignee_id=uuid.uuid4(), suggested_assignee_name="Ananya"), {})
+        suggestion = Service._assignee(NS(assignee_participant_id=None, assignee_id=None, suggested_assignee_name="Ananya"), {})
+        nobody = Service._assignee(NS(assignee_participant_id=None, assignee_id=None, suggested_assignee_name=None), {})
+        self.assertEqual(owner_participant, {"assignee_name": "Priya Mehta", "assignee_source": "owner"})
+        self.assertEqual(member, {"assignee_name": "a workspace member", "assignee_source": "owner"})
+        self.assertEqual(suggestion, {"assignee_name": "Ananya", "assignee_source": "ai_suggestion"})
+        self.assertEqual(nobody, {"assignee_name": None, "assignee_source": None})
 
     def test_query_rejects_naive_or_reversed_time_windows_and_out_of_range_pages(self):
         from pydantic import ValidationError

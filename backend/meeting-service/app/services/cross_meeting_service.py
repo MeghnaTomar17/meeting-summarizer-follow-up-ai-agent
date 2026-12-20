@@ -99,6 +99,9 @@ class CrossMeetingService:
         chosen = participant_names.get(task.assignee_participant_id)
         if chosen:
             return {"assignee_name": chosen, "assignee_source": "owner"}
+        if getattr(task, "assignee_id", None):
+            # Assigned by the owner to a workspace member (a login); no display name is stored here.
+            return {"assignee_name": "a workspace member", "assignee_source": "owner"}
         if task.suggested_assignee_name:
             return {"assignee_name": task.suggested_assignee_name, "assignee_source": "ai_suggestion"}
         return {"assignee_name": None, "assignee_source": None}

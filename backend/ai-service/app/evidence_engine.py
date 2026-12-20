@@ -44,6 +44,11 @@ RELEVANCE_FLOOR = 0.2          # of the question's total term weight
 TAIL_RATIO = 0.35              # keep only units scoring at least this share of the best
 CONTEXT_SCORE_RATIO = 0.5      # a hit this strong also pulls in its neighbouring turns
 DUPLICATE_JACCARD = 0.85
+# Fixed cost of every answer request besides the evidence: instructions, schema, question and
+# framing, and the output reserve (llm/budget_policy.py). The caller derives the evidence budget
+# from the real context window as ``context - these - safety margin``.
+FIXED_PROMPT_TOKENS = 1500
+OUTPUT_RESERVE_TOKENS = 2048
 SMALL_SET_UNITS = 12           # a set this small that fits the budget is kept whole
 SEMANTIC_PRIOR_WEIGHT = 0.5
 _ASSIGNMENT_CUES = re.compile(
@@ -68,6 +73,7 @@ class _Unit:
     stems: frozenset[str]
     order: int
     line: int | None = None
+    revision: str | None = None
     speaker: str | None = None
     semantic: float = 0.0
     has_assignee: bool = False
@@ -84,6 +90,7 @@ class EvidenceSelection:
     top_score: float
     relevant: bool
     trace: list[dict[str, Any]] = field(default_factory=list)
+    summary: dict[str, Any] = field(default_factory=dict)
 
 
 def _tokens_of(text: str) -> frozenset[str]:
@@ -137,7 +144,8 @@ def _units(evidence: CrossMeetingEvidenceBundle) -> list[_Unit]:
                 continue
             speaker = segments[index].speaker if aligned else None
             add(key=f"{result.chunk_id}#{index}", record_id=str(result.chunk_id), kind="transcript",
-                meeting=str(result.meeting_id), text=line.strip(), line=index, speaker=speaker, semantic=prior)
+                meeting=str(result.meeting_id), text=line.strip(), line=index, speaker=speaker, semantic=prior,
+                revision=str(result.transcript_id))
     return units
 
 
@@ -228,12 +236,14 @@ def select_evidence(
     cutoff = max(RELEVANCE_FLOOR, TAIL_RATIO * top) if has_topic else 0.0
 
     chosen: dict[str, _Unit] = {}
+    reasons: dict[str, str] = {}
     spent = 0
     if len(units) <= SMALL_SET_UNITS:
         # Trimming a handful of units saves almost nothing and risks the one that matters.
         whole = sum(estimate_tokens(f"{u.speaker}: {u.text}" if u.speaker else u.text) for u in units)
         if whole <= budget_tokens:
             chosen = {unit.key: unit for unit in units}
+            reasons = {unit.key: "small_set" for unit in units}
             spent = whole
 
     def cost(unit: _Unit) -> int:
@@ -245,23 +255,27 @@ def select_evidence(
             return True
         price = cost(unit)
         if spent + price > budget_tokens:
+            reasons.setdefault(unit.key, "over_budget")
             return False
         for other in chosen.values():
             if other.kind == unit.kind and other.meeting == unit.meeting and _jaccard(other.stems, unit.stems) >= DUPLICATE_JACCARD:
+                reasons.setdefault(unit.key, "duplicate")
                 return False
         chosen[unit.key] = unit
+        reasons[unit.key] = "selected"
         spent += price
         return True
 
+    kept_whole = bool(chosen)  # small set already taken in full: nothing left to rank
     # Coverage first: the best qualifying unit of every meeting.
     covered: set[str] = set()
-    for unit in () if chosen else ranked:
+    for unit in () if kept_whole else ranked:
         if scores[unit.key] < cutoff and has_topic:
             break
         if unit.meeting not in covered and try_add(unit):
             covered.add(unit.meeting)
     # Then the strongest remaining units while they are still clearly relevant.
-    for unit in () if chosen else ranked:
+    for unit in () if kept_whole else ranked:
         if scores[unit.key] < cutoff and has_topic:
             break
         try_add(unit)
@@ -274,19 +288,39 @@ def select_evidence(
             continue
         for neighbour in (unit.line - 1, unit.line + 1):
             candidate = by_chunk.get((unit.record_id, neighbour))
-            if candidate is not None:
-                try_add(candidate)
+            if candidate is not None and candidate.key not in chosen and try_add(candidate):
+                reasons[candidate.key] = "context"
 
     reduced = _reduce(evidence, chosen)
     omitted = len(units) - len(chosen)
+    def why(unit: _Unit) -> str:
+        if unit.key in chosen:
+            return reasons.get(unit.key, "selected")
+        if unit.key in reasons:
+            return reasons[unit.key]
+        return "below_cutoff" if has_topic and scores[unit.key] < cutoff else "not_reached"
+
+    # Ids, kinds, scores, sizes and reasons only. ``meeting`` and ``revision`` (the transcript id of
+    # a chunk) are identifiers already in the caller's own request; no source text is ever included.
     trace = [
-        {"id": unit.key, "kind": unit.kind, "score": round(scores[unit.key], 3),
-         "tokens": cost(unit), "selected": unit.key in chosen}
+        {"id": unit.key, "kind": unit.kind, "score": round(scores[unit.key], 3), "tokens": cost(unit),
+         "selected": unit.key in chosen, "reason": why(unit), "meeting": unit.meeting,
+         "revision": unit.revision}
         for unit in ranked[:60]
     ]
+    omitted_by_reason: dict[str, int] = {}
+    for unit in units:
+        if unit.key not in chosen:
+            omitted_by_reason[why(unit)] = omitted_by_reason.get(why(unit), 0) + 1
+    summary = {
+        "budget_tokens": budget_tokens, "evidence_tokens": spent,
+        "fixed_prompt_tokens": FIXED_PROMPT_TOKENS, "output_reserve_tokens": OUTPUT_RESERVE_TOKENS,
+        "omitted_by_reason": omitted_by_reason, "relevant": relevant,
+        "abstention_reason": None if relevant else "no_topic_match_in_candidates",
+    }
     return EvidenceSelection(
         bundle=reduced, candidates=len(units), selected=len(chosen), omitted=omitted,
-        estimated_tokens=spent, top_score=round(top, 3), relevant=relevant, trace=trace,
+        estimated_tokens=spent, top_score=round(top, 3), relevant=relevant, trace=trace, summary=summary,
     )
 
 
@@ -324,6 +358,8 @@ def _reduce(evidence: CrossMeetingEvidenceBundle, chosen: dict[str, _Unit]) -> C
 
 
 __all__ = [
+    "FIXED_PROMPT_TOKENS",
+    "OUTPUT_RESERVE_TOKENS",
     "EvidenceSelection",
     "RELEVANCE_FLOOR",
     "estimate_tokens",

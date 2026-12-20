@@ -143,9 +143,15 @@ class TranscriptIndexingWorkerRuntime:
                         headers={"Authorization": f"Bearer {authorization}"},
                     )
                 if response.status_code in {408, 429} or response.status_code >= 500:
+                    # A transcript that cannot be embedded inside its signed authorization window
+                    # is a different problem from an outage; label it, but retry exactly as before.
                     return await self._record_failure(
                         session_factory, repository_factory, claim,
-                        category="search_unavailable", retryable=True,
+                        category=(
+                            "authorization_window_exceeded"
+                            if self._is_window_error(response) else "search_unavailable"
+                        ),
+                        retryable=True,
                     )
                 if not 200 <= response.status_code < 300:
                     return await self._record_failure(
@@ -216,6 +222,14 @@ class TranscriptIndexingWorkerRuntime:
                 )
         finally:
             await engine.dispose()
+
+    @staticmethod
+    def _is_window_error(response) -> bool:
+        try:
+            body = response.json()
+            return body["error"]["code"] == "INDEX_AUTHORIZATION_WINDOW"
+        except Exception:  # noqa: BLE001 - any shape other than the expected one is "not it"
+            return False
 
     async def _record_failure(
         self, session_factory, repository_factory, claim, *, category: str, retryable: bool

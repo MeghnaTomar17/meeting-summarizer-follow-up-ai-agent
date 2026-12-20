@@ -29,6 +29,14 @@ from shared.schemas.task import TaskStatus
 
 _logger = logging.getLogger(__name__)
 
+MEETING_PROCESSING_MESSAGE = (
+    "This meeting is still being processed. Ask again once processing and indexing have finished."
+)
+MEETING_INDEXING_FAILED_MESSAGE = (
+    "This meeting's transcript could not be indexed, so it cannot be searched yet. "
+    "Retry its processing from the meeting page, then ask again."
+)
+
 
 class CrossMeetingEvidenceService:
     """Fetch each evidence source through its owning service boundary."""
@@ -169,9 +177,13 @@ class CrossMeetingEvidenceService:
                 progress, "indexing_status", None
             ) in ("queued", "running", "pending"):
                 return CrossMeetingQuestionResponse(
-                    answer="This meeting is still being processed. Ask again once processing and indexing have finished.",
-                    insufficient_evidence=True,
-                    citations=[],
+                    answer=MEETING_PROCESSING_MESSAGE, insufficient_evidence=True, citations=[],
+                )
+            if getattr(progress, "indexing_status", None) == "failed":
+                # No vectors exist for the current transcript: an empty search would read as
+                # "not in this meeting", which would be wrong.
+                return CrossMeetingQuestionResponse(
+                    answer=MEETING_INDEXING_FAILED_MESSAGE, insufficient_evidence=True, citations=[],
                 )
             structured_query = structured_query.model_copy(update={"meeting_id": scope})
         due_on = structured_query.due_on or analysis.due_on

@@ -55,7 +55,11 @@ record_id. An explicit statement that something is unknown, pending or unconfirm
 IS evidence of its status. Report that uncertainty alongside confirmed facts and
 set insufficient_evidence=false. Never infer rejection
 or approval from uncertainty. Silence alone is not evidence of a pending status.
-Prefer direct transcript statements over conflicting extracted labels.
+Prefer direct transcript statements over conflicting extracted labels, with one exception:
+a task's assignee_name when assignee_source is "owner", and its due_local, are facts the
+owner has corrected or confirmed. They override conflicting transcript wording or an AI
+suggestion; state the canonical fact and, when it matters, note the difference briefly.
+An assignee_source of "ai_suggestion" is unverified: say so.
 For unresolved tasks, only open and in_progress qualify. A task is overdue only if
 due_at is strictly before the supplied current time and status is neither done nor
 cancelled. Prefer structured task facts over transcript implications. Meeting time

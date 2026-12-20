@@ -280,7 +280,7 @@ class TranscriptIndexingRuntimeTests(unittest.TestCase):
             organization_id=uuid4(),
         )
 
-    def _runtime(self, *, status_code=200, complete=True, post_error=None):
+    def _runtime(self, *, status_code=200, complete=True, post_error=None, error_body=None):
         calls = {"sessions": [], "source": [], "search": [], "fail": []}
         record = SimpleNamespace(job_id=self.job, attempt_count=1, max_attempts=3)
         claim = SimpleNamespace(record=record, lease_token=uuid4())
@@ -331,7 +331,7 @@ class TranscriptIndexingRuntimeTests(unittest.TestCase):
                     raise post_error
                 return SimpleNamespace(
                     status_code=status_code,
-                    json=lambda: {
+                    json=lambda: error_body if error_body is not None else {
                         "meeting_id": str(self_outer.meeting),
                         "transcript_id": str(self_outer.transcript),
                         "status": "indexed",
@@ -380,6 +380,24 @@ class TranscriptIndexingRuntimeTests(unittest.TestCase):
         self.assertEqual(calls["fail"][0]["retryable"], True)
         self.assertEqual(calls["closed"], 2)
         self.assertNotIn("complete", calls)
+
+    def test_authorization_window_failure_is_labelled_but_retried_exactly_like_an_outage(self):
+        runtime, calls = self._runtime(
+            status_code=503, error_body={"error": {"code": "INDEX_AUTHORIZATION_WINDOW", "message": "x"}})
+        result = _drive(runtime.execute(self.envelope, self.owner, "opaque-signed-token"))
+        self.assertEqual(result["outcome"], "deferred")
+        self.assertEqual(calls["fail"][0]["category"], "authorization_window_exceeded")
+        self.assertTrue(calls["fail"][0]["retryable"])
+        self.assertNotIn("complete", calls)
+        self.assertEqual(calls["closed"], 2)
+
+    def test_other_503_bodies_and_unreadable_bodies_stay_search_unavailable(self):
+        for body in ({"error": {"code": "SERVICE_UNAVAILABLE"}}, {"detail": "x"}, ["not", "a", "dict"], None):
+            with self.subTest(body=body):
+                runtime, calls = self._runtime(status_code=503, error_body=body)
+                _drive(runtime.execute(self.envelope, self.owner, "opaque-signed-token"))
+                self.assertEqual(calls["fail"][0]["category"], "search_unavailable")
+                self.assertTrue(calls["fail"][0]["retryable"])
 
     def test_search_timeout_after_possible_upsert_is_retryable_not_completed(self):
         import httpx

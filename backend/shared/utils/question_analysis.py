@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import date
 import re
 
+from shared.utils import deadlines as _dates
 from shared.utils.deadlines import parse_deadline_text
 
 OWNER = "owner"
@@ -45,7 +46,8 @@ _INTENT_PATTERNS: dict[str, re.Pattern[str]] = {
 }
 # Allowlisted status words -> enum values. "overdue" is handled by its own typed filter.
 _STATUS_WORDS = (
-    (re.compile(r"\b(?:open|pending|unresolved|outstanding|not (?:yet )?(?:done|completed?)|still open|in progress)\b", re.I),
+    # "not done" is deliberately absent: it would also cover cancelled work and is blocked as a negation.
+    (re.compile(r"\b(?:open|pending|unresolved|outstanding|still open|in progress)\b", re.I),
      ("open", "in_progress")),
     (re.compile(r"\b(?:done|completed?|finished|closed)\b", re.I), ("done",)),
     (re.compile(r"\b(?:cancell?ed)\b", re.I), ("cancelled",)),
@@ -61,6 +63,20 @@ _NAME_NOT_PEOPLE = frozenset({"The", "This", "That", "These", "Those", "All", "E
 _TASK_NOUN = re.compile(r"\btasks?\b|\baction items?\b|\bto-?dos?\b|\bwork items?\b|\bdeliverables?\b", re.I)
 _DUE_WORD = re.compile(r"\bdue\b|\bdeadlines?\b", re.I)
 
+# Strict forms used before an owner/deadline answer is built from one task record.
+_OWNER_QUESTION = re.compile(
+    r"\bwho\s+(?:is|are|was|will be|should be)\s+(?:responsible|assigned|accountable|in charge)\b"
+    r"|\bwho\s+(?:owns|own)\b|\bwho(?:'s|\s+is)\s+(?:the\s+)?owner\b|\bowner\s+of\b|\bwho\s+has\s+(?:to|been assigned)\b",
+    re.I,
+)
+_DEADLINE_QUESTION = re.compile(r"\bdeadlines?\b|\bdue\s+date\b|\bwhen\s+(?:is|are)\b[^?]*\bdue\b|\bby\s+when\b|\bdue\b", re.I)
+# Anything that changes what a typed filter would mean: negation, ranges, comparison, relative time.
+_FILTER_BLOCKERS = re.compile(
+    r"\b(?:not|never|without|except|excluding|other than|before|after|since|until|between|by|from|within|"
+    r"next|last|previous|earlier|later|overdue|late|than|only|least|most)\b|n['’]t\b",
+    re.I,
+)
+
 # Words that carry the question's grammar or intent, not its topic.
 _STOPWORDS = frozenset("""
 a an the and or but if of to in on at by for from with about into over under as is are was were be
@@ -71,6 +87,7 @@ than then so too very just also only own same both few many much per via vs vers
 please tell give show list name state say said says mention mentioned discuss discussed regarding
 meeting meetings task tasks item items action responsible owner owners owns own assigned assign
 assignee deadline deadlines due decision decisions decide decided status confirmed confirm
+currently overall total number count ever yet also
 """.split())
 _SUFFIXES = ("ations", "ation", "ings", "ing", "edly", "ied", "ies", "ed", "es", "s")
 _WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9'’\-]*")
@@ -111,6 +128,8 @@ class QuestionAnalysis:
     unassigned_only: bool = False
     statuses: tuple[str, ...] = ()
     assignee: str | None = None
+    owner_question: bool = False
+    deadline_question: bool = False
     notes: tuple[str, ...] = field(default_factory=tuple)
 
 
@@ -125,48 +144,93 @@ def analyze_question(question: str, *, today: date | None = None) -> QuestionAna
     ))
     phrases = tuple(dict.fromkeys(match.strip() for match in _QUOTED.findall(text)))
 
-    due_on: date | None = None
-    if today is not None and _DUE_WORD.search(text) and (task_focus or LIST in intents or COUNT in intents):
-        parsed = parse_deadline_text(text, reference_date=today)
-        if parsed is not None:
-            due_on = parsed[0]
-    unassigned_only = UNASSIGNED in intents and (task_focus or LIST in intents or COUNT in intents)
-
-    aggregate_shape = task_focus and (LIST in intents or COUNT in intents)
-    statuses: tuple[str, ...] = ()
-    if aggregate_shape and not unassigned_only:
-        found: list[str] = []
-        for pattern, values in _STATUS_WORDS:
-            if pattern.search(text):
-                found.extend(value for value in values if value not in found)
-        statuses = tuple(found)
-    assignee: str | None = None
-    if task_focus and not unassigned_only:
-        candidates = {
-            " ".join(match.split())
-            for pattern in _ASSIGNEE_PATTERNS for match in pattern.findall(text)
-            if match.split()[0] not in _NAME_NOT_PEOPLE
-        }
-        # Exactly one clear person and no other named entity (a project, a second person):
-        # anything else could silently change the scope, so it stays on the semantic path.
-        if len(candidates) == 1:
-            person = next(iter(candidates))
-            clean = lambda word: re.sub(r"['’]s$", "", word)  # noqa: E731
-            known = {clean(part) for part in person.split()}
-            others = [name for name in names if clean(name) not in known]
-            if not others:
-                assignee = person
+    candidates = _typed_filters(text, intents, task_focus, names, today)
+    owner_question = bool(_OWNER_QUESTION.search(text))
+    deadline_question = bool(_DEADLINE_QUESTION.search(text))
     return QuestionAnalysis(
         terms=tuple(content_terms(text)),
         names=names,
         phrases=phrases,
         intents=frozenset(intents),
         task_focus=task_focus,
-        due_on=due_on,
-        unassigned_only=unassigned_only,
-        statuses=statuses,
-        assignee=assignee,
+        due_on=candidates["due_on"],
+        unassigned_only=candidates["unassigned_only"],
+        statuses=candidates["statuses"],
+        assignee=candidates["assignee"],
+        owner_question=owner_question,
+        deadline_question=deadline_question,
     )
+
+
+def _typed_filters(text: str, intents: set[str], task_focus: bool, names: tuple[str, ...], today: date | None) -> dict:
+    """Typed filters, but only when *every* part of the question is accounted for.
+
+    A recognised filter plus an unrecognised qualifier ("not done", "before Dec 23",
+    "for Atlas", "tomorrow") would silently answer a different, broader question as if it were
+    exact. So after blanking out everything the filters explain, any leftover topic word,
+    negation, range or comparison word discards all typed filters and the question takes
+    the normal semantic path.
+    """
+    none = {"due_on": None, "unassigned_only": False, "statuses": (), "assignee": None}
+    aggregate_shape = task_focus and (LIST in intents or COUNT in intents)
+    spans: list[tuple[int, int]] = []
+
+    due_on: date | None = None
+    if today is not None and _DUE_WORD.search(text) and (task_focus or LIST in intents or COUNT in intents):
+        parsed = parse_deadline_text(text, reference_date=today)
+        if parsed is not None:
+            due_on = parsed[0]
+            for pattern in (_dates._MONTH_DAY, _dates._DAY_MONTH, _dates._ISO):
+                spans.extend(match.span() for match in pattern.finditer(text))
+    unassigned_pattern = _INTENT_PATTERNS[UNASSIGNED]
+    unassigned_only = UNASSIGNED in intents and (task_focus or LIST in intents or COUNT in intents)
+    if unassigned_only:
+        spans.extend(match.span() for match in unassigned_pattern.finditer(text))
+
+    statuses: tuple[str, ...] = ()
+    if aggregate_shape and not unassigned_only:
+        found: list[str] = []
+        for pattern, values in _STATUS_WORDS:
+            matches = list(pattern.finditer(text))
+            if matches:
+                found.extend(value for value in values if value not in found)
+                spans.extend(match.span() for match in matches)
+        statuses = tuple(found)
+
+    assignee: str | None = None
+    if task_focus and not unassigned_only:
+        matched: dict[str, list[tuple[int, int]]] = {}
+        for pattern in _ASSIGNEE_PATTERNS:
+            for match in pattern.finditer(text):
+                person = " ".join(match.group(1).split())
+                if person.split()[0] not in _NAME_NOT_PEOPLE:
+                    matched.setdefault(person, []).append(match.span())
+        if len(matched) == 1:
+            person = next(iter(matched))
+            clean = lambda word: re.sub(r"['’]s$", "", word)  # noqa: E731
+            known = {clean(part) for part in person.split()}
+            others = [name for name in names
+                      if clean(name) not in known and stem(clean(name).lower()) not in _MONTH_STEMS]
+            if not others:
+                assignee = person
+                spans.extend(matched[person])
+
+    if due_on is None and not unassigned_only and not statuses and assignee is None:
+        return none
+    residual = list(text)
+    for start, end in spans:
+        for index in range(start, end):
+            residual[index] = " "
+    leftover = "".join(residual)
+    if _FILTER_BLOCKERS.search(leftover):
+        return none
+    for term in content_terms(leftover):
+        if not (re.fullmatch(r"\d{1,4}(?:st|nd|rd|th)?", term) or term in _MONTH_STEMS):
+            return none
+    return {"due_on": due_on, "unassigned_only": unassigned_only, "statuses": statuses, "assignee": assignee}
+
+
+_MONTH_STEMS = frozenset(stem(name) for name in _dates._MONTHS)
 
 
 __all__ = [

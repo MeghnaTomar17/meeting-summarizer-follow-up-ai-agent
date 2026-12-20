@@ -6,7 +6,7 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Date, and_, cast, exists, func, or_, select
+from sqlalchemy import Date, and_, case, cast, column, exists, func, or_, select, table
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.database.models.decision import Decision
@@ -46,9 +46,14 @@ class CrossMeetingRepository:
         if assignee:
             filters.append(self._assignee_matches(assignee))
         if due_on is not None:
-            # The calendar day in each task's own meeting timezone (UTC if none is set).
+            # The calendar day in each task's own meeting timezone. UTC when none is set, and also when
+            # this database does not know the stored name (the app validates names with Python's tz
+            # data, which can be newer than the server's), so one odd meeting never fails the query.
+            known_zone = select(column("name")).select_from(table("pg_timezone_names")).where(
+                column("name") == Meeting.timezone_name
+            ).exists()
             local_day = cast(
-                func.timezone(func.coalesce(Meeting.timezone_name, "UTC"), Task.due_at), Date
+                func.timezone(case((known_zone, Meeting.timezone_name), else_="UTC"), Task.due_at), Date
             )
             filters.extend((Task.due_at.is_not(None), local_day == due_on))
         if unassigned_only:

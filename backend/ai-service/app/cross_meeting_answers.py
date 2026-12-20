@@ -26,7 +26,7 @@ from shared.schemas.cross_meeting import (
 )
 from shared.utils.deadlines import format_deadline
 from shared.utils.question_analysis import (
-    COMPARE, COUNT, DEADLINE, LIST, OWNER, UNASSIGNED, analyze_question,
+    COMPARE, COUNT, LIST, UNASSIGNED, analyze_question,
 )
 
 
@@ -39,10 +39,11 @@ _MONEY = re.compile(r"[$£€¥₹]\s*\d+(?:[.,]\d+)*")
 
 # A single task answers an owner/deadline question deterministically only when it is a
 # clear, unambiguous match; otherwise the engine-selected evidence goes to the model.
-_FACT_MIN_COVERAGE = 0.6
+_FACT_MIN_COVERAGE = 1.0
 _FACT_MIN_SCORE = 0.55
 _FACT_MIN_MARGIN = 0.15
 _MAX_LISTED_TASKS = 40
+_MAX_ANSWER_CHARS = 7000  # the response schema allows 8000
 
 
 class CrossMeetingAnswerService:
@@ -224,6 +225,7 @@ class CrossMeetingAnswerService:
                     if logger.isEnabledFor(logging.DEBUG):
                         # Redacted diagnostic trace: ids, kinds, scores and sizes only, never text.
                         logger.debug("answer_trace %s", json.dumps(focus.trace, separators=(",", ":")))
+                        logger.debug("answer_trace_summary %s", json.dumps(focus.summary, separators=(",", ":")))
                     if not focus.relevant:
                         logger.info("answer_application_abstention")
                         return CrossMeetingQuestionResponse(
@@ -369,7 +371,7 @@ class CrossMeetingAnswerService:
             return "no assignee recorded"
         if task.assignee_source == "owner":
             return f"assigned to {task.assignee_name}"
-        return f"{task.assignee_name} (AI-suggested, unconfirmed)"
+        return f"suggested assignee {task.assignee_name} (AI-suggested, unconfirmed)"
 
     @staticmethod
     def _due_label(task) -> str:
@@ -387,13 +389,14 @@ class CrossMeetingAnswerService:
         if request.due_on is not None:
             criteria.append(f"due on {request.due_on.day} {request.due_on:%b %Y}")
         if request.unassigned_only:
-            criteria.append("with no assignee")
+            criteria.append("with no assignee recorded")
         if request.assignee:
             criteria.append(f"assigned to {request.assignee} (chosen by the owner, or suggested by the AI where none was chosen)")
         if request.statuses:
             names = {"open": "open", "in_progress": "in progress", "done": "done", "cancelled": "cancelled"}
             criteria.append("that are " + " or ".join(names[s.value] for s in request.statuses))
         phrase = " and ".join(criteria)
+        where = "in this meeting" if request.scope_meeting_id is not None else "in your meetings"
         if total == 0 and request.assignee:
             # A name we could not match might be a project or a misread entity: never turn
             # "no match" into a definite "no tasks"; let the normal path answer or abstain.
@@ -402,30 +405,50 @@ class CrossMeetingAnswerService:
         if total == 0:
             logger.info("answer_aggregate tasks=0")
             return CrossMeetingQuestionResponse(
-                answer=f"No tasks {phrase} were found in your meetings.",
+                answer=f"No tasks {phrase} were found {where}.",
                 insufficient_evidence=False, citations=[],
             )
         titles = {str(m.id): m.title for m in structured.meetings.items}
-        shown = tasks[:_MAX_LISTED_TASKS]
-        citations, lines = [], []
-        for number, task in enumerate(shown, 1):
-            citations.append(evidence_by_id[str(task.id)])
+        lead = f"{total} task{'s' if total != 1 else ''} {phrase}"
+        if COUNT in analysis.intents and total <= _MAX_LISTED_TASKS:
+            lead = f"There {'are' if total != 1 else 'is'} {lead}"
+        citations, lines, used = [], [], len(lead) + 2
+        for number, task in enumerate(tasks[:_MAX_LISTED_TASKS], 1):
             status = "" if task.status.value in {"open", "in_progress"} else f" [{task.status.value}]"
             meeting = titles.get(str(task.meeting_id), "another meeting")
-            lines.append(f"{number}. {task.title} ({meeting}): {self._assignee_label(task)}; {self._due_label(task)}{status} [{number}]")
-        lead = f"{total} task{'s' if total != 1 else ''} {phrase}"
-        if COUNT in analysis.intents and total == len(shown):
-            lead = f"There {'are' if total != 1 else 'is'} {lead}"
+            line = (f"{number}. {task.title[:200]} ({meeting[:80]}): {self._assignee_label(task)}; "
+                    f"{self._due_label(task)}{status} [{number}]")
+            if used + len(line) + 1 > _MAX_ANSWER_CHARS:
+                break
+            citations.append(evidence_by_id[str(task.id)])
+            lines.append(line)
+            used += len(line) + 1
         answer = lead + ":\n" + "\n".join(lines)
-        if total > len(shown):
-            answer += f"\nShowing {len(shown)} of {total} matching tasks; the list is partial."
-        logger.info("answer_aggregate tasks=%d shown=%d", total, len(shown))
+        notes = []
+        if request.assignee:
+            people = sorted({t.assignee_name for t in tasks[:len(lines)] if t.assignee_name})
+            if len(people) > 1:
+                notes.append("The name matches more than one person: " + ", ".join(people) + ".")
+        if request.unassigned_only:
+            notes.append("This is based on recorded assignees; the transcript is not searched for statements that something is unassigned.")
+        if total > len(lines):
+            notes.append(f"Showing {len(lines)} of {total} matching tasks; the list is partial.")
+        if notes:
+            answer += "\n" + " ".join(notes)
+        logger.info("answer_aggregate tasks=%d shown=%d", total, len(lines))
         return CrossMeetingQuestionResponse(answer=answer, insufficient_evidence=False, citations=citations)
 
     def _task_fact_answer(self, request, analysis, evidence_by_id):
-        """Owner/deadline of one clearly matching task, straight from its canonical record."""
-        asked = analysis.intents & {OWNER, DEADLINE}
-        if not asked or analysis.intents & {LIST, COUNT, COMPARE, UNASSIGNED}:
+        """Owner/deadline of one clearly matching task, straight from its canonical record.
+
+        Only for an explicit ownership or deadline question, when the task itself contains
+        every topic word and the facts asked for are actually recorded. Anything less
+        (a loose "when is", a verb like "approved", a missing owner) goes to the model so the
+        transcript can be consulted. The answer names the task it matched.
+        """
+        if not (analysis.owner_question or analysis.deadline_question):
+            return None
+        if analysis.intents & {LIST, COUNT, COMPARE, UNASSIGNED}:
             return None
         if not request.evidence.structured.tasks.items or not analysis.terms:
             return None
@@ -435,14 +458,18 @@ class CrossMeetingAnswerService:
         if coverage < _FACT_MIN_COVERAGE or score < _FACT_MIN_SCORE or score - runner_up < _FACT_MIN_MARGIN:
             return None
         parts = []
-        if OWNER in asked:
+        if analysis.owner_question:
+            if not task.assignee_name:
+                return None
             parts.append(self._assignee_label(task))
-        if DEADLINE in asked:
+        if analysis.deadline_question:
+            if task.due_at is None:
+                return None
             parts.append(self._due_label(task))
         status = "" if task.status.value in {"open", "in_progress"} else f" (status: {task.status.value})"
         logger.info("answer_task_fact score=%.2f coverage=%.2f", score, coverage)
         return CrossMeetingQuestionResponse(
-            answer=f"“{task.title}”: " + "; ".join(parts) + status + ".",
+            answer=f"Closest matching task “{task.title}”: " + "; ".join(parts) + status + ".",
             insufficient_evidence=False,
             citations=[evidence_by_id[str(task.id)]],
         )

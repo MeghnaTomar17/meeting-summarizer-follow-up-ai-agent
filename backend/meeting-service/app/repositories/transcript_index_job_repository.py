@@ -351,7 +351,7 @@ class TranscriptIndexJobRepository:
     ) -> bool:
         if failed_at.tzinfo is None or failed_at.utcoffset() is None:
             raise ValueError("Failure time must be timezone-aware.")
-        if category not in {"search_unavailable", "source_unavailable", "indexing_invalid", "attempts_exhausted"}:
+        if category not in {"search_unavailable", "source_unavailable", "indexing_invalid", "attempts_exhausted", "authorization_window_exceeded"}:
             raise ValueError("Transcript indexing failure category is invalid.")
         record = await self._session.scalar(
             select(TranscriptIndexJobRecord)

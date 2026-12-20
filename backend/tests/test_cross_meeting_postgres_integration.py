@@ -132,6 +132,57 @@ class CrossMeetingPostgresTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(task.title for task in (await self._query(due_on=date(2026, 12, 24))).tasks.items), ["ist_dec24"])
         self.assertEqual((await self._query(due_on=date(2026, 12, 30))).tasks.pagination.total, 0)
 
+    async def test_an_owner_edit_is_what_the_next_query_reports(self) -> None:
+        from shared.database.models.task import Task
+        from sqlalchemy import update
+
+        before = {t.title: t for t in (await self._query(meeting_id=self.kolkata)).tasks.items}
+        self.assertEqual(before["ist_dec24"].assignee_source, "ai_suggestion")  # only the AI's guess so far
+        async with self.session_factory() as session:
+            await session.execute(update(Task).where(Task.id == self.t["ist_dec24"]).values(
+                assignee_participant_id=self.priya, due_at=datetime(2026, 12, 29, 18, 29, 59, 999999, tzinfo=timezone.utc)))
+            await session.commit()
+        after = {t.title: t for t in (await self._query(meeting_id=self.kolkata)).tasks.items}
+        self.assertEqual((after["ist_dec24"].assignee_name, after["ist_dec24"].assignee_source), ("Priya Mehta", "owner"))
+        self.assertEqual([t.title for t in (await self._query(due_on=date(2026, 12, 29))).tasks.items], ["ist_dec24"])
+        self.assertEqual((await self._query(due_on=date(2026, 12, 24))).tasks.pagination.total, 0)
+
+    async def test_a_zone_the_database_does_not_know_falls_back_to_utc_instead_of_failing(self) -> None:
+        from shared.database.models.meeting import Meeting
+        from sqlalchemy import update
+
+        async with self.session_factory() as session:
+            await session.execute(update(Meeting).where(Meeting.id == self.utc_m).values(timezone_name="Mars/Olympus_Mons"))
+            await session.commit()
+        result = await self._query(due_on=date(2026, 12, 23))  # must not raise
+        self.assertEqual(sorted(task.title for task in result.tasks.items), ["ist_dec23", "la_dec23", "utc_dec23"])
+
+    async def test_the_local_day_follows_daylight_saving_changes(self) -> None:
+        from shared.database.models.meeting import Meeting
+        from shared.database.models.task import Task
+
+        ny = uuid.uuid4()
+        u = lambda *a: datetime(*a, tzinfo=timezone.utc)  # noqa: E731
+        ids = {name: uuid.uuid4() for name in ("before_end", "after_start", "dst_day_end", "winter_end")}
+        async with self.session_factory() as session:
+            session.add(Meeting(id=ny, organization_id=self.org, created_by=self.owner, title="NY",
+                                timezone_name="America/New_York", participants=[]))
+            await session.flush()
+            for name, due in (
+                ("before_end", u(2026, 11, 1, 3, 59, 59, 999999)),   # EDT (UTC-4): still 31 Oct, 23:59
+                ("after_start", u(2026, 11, 1, 4, 0)),               # EDT: 1 Nov 00:00
+                ("dst_day_end", u(2026, 11, 2, 4, 59, 59, 999999)),  # EST (UTC-5): 1 Nov 23:59
+                ("winter_end", u(2026, 12, 15, 4, 59, 59, 999999)),  # EST: 14 Dec 23:59
+            ):
+                session.add(Task(id=ids[name], meeting_id=ny, title=name, due_at=due))
+            await session.commit()
+        self.meetings.append(ny)
+        titles = lambda r: sorted(t.title for t in r.tasks.items)  # noqa: E731
+        self.assertEqual(titles(await self._query(due_on=date(2026, 10, 31), meeting_id=ny)), ["before_end"])
+        # 1 Nov is the 25-hour day: it holds the instant after midnight EDT and the last one of EST
+        self.assertEqual(titles(await self._query(due_on=date(2026, 11, 1), meeting_id=ny)), ["after_start", "dst_day_end"])
+        self.assertEqual(titles(await self._query(due_on=date(2026, 12, 14), meeting_id=ny)), ["winter_end"])
+
     async def test_unassigned_means_no_owner_choice_no_member_and_no_ai_suggestion(self) -> None:
         result = await self._query(unassigned_only=True)
         self.assertEqual(sorted(task.title for task in result.tasks.items), ["la_dec23", "no_due", "utc_dec23"])

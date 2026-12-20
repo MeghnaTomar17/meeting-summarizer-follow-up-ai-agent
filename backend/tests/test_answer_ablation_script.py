@@ -14,12 +14,13 @@ spec.loader.exec_module(module)
 
 
 class AblationDryRunTests(unittest.TestCase):
-    def test_fake_provider_dry_run_reports_all_five_variants_with_a_large_reduction(self) -> None:
+    def test_fake_provider_dry_run_reports_all_six_variants_with_a_large_reduction(self) -> None:
         rows = asyncio.run(module.run("fake", 1, 3500, module.QUESTION))
         by_variant = {row["variant"]: row for row in rows}
-        self.assertEqual(len(rows), 5)
+        self.assertEqual(len(rows), 6)
         baseline = by_variant["1 baseline (all candidates)"]["est_input_tokens"]
         engine = by_variant["4 engine selection"]["est_input_tokens"]
+        self.assertEqual(by_variant["4b engine + compact rules"]["evidence_ids"], by_variant["4 engine selection"]["evidence_ids"])
         self.assertGreater(baseline, 5000)
         self.assertLessEqual(engine, 0.4 * baseline)
         for row in rows:

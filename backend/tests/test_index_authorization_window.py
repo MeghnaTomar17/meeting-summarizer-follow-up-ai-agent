@@ -140,6 +140,36 @@ class EmbeddingDeadlineTests(unittest.IsolatedAsyncioTestCase):
         service._repository.upsert_transcript_batch.assert_awaited_once()
         self.assertEqual(check.await_count, 3)  # pre-embed, post-embed, post-write: all still enforced
 
+    async def test_time_spent_before_embedding_counts_against_the_window(self) -> None:
+        async def slow_check():
+            await asyncio.sleep(0.3)  # the pre-embedding source check is an HTTP call
+            return True
+        prepare = AsyncMock()
+        service = self._service(prepare)
+        with self.assertRaises(self.errors.IndexingAuthorizationWindowError):
+            await service.index(self.source, meeting_id=self.meeting, owner_id=self.owner,
+                                source_eligibility_check=slow_check, embedding_deadline_seconds=0.2)
+        prepare.assert_not_awaited()  # the 0.2 s window was already spent by the check
+
+    async def test_a_post_write_check_that_cannot_run_removes_the_unverified_vectors(self) -> None:
+        batch = SimpleNamespace(records=[object()], is_empty=False)
+        service = self._service(AsyncMock(return_value=batch))
+        check = AsyncMock(side_effect=[True, True, RuntimeError("authorization expired")])
+        with self.assertRaises(self.errors.SemanticSearchUnavailableError):
+            await service.index(self.source, meeting_id=self.meeting, owner_id=self.owner,
+                                source_eligibility_check=check, embedding_deadline_seconds=30)
+        service._repository.upsert_transcript_batch.assert_awaited_once()
+        service._repository.delete_transcript.assert_awaited_once()  # nothing unverified stays queryable
+
+    async def test_a_failing_cleanup_never_masks_the_original_failure(self) -> None:
+        batch = SimpleNamespace(records=[object()], is_empty=False)
+        service = self._service(AsyncMock(return_value=batch))
+        service._repository.delete_transcript = AsyncMock(side_effect=RuntimeError("qdrant down"))
+        check = AsyncMock(side_effect=[True, True, RuntimeError("expired")])
+        with self.assertRaises(self.errors.SemanticSearchUnavailableError):
+            await service.index(self.source, meeting_id=self.meeting, owner_id=self.owner,
+                                source_eligibility_check=check)
+
     async def test_no_deadline_keeps_the_previous_behavior(self) -> None:
         batch = SimpleNamespace(records=[], is_empty=True)
         service = self._service(AsyncMock(return_value=batch))

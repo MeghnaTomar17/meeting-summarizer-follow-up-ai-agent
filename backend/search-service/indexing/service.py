@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 import logging
+from time import monotonic
 from uuid import UUID
 
 from app.config.settings import SearchSettings
@@ -57,6 +58,7 @@ class TranscriptIndexingService:
         embedding_deadline_seconds: float | None = None,
     ) -> TranscriptIndexingResult:
         """Validate source identity, prepare all vectors, then replace the transcript."""
+        entered = monotonic()
         try:
             transcript_meeting_id = UUID(source.transcript.meeting_id)
             transcript_id = UUID(source.transcript.id)
@@ -80,7 +82,12 @@ class TranscriptIndexingService:
             except Exception:
                 raise SemanticSearchUnavailableError() from None
 
-        if embedding_deadline_seconds is not None and embedding_deadline_seconds <= 0:
+        # Time already spent (the pre-embedding source check is an HTTP call) counts against the window.
+        remaining = (
+            None if embedding_deadline_seconds is None
+            else embedding_deadline_seconds - (monotonic() - entered)
+        )
+        if remaining is not None and remaining <= 0:
             # The signed authorization is already (nearly) spent: do not start embedding.
             raise IndexingAuthorizationWindowError()
         try:
@@ -89,7 +96,7 @@ class TranscriptIndexingService:
                 # source re-check must still be authorized. Stop before the window closes instead
                 # of burning the whole HTTP budget on work that would be rejected. Nothing has
                 # been written to the vector store at this point.
-                async with asyncio.timeout(embedding_deadline_seconds):
+                async with asyncio.timeout(remaining):
                     batch = await self._pipeline.prepare(source.transcript, scope=scope)
             except TimeoutError:
                 _logger.warning("transcript_indexing_authorization_window_exceeded")
@@ -112,6 +119,14 @@ class TranscriptIndexingService:
                 except ValidationError:
                     raise
                 except Exception:
+                    # The write already happened and cannot be confirmed (for example the signed
+                    # authorization expired): never leave unverified vectors queryable.
+                    try:
+                        await self._repository.delete_transcript(
+                            owner_id=owner_id, meeting_id=meeting_id, transcript_id=transcript_id,
+                        )
+                    except Exception:  # noqa: BLE001 - cleanup is best effort; the retry replaces it
+                        _logger.error("transcript_indexing_unverified_cleanup_failed")
                     raise SemanticSearchUnavailableError() from None
                 if not still_current:
                     await self._repository.delete_transcript(

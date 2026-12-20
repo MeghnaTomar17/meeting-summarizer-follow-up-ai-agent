@@ -75,16 +75,13 @@ def get_outbox_publication_port(
         ) from None
 
 
-# Fixed prompt cost of the answer request (instructions, schema, question, framing) and the
-# output reserve from llm/budget_policy.py; evidence gets what is left of the real context.
-_ANSWER_FIXED_TOKENS = 1500
-_ANSWER_OUTPUT_RESERVE = 2048
-
-
 def answer_evidence_budget(settings: AISettings) -> int:
+    """Evidence gets what is left of the real context after the fixed prompt, output reserve and margin."""
+    from app.evidence_engine import FIXED_PROMPT_TOKENS, OUTPUT_RESERVE_TOKENS
+
     available = (
-        settings.ai_context_tokens - _ANSWER_OUTPUT_RESERVE
-        - settings.ai_budget_safety_margin_tokens - _ANSWER_FIXED_TOKENS
+        settings.ai_context_tokens - OUTPUT_RESERVE_TOKENS
+        - settings.ai_budget_safety_margin_tokens - FIXED_PROMPT_TOKENS
     )
     return max(800, available)
 

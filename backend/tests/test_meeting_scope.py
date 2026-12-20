@@ -130,6 +130,15 @@ class MeetingScopeTests(unittest.IsolatedAsyncioTestCase):
         self.search_client.search.assert_not_awaited()
         self.ai_client.answer.assert_not_awaited()
 
+    async def test_a_meeting_whose_indexing_failed_says_so_instead_of_claiming_not_found(self) -> None:
+        self.meeting_client.get_meeting_processing_status.return_value = SimpleNamespace(status="completed", indexing_status="failed")
+        response = await self.service.answer(self._request(meeting_id=self.meeting), user_id=self.owner, request_id=None)
+        self.assertTrue(response.insufficient_evidence)
+        self.assertIn("could not be indexed", response.answer)
+        self.assertNotIn("Not found", response.answer)
+        self.search_client.search.assert_not_awaited()
+        self.ai_client.answer.assert_not_awaited()
+
     async def test_an_answer_citing_another_meeting_is_never_returned(self) -> None:
         from shared.exceptions.common import ServiceUnavailableError
 
