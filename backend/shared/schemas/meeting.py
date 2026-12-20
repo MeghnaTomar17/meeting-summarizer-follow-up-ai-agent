@@ -14,6 +14,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 from pydantic_core import PydanticCustomError
 
 from shared.jobs.lifecycle import JobStatus
+from shared.utils.participants import normalize_participant_names
 from shared.utils.timezones import validate_timezone_name
 
 
@@ -71,6 +72,11 @@ class MeetingCreateRequest(MeetingBase):
     organization_id: str
     scheduled_at: Occurrence | None = None
 
+    @field_validator("participants")
+    @classmethod
+    def normalize_participants(cls, value: list[str]) -> list[str]:
+        return normalize_participant_names(value)
+
 
 class MeetingUpdate(BaseModel):
     """Partial update payload for mutable meeting details."""
@@ -85,6 +91,11 @@ class MeetingUpdate(BaseModel):
     @classmethod
     def validate_timezone_name(cls, value: str | None) -> str | None:
         return validate_timezone_name(value)
+
+    @field_validator("participants")
+    @classmethod
+    def normalize_participants(cls, value: list[str]) -> list[str]:
+        return normalize_participant_names(value)
 
 
 class MeetingStatusUpdate(BaseModel):

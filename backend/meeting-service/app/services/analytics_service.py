@@ -144,7 +144,8 @@ class AnalyticsService:
         )
         names = ("id", "meeting_id", "meeting_title", "title", "description", "scheduled_at",
                  "processing_status", "indexing_status", "status", "assignee_id", "assignee_email",
-                 "suggested_assignee_name", "due_at", "completed_at", "context", "participants", "created_at")
+                 "suggested_assignee_name", "due_at", "completed_at", "context", "participants", "created_at",
+                 "assignee_participant_name")
         items = []
         for row in rows:
             record = dict(zip(names, row))

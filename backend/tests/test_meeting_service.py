@@ -342,6 +342,20 @@ class MeetingServiceTestCase(unittest.TestCase):
         self.meeting_repository.update_status.assert_not_called()
         self.session.commit.assert_not_called()
 
+    def test_update_meeting_cannot_replace_participants_outside_the_participant_api(self) -> None:
+        meeting = self._meeting()
+        meeting.participants = ["alice@example.com"]
+        self.meeting_repository.get_by_id.return_value = meeting
+        payload = self.MeetingUpdate(title="Renamed", participants=["bob@example.com"])
+
+        with self.assertRaises(self.AppValidationError):
+            asyncio.run(self.service.update_meeting(str(meeting.id), payload, self.user_id))
+
+        self.assertEqual(meeting.participants, ["alice@example.com"])
+        self.assertNotEqual(meeting.title, "Renamed")
+        self.meeting_repository.update.assert_not_awaited()
+        self.session.commit.assert_not_awaited()
+
     def test_update_meeting_applies_only_supplied_fields_and_commits_once(self) -> None:
         meeting = self._meeting()
         meeting.description = "Existing description"
@@ -351,14 +365,16 @@ class MeetingServiceTestCase(unittest.TestCase):
         self.meeting_repository.update.return_value = meeting
         payload = self.MeetingUpdate(
             title="Updated weekly sync",
-            participants=["bob@example.com"],
+            # An unchanged list is accepted as a no-op; participants are changed
+            # through the dedicated participant endpoints (see the next test).
+            participants=["Alice@Example.com"],
             timezone_name="America/New_York",
         )
 
         result = asyncio.run(self.service.update_meeting(str(meeting.id), payload, self.user_id))
 
         self.assertEqual(meeting.title, "Updated weekly sync")
-        self.assertEqual(meeting.participants, ["bob@example.com"])
+        self.assertEqual(meeting.participants, ["alice@example.com"])
         self.assertEqual(meeting.timezone_name, "America/New_York")
         self.assertEqual(meeting.description, "Existing description")
         self.assertEqual(

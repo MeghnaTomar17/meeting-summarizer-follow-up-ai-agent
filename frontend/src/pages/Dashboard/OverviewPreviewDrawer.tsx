@@ -5,6 +5,7 @@ import { Button } from "../../components/ui/Button";
 import { Icon } from "../../components/ui/Icon";
 import { analyticsApi, type OverviewCategory, type OverviewRecord } from "../../services/analyticsApi";
 import { ApiError } from "../../utils/apiClient";
+import { formatDeadline } from "../../utils/meetingTime";
 
 const PAGE_SIZE = 10;
 const titles: Record<OverviewCategory, string> = { meetings: "Meetings", open_tasks: "Open tasks", completed_tasks: "Completed tasks", decisions: "Decisions" };
@@ -55,8 +56,9 @@ export function OverviewPreviewDrawer({ category, aggregateTotal, onDismiss }: {
           {category === "open_tasks" && <>
             {item.description && <p>{item.description}</p>}
             {item.assignee_email && <p>Owner-confirmed assignee · {item.assignee_email}</p>}
-            {item.suggested_assignee_name && <p>Suggested assignee · {item.suggested_assignee_name}</p>}
-            {item.due_at && <p>Due · {date(item.due_at)}</p>}
+            {item.assignee_participant_name ? <p>Assigned to · {item.assignee_participant_name}</p>
+              : item.suggested_assignee_name && <p>Suggested assignee · {item.suggested_assignee_name}</p>}
+            {item.due_at && <p>Due · {formatDeadline(item.due_at)}</p>}
           </>}
           {category === "completed_tasks" && <>{item.assignee_email && <p>Assignee · {item.assignee_email}</p>}{item.completed_at && <p>Completed · {date(item.completed_at)}</p>}</>}
           {category === "decisions" && <>{item.context && <p>{item.context}</p>}{item.participants.length > 0 && <p>Participants · {item.participants.join(", ")}</p>}{item.scheduled_at && <p>Meeting · {date(item.scheduled_at)}</p>}</>}

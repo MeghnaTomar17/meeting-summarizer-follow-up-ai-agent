@@ -358,6 +358,7 @@ class _ServiceFixture(unittest.TestCase):
             suggested_assignee_name="Ravi",
             due_at=None,
             status=self.TaskStatus.OPEN,
+            version=1,
             created_at=self.now,
             updated_at=self.now,
         )
@@ -436,7 +437,7 @@ class TaskAssigneePolicyTests(_ServiceFixture):
         with self.assertRaises(self.NotFoundError):
             _run(
                 self._task_service().update_task(
-                    str(uuid.uuid4()), self.TaskUpdate(assignee_id=str(member)), uuid.uuid4()
+                    str(uuid.uuid4()), self.TaskUpdate(assignee_id=str(member), expected_version=1), uuid.uuid4()
                 )
             )
         self.membership.get_role.assert_not_awaited()
@@ -462,7 +463,7 @@ class TaskAssigneePolicyTests(_ServiceFixture):
         with self.assertRaises(self.AppValidationError):
             _run(
                 self._task_service().update_task(
-                    str(task.id), self.TaskUpdate(assignee_id="Ravi"), self.owner_id
+                    str(task.id), self.TaskUpdate(assignee_id="Ravi", expected_version=1), self.owner_id
                 )
             )
         self.assertIsNone(task.assignee_id)
@@ -475,7 +476,7 @@ class TaskAssigneePolicyTests(_ServiceFixture):
         self.task_repository.get_by_id = AsyncMock(return_value=task)
         assigned = _run(
             self._task_service().update_task(
-                str(task.id), self.TaskUpdate(assignee_id=str(admin)), self.owner_id
+                str(task.id), self.TaskUpdate(assignee_id=str(admin), expected_version=1), self.owner_id
             )
         )
         self.assertEqual(assigned.assignee_id, str(admin))
@@ -484,7 +485,7 @@ class TaskAssigneePolicyTests(_ServiceFixture):
         self.membership.get_role.reset_mock()
         cleared = _run(
             self._task_service().update_task(
-                str(task.id), self.TaskUpdate(assignee_id=None), self.owner_id
+                str(task.id), self.TaskUpdate(assignee_id=None, expected_version=2), self.owner_id
             )
         )
         self.assertIsNone(cleared.assignee_id)
@@ -497,7 +498,7 @@ class TaskAssigneePolicyTests(_ServiceFixture):
             _run(
                 self._task_service().update_task(
                     str(task.id),
-                    self.TaskUpdate(title="Changed", assignee_id=str(uuid.uuid4())),
+                    self.TaskUpdate(title="Changed", assignee_id=str(uuid.uuid4()), expected_version=1),
                     self.owner_id,
                 )
             )

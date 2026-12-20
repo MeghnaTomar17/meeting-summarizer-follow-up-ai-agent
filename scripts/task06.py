@@ -163,10 +163,10 @@ async def migrate(address, *, read_only=False):
     from sqlalchemy.ext.asyncio import create_async_engine
 
     os.chdir(ROOT)
-    revision = "0019_google_delivery"
+    revision = "0021_task_owner_edit_tracking"
     config = Config("alembic.ini")
     if ScriptDirectory.from_config(config).get_heads() != [revision]:
-        raise SystemExit("Expected exactly one migration head at 0019")
+        raise SystemExit("Expected exactly one migration head at 0021")
     if not (ROOT / ".mannerai/task06.dpapi").is_file():
         raise SystemExit("Missing Task 06 credentials")
     url = URL.create("postgresql+asyncpg", username="task06", password=credentials()["password"],
@@ -187,10 +187,10 @@ async def migrate(address, *, read_only=False):
             ))
             if nonempty:
                 versions = (await conn.execute(text("SELECT version_num FROM public.alembic_version"))).scalars().all()
-                if versions not in (["0017_participant_identity_policy"], ["0018_task_completion_events"], [revision]):
+                if versions not in (["0017_participant_identity_policy"], ["0018_task_completion_events"], ["0019_google_delivery"], ["0020_meeting_participants"], [revision]):
                     raise SystemExit("Unexpected Task 06 revision. No migration applied.")
                 if versions == [revision]:
-                    print("Already at revision 0019. Verifying schema.")
+                    print("Already at revision 0021. Verifying schema.")
                 else:
                     print(f"Verified task06_browser on 127.0.0.1:55436 at revision {versions[0][:4]}.", flush=True)
                 busy = await conn.scalar(text("""
@@ -219,16 +219,18 @@ async def migrate(address, *, read_only=False):
                 AND (table_name, column_name) IN (
                     ('tasks', 'suggested_assignee_name'), ('followups', 'suggested_recipients'),
                     ('followups', 'recipients_confirmed_at'), ('users', 'google_sub'), ('users', 'gmail_refresh_encrypted'),
-                    ('followups', 'delivery_attempt'), ('followups', 'provider_message_id'))
+                    ('followups', 'delivery_attempt'), ('followups', 'provider_message_id'),
+                    ('tasks', 'assignee_participant_id'), ('tasks', 'version'), ('tasks', 'owner_edits'))
             """))
             trigger = await conn.scalar(text("""
                 SELECT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.tasks'::regclass
                     AND tgname='task_entered_done' AND tgenabled='O')
                     AND to_regclass('public.task_completion_events') IS NOT NULL
+                    AND to_regclass('public.meeting_participants') IS NOT NULL
             """))
-            if versions != [revision] or fields != 7 or not trigger:
+            if versions != [revision] or fields != 10 or not trigger:
                 raise SystemExit("Revision, columns or trigger mismatch. Rolling back.")
-        print(f"Task 06 migration committed: {revision} (head), Google identity, delivery fields and completion trigger verified.")
+        print(f"Task 06 migration committed: {revision} (head), Google identity, delivery fields, participants and completion trigger verified.")
     finally:
         await engine.dispose()
 

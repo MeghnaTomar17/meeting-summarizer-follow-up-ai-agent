@@ -17,6 +17,7 @@ from app.repositories.meeting_insight_repository import MeetingInsightRepository
 from app.repositories.organization_repository import OrganizationRepository
 from app.repositories.meeting_submission_repository import MeetingSubmissionRepository
 from app.services.organization_authorization import OrganizationAuthorization, OrganizationPermission
+from app.repositories.participant_repository import ParticipantRepository
 from app.repositories.transcript_repository import TranscriptRepository
 from app.repositories.transcript_index_job_repository import TranscriptIndexJobRepository
 from app.repositories.transcript_index_cleanup_job_repository import (
@@ -27,6 +28,7 @@ from shared.database.models.transcript import Transcript
 from shared.database.models.processing_job import ProcessingJobRecord
 from shared.database.models.job_outbox_event import JobOutboxEvent
 from shared.exceptions.common import ConflictError, ForbiddenError, NotFoundError
+from shared.utils.participants import name_key
 from shared.exceptions.common import ValidationError as AppValidationError
 from shared.schemas.meeting import MeetingCollectionItem, MeetingCreateRequest, MeetingPublic, MeetingUpdate
 from shared.schemas.meeting import MeetingStatus as SchemaMeetingStatus
@@ -75,6 +77,7 @@ class MeetingService:
         self._organization_repository = organization_repository or OrganizationRepository(session)
         self._organization_authorization = OrganizationAuthorization(self._organization_repository)
         self._submission_repository = MeetingSubmissionRepository(session)
+        self._participant_repository = ParticipantRepository(session)
 
     async def create_meeting(
         self,
@@ -98,6 +101,7 @@ class MeetingService:
             status=ORMMeetingStatus.PENDING,
         )
         created = await self._meeting_repository.create(meeting)
+        await self._participant_repository.add_initial(created.id, payload.participants)
         await self._session.commit()
         return self._meeting_to_public(created)
 
@@ -158,6 +162,9 @@ class MeetingService:
                     status=ORMMeetingStatus.PENDING,
                 )
                 meeting = await self._meeting_repository.create(meeting)
+                await self._participant_repository.add_initial(
+                    meeting.id, payload.meeting.participants
+                )
 
                 transcript_id = uuid4()
                 try:
@@ -533,7 +540,17 @@ class MeetingService:
     ) -> MeetingPublic:
         meeting = await self.require_owned_meeting(meeting_id, authenticated_user_id)
 
-        for field_name, value in payload.model_dump(exclude_unset=True).items():
+        changes = payload.model_dump(exclude_unset=True)
+        if "participants" in changes:
+            # Participants are managed through their own owner-scoped endpoints so
+            # identity, confirmation and task references stay consistent. A list
+            # that equals the current one is accepted as a no-op.
+            current = {name_key(str(name)) for name in meeting.participants or []}
+            if {name_key(name) for name in changes.pop("participants")} != current:
+                raise AppValidationError(
+                    "Change participants through the participant endpoints."
+                )
+        for field_name, value in changes.items():
             setattr(meeting, field_name, value)
 
         updated = await self._meeting_repository.update(meeting)
@@ -568,7 +585,11 @@ class MeetingService:
             embedding_generation=TRANSCRIPT_INDEX_GENERATION,
         )
         await self._session.commit()
-        return self._transcript_to_in_db(created, timezone_name=meeting.timezone_name)
+        return self._transcript_to_in_db(
+            created,
+            timezone_name=meeting.timezone_name,
+            meeting_scheduled_at=meeting.scheduled_at,
+        )
 
     async def get_transcript(
         self,
@@ -580,7 +601,9 @@ class MeetingService:
         if transcript is None:
             raise NotFoundError("Transcript not found.")
         return self._transcript_to_in_db(
-            transcript, timezone_name=meeting.timezone_name
+            transcript,
+            timezone_name=meeting.timezone_name,
+            meeting_scheduled_at=meeting.scheduled_at,
         )
 
     async def get_transcript_revision(
@@ -597,7 +620,9 @@ class MeetingService:
         if transcript is None:
             raise NotFoundError("Transcript not found.")
         return self._transcript_to_in_db(
-            transcript, timezone_name=meeting.timezone_name
+            transcript,
+            timezone_name=meeting.timezone_name,
+            meeting_scheduled_at=meeting.scheduled_at,
         )
 
     async def get_transcript_index_source(
@@ -612,7 +637,9 @@ class MeetingService:
             raise NotFoundError("Transcript not found.")
         return TranscriptIndexSource(
             transcript=self._transcript_to_in_db(
-                transcript, timezone_name=meeting.timezone_name
+                transcript,
+            timezone_name=meeting.timezone_name,
+            meeting_scheduled_at=meeting.scheduled_at,
             ),
             organization_id=meeting.organization_id,
         )
@@ -630,7 +657,9 @@ class MeetingService:
             raise NotFoundError("Transcript revision not found.")
         return TranscriptIndexSource(
             transcript=self._transcript_to_in_db(
-                transcript, timezone_name=meeting.timezone_name
+                transcript,
+            timezone_name=meeting.timezone_name,
+            meeting_scheduled_at=meeting.scheduled_at,
             ),
             organization_id=meeting.organization_id,
         )
@@ -693,7 +722,9 @@ class MeetingService:
         )
         await self._session.commit()
         return self._transcript_to_in_db(
-            revision, timezone_name=meeting.timezone_name
+            revision,
+            timezone_name=meeting.timezone_name,
+            meeting_scheduled_at=meeting.scheduled_at,
         )
 
     @staticmethod
@@ -753,7 +784,11 @@ class MeetingService:
 
     @classmethod
     def _transcript_to_in_db(
-        cls, transcript: Transcript, *, timezone_name: str | None = None
+        cls,
+        transcript: Transcript,
+        *,
+        timezone_name: str | None = None,
+        meeting_scheduled_at: datetime | None = None,
     ) -> TranscriptInDB:
         return TranscriptInDB(
             id=str(transcript.id),
@@ -763,4 +798,5 @@ class MeetingService:
             created_at=transcript.created_at,
             updated_at=transcript.updated_at,
             timezone_name=timezone_name,
+            meeting_scheduled_at=meeting_scheduled_at,
         )

@@ -1,0 +1,267 @@
+"""Deterministic, timezone-aware resolution of task deadlines stated in a meeting.
+
+The language model only *quotes* the words that state a deadline. Everything
+that needs calendar arithmetic (the year, relative days, clock times, the
+timezone) is decided here, from a trusted meeting reference date, so a small
+local model can never invent a year.
+
+Documented policy (see docs/engineering/deadline-resolution.md):
+
+* A meeting reference is the meeting's own local calendar date, derived from its
+  stored ``scheduled_at`` instant and IANA ``timezone_name``. It is never taken
+  from the host clock or a default year.
+* An explicit full date (with a year) is preserved exactly as stated.
+* A year-less date ("December 23") is the next occurrence on or after the
+  meeting date. If that is more than ``MAX_YEARLESS_LOOKAHEAD_DAYS`` away the
+  phrase is treated as ambiguous and no deadline is produced.
+* ``today``, ``tomorrow`` and a bare weekday ("Friday", "this Friday", meaning
+  the next such weekday strictly after the meeting date) are resolved only with
+  a reference. ``next <weekday>``, ``last ...``, ranges, numeric ``12/23`` forms
+  and day-only phrases ("the 23rd") are ambiguous and yield ``None``.
+* An explicit clock time ("5 PM", "17:30", "noon") is kept. Otherwise the
+  deadline is *date-only* and stored as the last microsecond of that local day.
+  ``is_date_only`` recognises that convention, so presentation can avoid showing
+  an inferred end-of-day as if it had been stated.
+* Without a reference only explicit full dates are accepted. Nothing is ever
+  fabricated. A stated deadline that cannot be turned into an instant (no meeting
+  timezone, an unknown timezone, or a local time skipped by a clock change) is
+  not guessed: ``DeadlineRepresentationError`` is raised so the caller fails
+  the operation visibly, exactly as before this module existed.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone
+import re
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+DATE_ONLY_MICROSECOND = 999_999
+MAX_YEARLESS_LOOKAHEAD_DAYS = 180
+# A model-proposed date that has no quoted source words must fall in this window.
+MAX_UNQUOTED_LOOKAHEAD_DAYS = 366
+
+_MONTHS = {
+    "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
+    "april": 4, "apr": 4, "may": 5, "june": 6, "jun": 6, "july": 7, "jul": 7,
+    "august": 8, "aug": 8, "september": 9, "sept": 9, "sep": 9, "october": 10,
+    "oct": 10, "november": 11, "nov": 11, "december": 12, "dec": 12,
+}
+_WEEKDAYS = {
+    "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
+    "friday": 4, "saturday": 5, "sunday": 6,
+}
+_MONTH_RE = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_YEAR_RE = r"(?:19|20)\d{2}"
+
+_MONTH_DAY = re.compile(
+    rf"\b(?P<mon>{_MONTH_RE})\.?\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\b"
+    rf"(?:\s*,?\s*(?P<year>{_YEAR_RE})\b)?",
+    re.IGNORECASE,
+)
+_DAY_MONTH = re.compile(
+    rf"\b(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<mon>{_MONTH_RE})\b\.?"
+    rf"(?:\s*,?\s*(?P<year>{_YEAR_RE})\b)?",
+    re.IGNORECASE,
+)
+_ISO = re.compile(r"\b(?P<year>\d{4})-(?P<mon>\d{2})-(?P<day>\d{2})\b")
+_RELATIVE = re.compile(
+    r"\b(?:(?P<mod>next|last|previous|coming)\s+)?"
+    r"(?P<word>today|tomorrow|" + "|".join(_WEEKDAYS) + r")\b",
+    re.IGNORECASE,
+)
+_TIME_12H = re.compile(
+    r"\b(?P<hour>\d{1,2})(?::(?P<minute>[0-5]\d))?\s*(?P<ampm>[ap])\.?m\b\.?",
+    re.IGNORECASE,
+)
+_TIME_24H = re.compile(r"\b(?P<hour>[01]?\d|2[0-3]):(?P<minute>[0-5]\d)\b")
+_NOON = re.compile(r"\bnoon\b", re.IGNORECASE)
+_NON_ALNUM = re.compile(r"[^0-9a-z:]+")
+
+
+class DeadlineRepresentationError(ValueError):
+    """A stated deadline cannot be represented as an instant in the meeting timezone."""
+
+
+@dataclass(frozen=True)
+class ResolvedDeadline:
+    """A deadline as an aware UTC instant plus whether a clock time was stated."""
+
+    due_at: datetime
+    date_only: bool
+
+
+def is_date_only(due_at: datetime) -> bool:
+    """Whether ``due_at`` follows the date-only end-of-local-day convention."""
+    return due_at.microsecond == DATE_ONLY_MICROSECOND
+
+
+def normalize_for_grounding(value: str) -> str:
+    """Lowercase alphanumeric words so quoted text can be matched to the source."""
+    return " ".join(_NON_ALNUM.sub(" ", value.lower()).split())
+
+
+def is_grounded(quote: str, source_text: str) -> bool:
+    """Whether the quoted words appear, word for word, in the source text."""
+    needle = normalize_for_grounding(quote)
+    return bool(needle) and f" {needle} " in f" {normalize_for_grounding(source_text)} "
+
+
+def _safe_date(year: int, month: int, day: int) -> date | None:
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _next_yearless(month: int, day: int, reference: date) -> date | None:
+    for year in (reference.year, reference.year + 1):
+        candidate = _safe_date(year, month, day)
+        if candidate is not None and candidate >= reference:
+            if (candidate - reference).days > MAX_YEARLESS_LOOKAHEAD_DAYS:
+                return None
+            return candidate
+    return None
+
+
+def _parse_time(text: str) -> time | None:
+    found: set[time] = set()
+    covered: list[tuple[int, int]] = []
+    for match in _TIME_12H.finditer(text):
+        hour = int(match["hour"])
+        if not 1 <= hour <= 12:
+            continue
+        hour = hour % 12 + (12 if match["ampm"].lower() == "p" else 0)
+        found.add(time(hour, int(match["minute"] or 0)))
+        covered.append(match.span())
+    for match in _TIME_24H.finditer(text):
+        if not any(start <= match.start() < end for start, end in covered):
+            found.add(time(int(match["hour"]), int(match["minute"])))
+    if _NOON.search(text):
+        found.add(time(12, 0))
+    # Several different clock times are ambiguous: keep the date, drop the time.
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def parse_deadline_text(
+    text: str, *, reference_date: date | None
+) -> tuple[date, time | None] | None:
+    """Resolve quoted deadline words to a local date and optional clock time."""
+    candidates: list[tuple[int, date | None]] = []
+
+    def add(position: int, value: date | None) -> None:
+        candidates.append((position, value))
+
+    spans: list[tuple[int, int]] = []
+
+    def overlaps(span: tuple[int, int]) -> bool:
+        return any(span[0] < end and start < span[1] for start, end in spans)
+
+    for match in _ISO.finditer(text):
+        spans.append(match.span())
+        add(match.start(), _safe_date(int(match["year"]), int(match["mon"]), int(match["day"])))
+    for pattern in (_MONTH_DAY, _DAY_MONTH):
+        for match in pattern.finditer(text):
+            if overlaps(match.span()):
+                continue
+            spans.append(match.span())
+            month, day = _MONTHS[match["mon"].lower()], int(match["day"])
+            if match["year"]:
+                add(match.start(), _safe_date(int(match["year"]), month, day))
+            else:
+                add(
+                    match.start(),
+                    None if reference_date is None else _next_yearless(month, day, reference_date),
+                )
+    for match in _RELATIVE.finditer(text):
+        if overlaps(match.span()):
+            continue
+        spans.append(match.span())
+        word = match["word"].lower()
+        if match["mod"] is not None or reference_date is None:
+            add(match.start(), None)
+        elif word == "today":
+            add(match.start(), reference_date)
+        elif word == "tomorrow":
+            add(match.start(), reference_date + timedelta(days=1))
+        else:
+            ahead = (_WEEKDAYS[word] - reference_date.weekday()) % 7 or 7
+            add(match.start(), reference_date + timedelta(days=ahead))
+
+    if len(candidates) != 1 or candidates[0][1] is None:
+        return None
+    return candidates[0][1], _parse_time(text)
+
+
+def deadline_instant(
+    local_date: date, local_time: time | None, timezone_name: str
+) -> ResolvedDeadline:
+    """Convert a local date (and optional clock time) to an aware UTC instant."""
+    try:
+        zone = ZoneInfo(timezone_name)
+        local = datetime.combine(
+            local_date,
+            (local_time or time.max).replace(tzinfo=zone, fold=1),
+        )
+        due_at = local.astimezone(timezone.utc)
+        # Reject local times that do not exist (daylight-saving gaps, skipped days).
+        if due_at.astimezone(zone).replace(tzinfo=None) != local.replace(tzinfo=None):
+            raise ValueError("Local deadline does not exist in the configured timezone.")
+    except (TypeError, ValueError, OverflowError, ZoneInfoNotFoundError):
+        raise DeadlineRepresentationError(
+            "Task due date or meeting timezone cannot be represented."
+        ) from None
+    return ResolvedDeadline(due_at=due_at, date_only=local_time is None)
+
+
+def resolve_task_deadline(
+    *,
+    due_text: str | None,
+    model_due_date: date | None,
+    reference_date: date | None,
+    timezone_name: str | None,
+    source_text: str | None = None,
+) -> ResolvedDeadline | None:
+    """Resolve one task deadline, or ``None`` when it cannot be established.
+
+    Raises ``DeadlineRepresentationError`` when a deadline *is* stated but the
+    meeting timezone is missing, unknown or skips the stated local time.
+
+    ``due_text`` is the model's quotation of the stated deadline. When
+    ``source_text`` is supplied the quotation must occur in it, so invented
+    text is rejected. The model's own date is only a fallback when it quoted
+    nothing, and then only inside a plausible window after the meeting.
+    """
+    if timezone_name is None:
+        if due_text is not None or model_due_date is not None:
+            raise DeadlineRepresentationError(
+                "Task due date requires the meeting's configured timezone."
+            )
+        return None
+    if due_text is not None:
+        if source_text is not None and not is_grounded(due_text, source_text):
+            return None
+        parsed = parse_deadline_text(due_text, reference_date=reference_date)
+        if parsed is None:
+            return None
+        return deadline_instant(parsed[0], parsed[1], timezone_name)
+    if model_due_date is None or reference_date is None:
+        return None
+    if not 0 <= (model_due_date - reference_date).days <= MAX_UNQUOTED_LOOKAHEAD_DAYS:
+        return None
+    return deadline_instant(model_due_date, None, timezone_name)
+
+
+__all__ = [
+    "DATE_ONLY_MICROSECOND",
+    "DeadlineRepresentationError",
+    "MAX_UNQUOTED_LOOKAHEAD_DAYS",
+    "MAX_YEARLESS_LOOKAHEAD_DAYS",
+    "ResolvedDeadline",
+    "deadline_instant",
+    "is_date_only",
+    "is_grounded",
+    "normalize_for_grounding",
+    "parse_deadline_text",
+    "resolve_task_deadline",
+]

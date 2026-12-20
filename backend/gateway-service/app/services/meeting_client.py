@@ -23,6 +23,16 @@ from shared.schemas.meeting import (
 )
 from shared.schemas.meeting_submission import MeetingSubmissionReceipt, MeetingSubmissionRequest
 from shared.schemas.transcript import TranscriptInDB, TranscriptWrite
+from shared.schemas.participant import (
+    ParticipantCreate,
+    ParticipantImpact,
+    ParticipantList,
+    ParticipantMerge,
+    ParticipantMergeResult,
+    ParticipantPublic,
+    ParticipantRemoval,
+    ParticipantUpdate,
+)
 from shared.schemas.transcript_indexing import (
     TranscriptIndexSource,
     TranscriptSourceReference,
@@ -375,6 +385,25 @@ class MeetingServiceClient:
 
     async def update_task(self, meeting_id: str, task_id: str, payload: TaskUpdate, *, user_id: UUID, request_id: str | None) -> TaskInDB:
         return TaskInDB.model_validate(await self._request("PATCH", f"/meetings/{meeting_id}/tasks/{task_id}", payload.model_dump(exclude_unset=True, mode="json"), user_id, request_id))
+
+    async def list_participants(self, meeting_id: str, *, user_id: UUID, request_id: str | None) -> ParticipantList:
+        return ParticipantList.model_validate(await self._request("GET", f"/meetings/{meeting_id}/participants", None, user_id, request_id))
+
+    async def add_participant(self, meeting_id: str, payload: ParticipantCreate, *, user_id: UUID, request_id: str | None) -> ParticipantPublic:
+        return ParticipantPublic.model_validate(await self._request("POST", f"/meetings/{meeting_id}/participants", payload.model_dump(mode="json"), user_id, request_id))
+
+    async def update_participant(self, meeting_id: str, participant_id: str, payload: ParticipantUpdate, *, user_id: UUID, request_id: str | None) -> ParticipantPublic:
+        return ParticipantPublic.model_validate(await self._request("PATCH", f"/meetings/{meeting_id}/participants/{participant_id}", payload.model_dump(exclude_unset=True, mode="json"), user_id, request_id))
+
+    async def participant_impact(self, meeting_id: str, participant_id: str, *, user_id: UUID, request_id: str | None) -> ParticipantImpact:
+        return ParticipantImpact.model_validate(await self._request("GET", f"/meetings/{meeting_id}/participants/{participant_id}/impact", None, user_id, request_id))
+
+    async def merge_participant(self, meeting_id: str, participant_id: str, payload: ParticipantMerge, *, user_id: UUID, request_id: str | None) -> ParticipantMergeResult:
+        return ParticipantMergeResult.model_validate(await self._request("POST", f"/meetings/{meeting_id}/participants/{participant_id}/merge", payload.model_dump(mode="json"), user_id, request_id))
+
+    async def remove_participant(self, meeting_id: str, participant_id: str, *, confirm_unassign: bool, user_id: UUID, request_id: str | None) -> ParticipantRemoval:
+        suffix = "?confirm_unassign=true" if confirm_unassign else ""
+        return ParticipantRemoval.model_validate(await self._request("DELETE", f"/meetings/{meeting_id}/participants/{participant_id}{suffix}", None, user_id, request_id))
 
     async def create_decision(self, meeting_id: str, payload: DecisionBase, *, user_id: UUID, request_id: str | None) -> DecisionInDB:
         return DecisionInDB.model_validate(await self._request("POST", f"/meetings/{meeting_id}/decisions", payload.model_dump(exclude={"meeting_id"}, mode="json"), user_id, request_id))

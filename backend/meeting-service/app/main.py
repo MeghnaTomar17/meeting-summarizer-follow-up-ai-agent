@@ -17,6 +17,7 @@ from app.routes.meetings import router as meetings_router
 from app.routes.transcripts import router as transcripts_router
 from app.routes.summaries import router as summaries_router
 from app.routes.tasks import router as tasks_router
+from app.routes.participants import router as participants_router
 from app.routes.decisions import router as decisions_router
 from app.routes.followups import router as followups_router
 from app.routes.cross_meeting import router as cross_meeting_router
@@ -61,6 +62,7 @@ app.include_router(meetings_router)
 app.include_router(transcripts_router)
 app.include_router(summaries_router)
 app.include_router(tasks_router)
+app.include_router(participants_router)
 app.include_router(decisions_router)
 app.include_router(followups_router)
 app.include_router(cross_meeting_router)

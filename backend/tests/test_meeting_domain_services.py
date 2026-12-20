@@ -165,6 +165,7 @@ class MeetingDomainServiceTestCase(unittest.TestCase):
             assignee_id=None,
             due_at=None,
             status=self.TaskStatus.OPEN,
+            version=1,
             created_at=self.now,
             updated_at=self.now,
         )
@@ -420,7 +421,7 @@ class MeetingDomainServiceTestCase(unittest.TestCase):
         task = self._task()
         self.task_repository.get_by_id.return_value = task
         self.task_repository.update.return_value = task
-        payload = self.TaskUpdate(status="done", description=None, due_at=None)
+        payload = self.TaskUpdate(status="done", description=None, due_at=None, expected_version=1)
 
         result = asyncio.run(
             self.task_service.update_task(str(task.id), payload, self.user_id)
@@ -442,7 +443,7 @@ class MeetingDomainServiceTestCase(unittest.TestCase):
         with self.assertRaises(self.NotFoundError):
             asyncio.run(
                 self.task_service.update_task(
-                    str(uuid.uuid4()), self.TaskUpdate(title="Updated"), self.user_id
+                    str(uuid.uuid4()), self.TaskUpdate(title="Updated", expected_version=1), self.user_id
                 )
             )
         self.task_repository.update.assert_not_awaited()
@@ -681,7 +682,7 @@ class MeetingDomainServiceTestCase(unittest.TestCase):
                 self.task_service,
                 self.task_repository,
                 task,
-                self.TaskUpdate(title="Changed"),
+                self.TaskUpdate(title="Changed", expected_version=1),
                 "update_task",
             ),
             (

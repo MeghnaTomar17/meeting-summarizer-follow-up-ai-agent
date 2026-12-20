@@ -96,10 +96,10 @@ async def database(keys, address, starting, resume_eligible_work=False):
             who = await conn.fetchrow("SELECT current_database(), current_user, host(inet_server_addr()), current_schema()")
             require(tuple(who) == ("task06_browser", "task06", address, "public"), "PostgreSQL identity mismatch")
             versions = await conn.fetch("SELECT version_num FROM public.alembic_version")
-            expected = ["0019_google_delivery"]
+            expected = ["0021_task_owner_edit_tracking"]
             if not starting:
-                expected.append("0018_task_completion_events")
-            require(len(versions) == 1 and versions[0][0] in expected, "Expected PostgreSQL revision 0019")
+                expected += ["0020_meeting_participants", "0019_google_delivery", "0018_task_completion_events"]
+            require(len(versions) == 1 and versions[0][0] in expected, "Expected PostgreSQL revision 0021")
             print(f"PostgreSQL 55436: task06_browser, revision {versions[0][0][:4]}")
             for table in ("job_outbox_events", "processing_jobs", "transcript_index_jobs", "transcript_index_cleanup_jobs"):
                 error = "last_error_category" if table == "job_outbox_events" else "failure_category"

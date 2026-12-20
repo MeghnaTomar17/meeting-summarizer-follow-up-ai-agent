@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from shared.database.models.decision import Decision
 from shared.database.models.followup import Followup
 from shared.database.models.meeting import Meeting
+from shared.database.models.meeting_participant import MeetingParticipant
 from shared.database.models.processing_job import ProcessingJobRecord
 from shared.database.models.summary import Summary
 from shared.database.models.task import Task, TaskCompletionEvent, TaskStatus
@@ -51,7 +52,8 @@ class AnalyticsRepository:
             fields = (Meeting.id, Meeting.id, Meeting.title, Meeting.title, Meeting.description,
                       Meeting.scheduled_at, latest_processing, latest_index, Meeting.status,
                       literal(None), literal(None), literal(None), literal(None), literal(None),
-                      literal(None), literal(None), literal(None), Meeting.created_at)
+                      literal(None), literal(None), literal(None), Meeting.created_at,
+                      literal(None))
             statement = select(*fields).where(*filters).order_by(Meeting.scheduled_at.desc().nullslast(), Meeting.created_at.desc(), Meeting.id.desc())
         elif category in ("open_tasks", "completed_tasks"):
             statuses = (TaskStatus.OPEN, TaskStatus.IN_PROGRESS) if category == "open_tasks" else (TaskStatus.DONE,)
@@ -60,15 +62,17 @@ class AnalyticsRepository:
             statement = (select(Task.id, Meeting.id, Meeting.title, Task.title, Task.description,
                 Meeting.scheduled_at, latest_processing, latest_index, Task.status, Task.assignee_id,
                 User.email, Task.suggested_assignee_name, Task.due_at, completed_at,
-                literal(None), literal(None), Task.created_at)
+                literal(None), literal(None), Task.created_at, MeetingParticipant.display_name)
                 .join(Meeting, Meeting.id == Task.meeting_id).outerjoin(User, User.id == Task.assignee_id)
+                .outerjoin(MeetingParticipant, (MeetingParticipant.id == Task.assignee_participant_id)
+                           & (MeetingParticipant.meeting_id == Task.meeting_id))
                 .where(*base, Task.status.in_(statuses)))
             statement = statement.order_by(Task.created_at.desc(), Task.id.desc())
         elif category == "decisions":
             statement = (select(Decision.id, Meeting.id, Meeting.title, Decision.statement,
                 Decision.context, Meeting.scheduled_at, latest_processing, latest_index,
                 literal(None), literal(None), literal(None), literal(None), literal(None), literal(None),
-                Decision.context, Decision.participants, Decision.created_at)
+                Decision.context, Decision.participants, Decision.created_at, literal(None))
                 .join(Meeting, Meeting.id == Decision.meeting_id).where(*base)
                 .order_by(Decision.created_at.desc(), Decision.id.desc()))
         else:

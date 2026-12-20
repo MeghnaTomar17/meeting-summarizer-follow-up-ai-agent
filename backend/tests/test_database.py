@@ -236,6 +236,7 @@ class DatabaseFoundationTestCase(unittest.TestCase):
                 "decisions",
                 "followups",
                 "meeting_insights",
+                "meeting_participants",
                 "processing_jobs",
                 "meeting_submission_idempotency",
                 "job_outbox_events",

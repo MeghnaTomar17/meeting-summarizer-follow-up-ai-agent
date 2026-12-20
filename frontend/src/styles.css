@@ -686,3 +686,14 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .dashboard-content-grid > :only-child { grid-column: 1/-1; }
 .dashboard-message { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; }
 .dashboard-panel.answer { border-top-color: var(--accent); }
+
+/* Participants tab */
+.participant-form { display: grid; gap: 10px; margin: 12px 0; max-width: 520px; }
+.participant-form label { display: grid; gap: 4px; font-size: .86rem; }
+.participant-form .checkbox-row { display: flex; align-items: center; gap: 8px; }
+.participant-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.participant-actions .button { min-height: 36px; font-size: .83rem; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.task-editor { max-width: 560px; }
+.deadline-fields { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 10px 12px; }
+.deadline-fields legend { font-size: .83rem; padding: 0 4px; }

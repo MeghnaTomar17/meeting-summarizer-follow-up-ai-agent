@@ -7,6 +7,7 @@ whether and when to pass successful mapped inputs to domain services.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Protocol
 from uuid import UUID
 
@@ -65,6 +66,8 @@ class DomainOutputMapper(Protocol):
         *,
         meeting_id: UUID | str,
         timezone_name: str | None = None,
+        meeting_reference_date: date | None = None,
+        source_text: str | None = None,
     ) -> list[TaskBase]: ...
 
     def map_decision_output(
@@ -174,6 +177,7 @@ class AIProcessingService:
                     result.output,
                     request.meeting_id,
                     transcript.timezone_name,
+                    agent_input,
                 )
             except Exception:
                 mapped_results.append(
@@ -234,6 +238,7 @@ class AIProcessingService:
         output: AgentOutput | None,
         meeting_id: UUID,
         timezone_name: str | None,
+        agent_input: AgentInput,
     ) -> MappedOutput:
         if output is None:
             raise ValueError("Successful orchestration result has no output.")
@@ -241,6 +246,13 @@ class AIProcessingService:
         kwargs = {"meeting_id": meeting_id}
         if operation == ProcessingOperation.TASKS:
             kwargs["timezone_name"] = timezone_name
+            reference = agent_input.meeting_reference
+            kwargs["meeting_reference_date"] = (
+                None if reference is None else reference.local_date
+            )
+            kwargs["source_text"] = "\n".join(
+                segment.text for segment in agent_input.transcript.segments
+            )
         mapped = method(output, **kwargs)
         expected = _MAPPED_ITEM_TYPES[operation]
         if expected is SummaryBase:

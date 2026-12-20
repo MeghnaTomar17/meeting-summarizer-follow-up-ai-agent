@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { futureMeetingMessage, meetingInstant, meetingOccurrence } from "./meetingTime";
+import { deadlineParts, formatDeadline, futureMeetingMessage, isDateOnlyDeadline, meetingInstant, meetingOccurrence } from "./meetingTime";
 
 describe("meeting wall time", () => {
   it("uses the chosen zone including fractional offsets", () => {
@@ -35,5 +35,48 @@ describe("meeting occurrence limits", () => {
   it("rejects malformed manual entries without normalizing them", () => {
     expect(meetingOccurrence("2026-02-30", "10:30", "UTC", now).error).toBeTruthy();
     expect(meetingOccurrence("2026-01-01", "24:00", "UTC", now).error).toBeTruthy();
+  });
+});
+
+describe("task deadline presentation", () => {
+  it("recognises the date-only end-of-local-day convention and nothing else", () => {
+    expect(isDateOnlyDeadline("2026-12-27T18:29:59.999999Z")).toBe(true);
+    expect(isDateOnlyDeadline("2026-12-22T11:30:00Z")).toBe(false);
+    expect(isDateOnlyDeadline("2026-12-22T11:30:59Z")).toBe(false);
+    expect(isDateOnlyDeadline("not-a-date")).toBe(false);
+  });
+  it("shows a date-only deadline as a date in the meeting's zone, never as 11:59 PM", () => {
+    const kolkata = formatDeadline("2026-12-27T18:29:59.999999Z", "Asia/Kolkata");
+    expect(kolkata).toMatch(/27/);
+    expect(kolkata).toMatch(/2026/);
+    expect(kolkata).not.toMatch(/11:59|23:59|PM|GMT|IST/);
+    // The same instant is already the next UTC day for a west-coast meeting.
+    expect(formatDeadline("2026-12-23T07:59:59.999999Z", "America/Los_Angeles")).toMatch(/22/);
+  });
+  it("keeps an explicitly stated clock time and its zone", () => {
+    const timed = formatDeadline("2026-12-22T11:30:00Z", "Asia/Kolkata");
+    expect(timed).toMatch(/22/);
+    expect(timed).toMatch(/5:00\s?PM/i);
+  });
+  it("returns nothing for no deadline, the raw value for garbage, and survives a bad zone", () => {
+    expect(formatDeadline(null)).toBeNull();
+    expect(formatDeadline("")).toBeNull();
+    expect(formatDeadline("soon")).toBe("soon");
+    expect(formatDeadline("2026-12-22T11:30:00Z", "Not/AZone")).toMatch(/2026/);
+  });
+});
+
+describe("deadline editor prefill", () => {
+  it("returns the meeting-local date and leaves the time empty for a date-only deadline", () => {
+    expect(deadlineParts("2026-12-27T18:29:59.999999Z", "Asia/Kolkata")).toEqual({ day: "2026-12-27", time: "" });
+    expect(deadlineParts("2026-12-23T07:59:59.999999Z", "America/Los_Angeles")).toEqual({ day: "2026-12-22", time: "" });
+  });
+  it("returns the stated local clock time otherwise", () => {
+    expect(deadlineParts("2026-12-22T11:30:00Z", "Asia/Kolkata")).toEqual({ day: "2026-12-22", time: "17:00" });
+  });
+  it("returns null for nothing, garbage or an unknown zone", () => {
+    expect(deadlineParts(null, "UTC")).toBeNull();
+    expect(deadlineParts("soon", "UTC")).toBeNull();
+    expect(deadlineParts("2026-12-22T11:30:00Z", "Not/AZone")).toBeNull();
   });
 });

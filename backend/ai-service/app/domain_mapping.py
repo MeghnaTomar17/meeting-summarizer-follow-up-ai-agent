@@ -7,10 +7,9 @@ remain responsible for invoking the corresponding domain service.
 
 from __future__ import annotations
 
-from datetime import datetime, time, timezone
+from datetime import date
 from typing import TypeVar
 from uuid import UUID
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ValidationError
 
@@ -24,6 +23,7 @@ from shared.schemas.followup import FollowupBase, SuggestedRecipient
 from shared.schemas.meeting_insight import MeetingInsightBase
 from shared.schemas.summary import SummaryBase
 from shared.schemas.task import TaskBase
+from shared.utils.deadlines import DeadlineRepresentationError, resolve_task_deadline
 
 TOutput = TypeVar("TOutput", bound=BaseModel)
 
@@ -66,33 +66,34 @@ def map_task_output(
     *,
     meeting_id: UUID | str,
     timezone_name: str | None = None,
+    meeting_reference_date: date | None = None,
+    source_text: str | None = None,
 ) -> list[TaskBase]:
+    """Map task candidates, resolving deadlines deterministically.
+
+    The model only quotes the deadline words. The year, relative days and clock
+    time come from ``meeting_reference_date`` and ``timezone_name`` (see
+    ``shared.utils.deadlines``). A deadline that cannot be established is left
+    unset; the task itself is kept. A quotation that is not found in
+    ``source_text`` is treated as invented and ignored. A stated deadline that
+    cannot be represented (no/unknown timezone, skipped local time) fails the
+    mapping rather than being guessed.
+    """
     value = _validated_output(TaskAgentOutput, output)
     trusted_id = _trusted_meeting_id(meeting_id)
     tasks: list[TaskBase] = []
     for item in value.tasks:
-        due_at = None
-        if item.due_date is not None:
-            if timezone_name is None:
-                raise AIOutputMappingError(
-                    "Task due date requires the meeting's configured timezone."
-                )
-            try:
-                meeting_timezone = ZoneInfo(timezone_name)
-                local_deadline = datetime.combine(
-                    item.due_date,
-                    time.max.replace(tzinfo=meeting_timezone, fold=1),
-                )
-                due_at = local_deadline.astimezone(timezone.utc)
-                round_trip = due_at.astimezone(meeting_timezone).replace(tzinfo=None)
-                if round_trip != local_deadline.replace(tzinfo=None):
-                    raise ValueError(
-                        "Local deadline does not exist in the configured timezone."
-                    )
-            except (TypeError, ValueError, OverflowError, ZoneInfoNotFoundError):
-                raise AIOutputMappingError(
-                    "Task due date or meeting timezone cannot be represented."
-                ) from None
+        try:
+            resolved = resolve_task_deadline(
+                due_text=item.due_text,
+                model_due_date=item.due_date,
+                reference_date=meeting_reference_date,
+                timezone_name=timezone_name,
+                source_text=source_text,
+            )
+        except DeadlineRepresentationError as error:
+            raise AIOutputMappingError(str(error)) from None
+        due_at = None if resolved is None else resolved.due_at
         # Participant identity policy: a transcript-level name is never
         # resolved to a user. It is kept only as an unverified suggestion;
         # assignee_id is set exclusively by the meeting owner through the

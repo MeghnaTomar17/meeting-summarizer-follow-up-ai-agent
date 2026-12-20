@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from enum import StrEnum
 from uuid import UUID
 
@@ -70,6 +71,15 @@ class TranscriptContent(BaseModel):
         return segments
 
 
+class MeetingReference(BaseModel):
+    """Trusted meeting-local calendar date used to resolve year-less deadlines."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    local_date: date
+    timezone_name: str = Field(min_length=1, max_length=128)
+
+
 class AgentInput(BaseModel):
     """Common agent input with transcript content already retrieved."""
 
@@ -78,6 +88,7 @@ class AgentInput(BaseModel):
     meeting_id: UUID
     transcript: TranscriptContent
     meeting_context: dict[str, str] | None = None
+    meeting_reference: MeetingReference | None = None
 
 
 class ModelRequest(BaseModel):
@@ -105,6 +116,7 @@ __all__ = [
     "ProcessingRequest",
     "ProcessingStatus",
     "AgentInput",
+    "MeetingReference",
     "TranscriptContent",
     "ModelRequest",
     "ModelResponse",

@@ -121,7 +121,9 @@ class TaskAgentTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn("do not invent", instructions)
         self.assertIn("assignees", instructions)
         self.assertIn("deadlines", instructions)
-        self.assertIn("by friday", instructions)
+        self.assertIn("due_text", instructions)
+        self.assertIn("verbatim", instructions)
+        self.assertIn("never guess a year", instructions)
         self.assertIn("empty tasks list", instructions)
         self.assertNotIn("chain-of-thought", instructions)
         self.assertNotIn("reasoning", instructions)
@@ -177,6 +179,43 @@ class TaskAgentTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.tasks[0].due_date, date(2026, 10, 2))
         self.assertIsNone(result.tasks[1].due_date)
         self.assertIsNone(result.tasks[1].description)
+
+    async def test_request_carries_trusted_meeting_reference_only_when_known(self) -> None:
+        provider = FakeModelProvider()
+        await self._agent(provider).execute(self.agent_input)
+        plain = json.loads(provider.requests[0].input_text.split("\n", 1)[1])
+        self.assertNotIn("meeting_date", plain)
+
+        referenced = self.agent_input.model_copy(update={
+            "meeting_reference": self.contracts.MeetingReference(
+                local_date=date(2026, 12, 20), timezone_name="Asia/Kolkata"
+            )
+        })
+        provider = FakeModelProvider()
+        await self._agent(provider).execute(referenced)
+        payload = json.loads(provider.requests[0].input_text.split("\n", 1)[1])
+        self.assertEqual(payload["meeting_date"], "2026-12-20")
+        self.assertEqual(payload["meeting_weekday"], "Sunday")
+        self.assertEqual(payload["meeting_timezone"], "Asia/Kolkata")
+        # The reference is metadata, never a task source or a segment.
+        self.assertEqual(len(payload["segments"]), 2)
+
+    async def test_deadline_quote_is_typed_optional_and_backward_compatible(self) -> None:
+        provider = FakeModelProvider(
+            '{"tasks":[{"title":"Send notes","description":null,"assignee_name":"Ari",'
+            '"due_date":null,"due_text":"December 22, 5 PM"},'
+            '{"title":"Old shape","description":null,"assignee_name":null,"due_date":null}]}'
+        )
+        result = await self._agent(provider).execute(self.agent_input)
+        self.assertEqual(result.tasks[0].due_text, "December 22, 5 PM")
+        self.assertIsNone(result.tasks[1].due_text)
+        output = self.task_module.TaskAgentOutput
+        for blank in ('""', '"   "'):
+            with self.assertRaises(ValidationError):
+                output.model_validate_json(
+                    '{"tasks":[{"title":"Ship","description":null,"assignee_name":null,'
+                    f'"due_date":null,"due_text":{blank}}}]}}'
+                )
 
     def test_output_rejects_bad_titles_types_dates_and_extra_persistence_fields(
         self,

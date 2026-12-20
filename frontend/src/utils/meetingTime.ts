@@ -48,6 +48,45 @@ export function meetingOccurrence(day: string, time: string, zone: string, now =
   }
 }
 
+// Backend convention: a deadline with no stated clock time is stored as the last
+// microsecond of its local day (…:59:59.999999). Real stated times never use it.
+export function isDateOnlyDeadline(value: string): boolean {
+  const instant = new Date(value);
+  return !Number.isNaN(instant.getTime()) && instant.getUTCSeconds() === 59 && instant.getUTCMilliseconds() === 999;
+}
+
+// Show date-only deadlines as a date (never as an invented 11:59 PM) and format in
+// the meeting's own zone when known, so the calendar day matches what was agreed.
+export function formatDeadline(value: string | null | undefined, zone?: string | null): string | null {
+  if (!value) return null;
+  const instant = new Date(value);
+  if (Number.isNaN(instant.getTime())) return value;
+  const options: Intl.DateTimeFormatOptions = isDateOnlyDeadline(value)
+    ? { year: "numeric", month: "short", day: "numeric" }
+    : { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" };
+  try {
+    return new Intl.DateTimeFormat(undefined, { ...options, timeZone: zone || undefined }).format(instant);
+  } catch {
+    return new Intl.DateTimeFormat(undefined, options).format(instant);
+  }
+}
+
+// The deadline as the meeting-local date (and clock time, unless it is date-only),
+// for prefilling an editor. Returns null for a missing or unreadable value.
+export function deadlineParts(value: string | null | undefined, zone: string): { day: string; time: string } | null {
+  if (!value) return null;
+  const instant = new Date(value);
+  if (Number.isNaN(instant.getTime())) return null;
+  try {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+      timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).formatToParts(instant).map(({ type, value: part }) => [type, part]));
+    return { day: `${parts.year}-${parts.month}-${parts.day}`, time: isDateOnlyDeadline(value) ? "" : `${parts.hour}:${parts.minute}` };
+  } catch {
+    return null;
+  }
+}
+
 export const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 export const zones = Array.from(new Set([localZone, "UTC", "Asia/Kolkata", ...(Intl.supportedValuesOf?.("timeZone") ?? [])]));
 const names = new Intl.DisplayNames(["en"], { type: "language" });

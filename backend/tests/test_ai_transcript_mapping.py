@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 import unittest
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
@@ -170,11 +170,36 @@ class TranscriptMappingTestCase(unittest.TestCase):
         with self.assertRaises(self.mapping.TranscriptNormalizationError):
             self._build(self._dto(transcript_id="not-a-uuid"))
 
+    def test_meeting_reference_is_the_meeting_local_calendar_date(self):
+        # 20:00 UTC on 19 December is already 20 December in Asia/Kolkata.
+        dto = self._dto().model_copy(update={
+            "timezone_name": "Asia/Kolkata",
+            "meeting_scheduled_at": datetime(2026, 12, 19, 20, 0, tzinfo=timezone.utc),
+        })
+        reference = self._build(dto).meeting_reference
+        self.assertEqual(reference.local_date, date(2026, 12, 20))
+        self.assertEqual(reference.timezone_name, "Asia/Kolkata")
+
+    def test_meeting_reference_is_absent_rather_than_guessed(self):
+        scheduled = datetime(2026, 12, 20, 4, 30, tzinfo=timezone.utc)
+        for update in (
+            {"timezone_name": None, "meeting_scheduled_at": scheduled},
+            {"timezone_name": "Asia/Kolkata", "meeting_scheduled_at": None},
+            {"timezone_name": "Asia/Kolkata", "meeting_scheduled_at": scheduled.replace(tzinfo=None)},
+            {"timezone_name": "Invalid/Timezone", "meeting_scheduled_at": scheduled},
+        ):
+            with self.subTest(update=update):
+                self.assertIsNone(self._build(self._dto().model_copy(update=update)).meeting_reference)
+
     def test_agent_input_contains_only_safe_normalized_data_not_orm_or_meeting_metadata(self):
         result = self._build()
         payload = result.model_dump(mode="json")
 
-        self.assertEqual(set(payload), {"meeting_id", "transcript", "meeting_context"})
+        self.assertEqual(
+            set(payload),
+            {"meeting_id", "transcript", "meeting_context", "meeting_reference"},
+        )
+        self.assertIsNone(payload["meeting_reference"])
         self.assertEqual(
             set(payload["transcript"]), {"transcript_id", "language", "segments"}
         )

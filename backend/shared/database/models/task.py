@@ -6,8 +6,21 @@ import uuid
 from datetime import datetime
 from enum import Enum
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, Enum as SQLEnum, ForeignKey, Index, Text
-from sqlalchemy.dialects.postgresql import UUID
+from typing import Any
+
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    Enum as SQLEnum,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    Text,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from shared.database.base import Base
@@ -30,6 +43,16 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         Index("ix_tasks_meeting_status", "meeting_id", "status"),
         Index("ix_tasks_assignee_status", "assignee_id", "status"),
+        Index("ix_tasks_assignee_participant", "assignee_participant_id"),
+        CheckConstraint("version >= 1", name="ck_tasks_version"),
+        # A task may only reference a participant of its own meeting. The
+        # migration adds ON DELETE SET NULL (assignee_participant_id) for this
+        # constraint, which SQLAlchemy's DDL validation cannot express.
+        ForeignKeyConstraint(
+            ["assignee_participant_id", "meeting_id"],
+            ["meeting_participants.id", "meeting_participants.meeting_id"],
+            name="fk_tasks_assignee_participant_same_meeting",
+        ),
         CheckConstraint(
             "suggested_assignee_name IS NULL "
             "OR char_length(suggested_assignee_name) <= 200",
@@ -57,11 +80,23 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         nullable=True,
     )
+    # Owner-chosen participant of this meeting (display identity, not a login).
+    assignee_participant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True
+    )
     # Transcript-level name proposed by the AI. Display-only and never an
     # identity: only an owner-confirmed, eligibility-checked assignee_id is.
     suggested_assignee_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     due_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    # Optimistic-concurrency token for owner edits; AI persistence never touches it.
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default=text("1")
+    )
+    # field -> {"original": <value before the owner's first change>, "at": ISO time}
+    owner_edits: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )
     status: Mapped[TaskStatus] = mapped_column(
         SQLEnum(

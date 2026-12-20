@@ -43,6 +43,9 @@ class TranscriptInDB(TranscriptBase):
     updated_at: datetime
     # Added by the owner-authorized Meeting Service read path; never transcript input.
     timezone_name: str | None = None
+    # Trusted meeting start instant from the same read path; the AI service
+    # derives its deadline reference date from it. Never transcript input.
+    meeting_scheduled_at: datetime | None = None
 
     @field_validator("timezone_name")
     @classmethod

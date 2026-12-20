@@ -80,7 +80,10 @@ class Phase5DomainModelTestCase(unittest.TestCase):
         self.assertTrue(table.c.due_at.nullable)
         self.assertEqual(table.c.status.type.enums, ["open", "in_progress", "done", "cancelled"])
         self.assertEqual(table.c.status.server_default.arg, "open")
-        foreign_keys = {fk.parent.name: fk for fk in table.foreign_keys}
+        participant_ref = "fk_tasks_assignee_participant_same_meeting"
+        foreign_keys = {
+            fk.parent.name: fk for fk in table.foreign_keys if fk.constraint.name != participant_ref
+        }
         self.assertEqual(foreign_keys["meeting_id"].target_fullname, "meetings.id")
         self.assertEqual(foreign_keys["meeting_id"].ondelete, "CASCADE")
         self.assertEqual(foreign_keys["assignee_id"].target_fullname, "users.id")
@@ -88,7 +91,14 @@ class Phase5DomainModelTestCase(unittest.TestCase):
         self.assertEqual(self.Task.assignee.property.back_populates, "assigned_tasks")
         self.assertEqual(
             {index.name for index in table.indexes},
-            {"ix_tasks_meeting_status", "ix_tasks_assignee_status"},
+            {"ix_tasks_meeting_status", "ix_tasks_assignee_status", "ix_tasks_assignee_participant"},
+        )
+        # Composite reference: a task may only point at a participant of its own meeting.
+        composite = next(c for c in table.foreign_key_constraints if c.name == participant_ref)
+        self.assertEqual([c.name for c in composite.columns], ["assignee_participant_id", "meeting_id"])
+        self.assertEqual(
+            [e.target_fullname for e in composite.elements],
+            ["meeting_participants.id", "meeting_participants.meeting_id"],
         )
 
     def test_decision_and_followup_constraints_and_relationships(self) -> None:

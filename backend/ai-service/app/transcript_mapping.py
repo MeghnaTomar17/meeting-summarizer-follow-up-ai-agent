@@ -8,12 +8,31 @@ for deterministic chunking, while token budgeting remains future work.
 
 from __future__ import annotations
 
-from app.contracts import AgentInput, TranscriptContent
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from app.contracts import AgentInput, MeetingReference, TranscriptContent
 from shared.schemas.transcript import TranscriptInDB
 from shared.transcripts.normalization import (
     TranscriptNormalizationError,
     normalize_transcript,
 )
+
+
+def meeting_reference_for(transcript: TranscriptInDB) -> MeetingReference | None:
+    """Derive the meeting-local calendar date from trusted meeting metadata.
+
+    Returns ``None`` (never a guessed date) unless the meeting has both a
+    timezone-aware start instant and a configured IANA timezone.
+    """
+    scheduled_at = transcript.meeting_scheduled_at
+    timezone_name = transcript.timezone_name
+    if scheduled_at is None or timezone_name is None or scheduled_at.tzinfo is None:
+        return None
+    try:
+        local_date = scheduled_at.astimezone(ZoneInfo(timezone_name)).date()
+    except (ValueError, OverflowError, ZoneInfoNotFoundError):
+        return None
+    return MeetingReference(local_date=local_date, timezone_name=timezone_name)
 
 
 def build_agent_input(
@@ -37,7 +56,8 @@ def build_agent_input(
             segments=normalized.segments,
         ),
         meeting_context=meeting_context,
+        meeting_reference=meeting_reference_for(transcript),
     )
 
 
-__all__ = ["TranscriptNormalizationError", "build_agent_input"]
+__all__ = ["TranscriptNormalizationError", "build_agent_input", "meeting_reference_for"]

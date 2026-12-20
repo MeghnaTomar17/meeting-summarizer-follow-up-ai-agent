@@ -16,6 +16,16 @@ from shared.schemas.followup import FollowupBase, FollowupCreate, FollowupInDB, 
 from shared.schemas.pagination import PaginatedResponse, PaginationParams
 from shared.schemas.meeting_insight import MeetingInsightInDB
 from shared.schemas.processing_status import MeetingProcessingStatus
+from shared.schemas.participant import (
+    ParticipantCreate,
+    ParticipantImpact,
+    ParticipantList,
+    ParticipantMerge,
+    ParticipantMergeResult,
+    ParticipantPublic,
+    ParticipantRemoval,
+    ParticipantUpdate,
+)
 
 router = APIRouter(prefix="/meetings/{meeting_id}", tags=["meetings"])
 
@@ -115,3 +125,33 @@ async def recover_processing(
     user: User = Depends(get_current_user), client: MeetingServiceClient = Depends(get_meeting_client),
 ):
     return await client.recover_processing(meeting_id, source_id, **_identity(request, user))
+
+
+@router.get("/participants", response_model=ParticipantList)
+async def list_participants(meeting_id: str, request: Request, user: User = Depends(get_current_user), client: MeetingServiceClient = Depends(get_meeting_client)) -> ParticipantList:
+    return await client.list_participants(meeting_id, **_identity(request, user))
+
+
+@router.post("/participants", response_model=ParticipantPublic, status_code=status.HTTP_201_CREATED)
+async def add_participant(meeting_id: str, payload: ParticipantCreate, request: Request, user: User = Depends(get_current_user), client: MeetingServiceClient = Depends(get_meeting_client)) -> ParticipantPublic:
+    return await client.add_participant(meeting_id, payload, **_identity(request, user))
+
+
+@router.get("/participants/{participant_id}/impact", response_model=ParticipantImpact)
+async def participant_impact(meeting_id: str, participant_id: str, request: Request, user: User = Depends(get_current_user), client: MeetingServiceClient = Depends(get_meeting_client)) -> ParticipantImpact:
+    return await client.participant_impact(meeting_id, participant_id, **_identity(request, user))
+
+
+@router.patch("/participants/{participant_id}", response_model=ParticipantPublic)
+async def update_participant(meeting_id: str, participant_id: str, payload: ParticipantUpdate, request: Request, user: User = Depends(get_current_user), client: MeetingServiceClient = Depends(get_meeting_client)) -> ParticipantPublic:
+    return await client.update_participant(meeting_id, participant_id, payload, **_identity(request, user))
+
+
+@router.post("/participants/{participant_id}/merge", response_model=ParticipantMergeResult)
+async def merge_participant(meeting_id: str, participant_id: str, payload: ParticipantMerge, request: Request, user: User = Depends(get_current_user), client: MeetingServiceClient = Depends(get_meeting_client)) -> ParticipantMergeResult:
+    return await client.merge_participant(meeting_id, participant_id, payload, **_identity(request, user))
+
+
+@router.delete("/participants/{participant_id}", response_model=ParticipantRemoval)
+async def remove_participant(meeting_id: str, participant_id: str, request: Request, confirm_unassign: bool = Query(default=False), user: User = Depends(get_current_user), client: MeetingServiceClient = Depends(get_meeting_client)) -> ParticipantRemoval:
+    return await client.remove_participant(meeting_id, participant_id, confirm_unassign=confirm_unassign, **_identity(request, user))

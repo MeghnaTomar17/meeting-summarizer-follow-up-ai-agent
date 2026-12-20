@@ -4,22 +4,26 @@ import { MeetingTitle } from "../../routes/Navigation";
 import { useContext, useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { ApiError } from "../../utils/apiClient";
-import { meetingApi, type DecisionRecord, type FollowupRecord, type InsightRecord, type MeetingDetails as Meeting, type MeetingProcessingStatus, type ProcessingStatus, type SummaryRecord, type TaskRecord, type TranscriptRecord } from "../../services/meetingApi";
+import { formatDeadline } from "../../utils/meetingTime";
+import { ParticipantsPanel } from "./ParticipantsPanel";
+import { TaskEditor } from "./TaskEditor";
+import { meetingApi, type DecisionRecord, type FollowupRecord, type InsightRecord, type MeetingDetails as Meeting, type ParticipantRecord, type MeetingProcessingStatus, type ProcessingStatus, type SummaryRecord, type TaskRecord, type TranscriptRecord } from "../../services/meetingApi";
 import { Button } from "../../components/ui/Button";
 import { Icon } from "../../components/ui/Icon";
 import { PageHeader } from "../../components/ui/PageHeader";
 import { StatePanel } from "../../components/ui/StatePanel";
 import { StatusBadge } from "../../components/ui/StatusBadge";
 
-const tabs = ["Summary", "Tasks", "Decisions", "Transcript", "Insights", "Follow-up"] as const;
+const tabs = ["Summary", "Tasks", "Decisions", "Transcript", "Insights", "Participants", "Follow-up"] as const;
 type Tab = typeof tabs[number];
-type SectionData = TranscriptRecord | SummaryRecord | TaskRecord[] | DecisionRecord[] | InsightRecord[] | FollowupRecord[];
+type SectionData = TranscriptRecord | SummaryRecord | TaskRecord[] | DecisionRecord[] | InsightRecord[] | ParticipantRecord[] | FollowupRecord[];
 const loaders: Record<Tab, (id: string) => Promise<SectionData>> = {
   Transcript: meetingApi.getTranscript,
   Summary: meetingApi.getSummary,
   Tasks: async (id) => (await meetingApi.listTasks(id)).items,
   Decisions: async (id) => (await meetingApi.listDecisions(id)).items,
   Insights: async (id) => (await meetingApi.listInsights(id)).items,
+  Participants: async (id) => (await meetingApi.listParticipants(id)).items,
   "Follow-up": async (id) => (await meetingApi.listFollowups(id)).items,
 };
 
@@ -258,14 +262,15 @@ export default function MeetingDetailsPage() {
         <div className="detail-section-heading"><div><p className="eyebrow">Meeting record</p><h2>{activeTab === "Summary" ? "AI summary" : activeTab === "Follow-up" ? "Follow-up drafts" : activeTab}</h2></div>{activeTab === "Follow-up" && <span className="draft-review-label">Owner review required</span>}</div>
         {section?.loading && <p role="status">Loading {activeTab.toLowerCase()}…</p>}
         {section?.error && <StatePanel kind="error" title={`${activeTab} couldn’t load`} description={section.error} action={<Button variant="primary" onClick={() => setSectionAttempt((number) => number + 1)} type="button">Try again</Button>} />}
-        {section?.empty && <StatePanel kind="empty" title={activeTab === "Tasks" && (processing?.operation_statuses?.tasks === "completed" || processing?.status === "completed") ? "No action items identified" : `No ${activeTab.toLowerCase()} available.`} description={activeTab === "Summary" ? "A summary will appear here when processing has produced one." : `There is no ${activeTab.toLowerCase()} content for this meeting yet.`} />}
-        {section?.data && <SectionContent tab={activeTab} data={section.data} />}
+        {section?.empty && activeTab !== "Participants" && <StatePanel kind="empty" title={activeTab === "Tasks" && (processing?.operation_statuses?.tasks === "completed" || processing?.status === "completed") ? "No action items identified" : `No ${activeTab.toLowerCase()} available.`} description={activeTab === "Summary" ? "A summary will appear here when processing has produced one." : `There is no ${activeTab.toLowerCase()} content for this meeting yet.`} />}
+        {section?.data && <SectionContent tab={activeTab} data={section.data} zone={meeting.timezone_name} meetingId={meeting.id} onReload={() => setSectionAttempt((number) => number + 1)} />}
       </section>
     </>}
   </section>;
 }
 
-function SectionContent({ tab, data }: { tab: Tab; data: SectionData }) {
+function SectionContent({ tab, data, zone, meetingId, onReload }: { tab: Tab; data: SectionData; zone?: string | null; meetingId: string; onReload: () => void }) {
+  if (tab === "Participants") return <ParticipantsPanel meetingId={meetingId} initial={data as ParticipantRecord[]} onReload={onReload} />;
   if (tab === "Transcript") {
     const transcript = data as TranscriptRecord;
     return transcript.segments.length ? <div className="transcript-reading-region" role="region" aria-label="Transcript segments" tabIndex={0}><ol className="transcript-reading-list">{transcript.segments.map((segment) => {
@@ -282,7 +287,7 @@ function SectionContent({ tab, data }: { tab: Tab; data: SectionData }) {
     return <article className="summary-reading"><p>{summary.content}</p>{summary.key_topics.length > 0 && <div className="topic-list" aria-label="Key topics">{summary.key_topics.map((topic) => <span className="topic-chip" key={topic}>{topic}</span>)}</div>}<p className="source-provenance">Saved meeting summary{summary.model_name ? ` · ${summary.model_name}` : ""}{summary.version ? ` · Version ${summary.version}` : ""}</p></article>;
   }
   if (tab === "Tasks") return <ul className="detail-list task-list">{(data as TaskRecord[]).map((item) =>
-    <TaskRow key={item.id} initial={item} />)}</ul>;
+    <TaskRow key={item.id} initial={item} zone={zone} onReload={onReload} />)}</ul>;
   if (tab === "Decisions") return <ul className="detail-list decision-list">{(data as DecisionRecord[]).map((item) => <li key={item.id}><span className="record-marker" aria-hidden="true" /><div><strong>{item.statement}</strong>{item.context && <p>{item.context}</p>}{item.participants.length > 0 && <small>Participants: {item.participants.join(", ")}</small>}</div></li>)}</ul>;
   if (tab === "Insights") {
     const insights = data as InsightRecord[];
@@ -379,8 +384,10 @@ function formatSuggestedRecipients(items: FollowupRecord["suggested_recipients"]
   return (items ?? []).map((item) => item.name && item.email ? `${item.name} <${item.email}>` : item.name ?? item.email ?? "").filter(Boolean).join(", ");
 }
 
-function TaskRow({ initial }: { initial: TaskRecord }) {
+function TaskRow({ initial, zone, onReload }: { initial: TaskRecord; zone?: string | null; onReload: () => void }) {
   const [task, setTask] = useState(initial);
+  const [editing, setEditing] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const done = task.status === "done";
@@ -399,10 +406,17 @@ function TaskRow({ initial }: { initial: TaskRecord }) {
   return <li>
     <div className="record-title-line"><strong>{task.title}</strong><StatusBadge status={task.status} /></div>
     {task.description && <p>{task.description}</p>}
-    <div className="task-meta">{task.assignee_id ? <span className="task-assignee">Confirmed member linked</span> : task.suggested_assignee_name && <span className="task-assignee-suggested">Suggested assignee (unverified): {task.suggested_assignee_name}</span>}
-      {task.due_at && <span>Due <time dateTime={task.due_at}>{formatDate(task.due_at)}</time></span>}
+    <div className="task-meta">{task.assignee_participant_name ? <span className="task-assignee">Assigned to {task.assignee_participant_name}{task.owner_edited_fields?.includes("assignee") ? " (set by you)" : ""}</span>
+      : task.assignee_id ? <span className="task-assignee">Confirmed member linked</span>
+      : task.suggested_assignee_name ? <span className="task-assignee-suggested">Suggested assignee (unverified): {task.suggested_assignee_name}</span>
+      : <span className="task-assignee-suggested">Unassigned</span>}
+      {task.due_at && <span>Due <time dateTime={task.due_at}>{formatDeadline(task.due_at, zone)}</time></span>}
+      {task.owner_edited_fields?.some((field) => field !== "assignee") && <span>Edited by you</span>}
+      {!editing && <Button type="button" disabled={busy} aria-label={`Edit task ${task.title}`} onClick={() => { setSaved(false); setEditing(true); }}>Edit</Button>}
       {task.status !== "cancelled" && <Button type="button" disabled={busy} onClick={() => void toggle()}>{busy ? "Saving…" : done ? "Reopen" : "Mark done"}</Button>}
     </div>
+    {editing && <TaskEditor task={task} zone={zone} onReload={onReload} onCancel={() => setEditing(false)} onSaved={(updated) => { setTask(updated); setEditing(false); setSaved(true); }} />}
+    {saved && <p role="status">Task saved.</p>}
     {error && <p role="alert">Couldn’t confirm the change. Reopen the Tasks tab to check its status.</p>}
   </li>;
 }

@@ -190,7 +190,7 @@ class MeetingRouteTestCase(unittest.TestCase):
         later = datetime(2026, 12, 22, tzinfo=timezone.utc)
         with patch("shared.schemas.meeting._utc_now", return_value=now):
             self.assertEqual(TaskCreate(title="Notes", due_at=later).due_at, later)
-            self.assertEqual(TaskUpdate(due_at=later).due_at, later)
+            self.assertEqual(TaskUpdate(due_at=later, expected_version=1).due_at, later)
             followup = FollowupInDB(
                 id=str(uuid.uuid4()), meeting_id=str(uuid.uuid4()), subject="Notes", body_html="Notes",
                 recipients=[], created_at=now, scheduled_at=later, status="scheduled",

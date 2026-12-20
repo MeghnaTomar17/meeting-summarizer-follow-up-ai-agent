@@ -108,7 +108,7 @@ class MeetingDomainRoutesTestCase(unittest.TestCase):
         self.services["task"].get_task.return_value = dto
         self.assertEqual(self.client.get(f"/meetings/{meeting_id}/tasks/{dto.id}").status_code, 200)
         self.services["task"].update_task.return_value = dto
-        self.assertEqual(self.client.patch(f"/meetings/{meeting_id}/tasks/{dto.id}", json={"title": "Ship now"}).status_code, 200)
+        self.assertEqual(self.client.patch(f"/meetings/{meeting_id}/tasks/{dto.id}", json={"title": "Ship now", "expected_version": 1}).status_code, 200)
 
     def test_task_missing_cross_parent_and_cross_user_forbidden(self) -> None:
         from shared.exceptions.common import ForbiddenError, NotFoundError
@@ -126,7 +126,7 @@ class MeetingDomainRoutesTestCase(unittest.TestCase):
         meeting_id = str(uuid.uuid4())
         dto = self._dto("task", str(uuid.uuid4()))
         self.services["task"].get_task.return_value = dto
-        response = self.client.patch(f"/meetings/{meeting_id}/tasks/{dto.id}", json={"title": "mutate"})
+        response = self.client.patch(f"/meetings/{meeting_id}/tasks/{dto.id}", json={"title": "mutate", "expected_version": 1})
         self.assertEqual(response.status_code, 404)
         self.services["task"].update_task.assert_not_awaited()
 

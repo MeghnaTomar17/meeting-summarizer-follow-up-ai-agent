@@ -10,7 +10,7 @@ vi.mock("../../services/authApi", () => ({ authApi: { connection: async () => ({
 vi.mock("../../services/meetingApi", () => ({
   meetingApi: {
     recover: vi.fn(), send: vi.fn(), list: vi.fn(), getById: vi.fn(), getTranscript: vi.fn(), getSummary: vi.fn(), listTasks: vi.fn(), setTaskStatus: vi.fn(),
-    listDecisions: vi.fn(), listInsights: vi.fn(), listFollowups: vi.fn(), getProcessingStatus: vi.fn(),
+    listDecisions: vi.fn(), listInsights: vi.fn(), listFollowups: vi.fn(), getProcessingStatus: vi.fn(), listParticipants: vi.fn(), updateTask: vi.fn(),
   },
 }));
 
@@ -50,7 +50,7 @@ describe("MeetingDetailsPage", () => {
     expect(await screen.findByText("No summary available.")).toBeInTheDocument();
     expect(screen.getByText("AI processing")).toBeInTheDocument();
     expect(screen.getByText("Transcript indexing")).toBeInTheDocument();
-    expect(screen.getByText("Participants").parentElement).toHaveTextContent("None listed");
+    expect(screen.getByText("Participants", { selector: "dt" }).parentElement).toHaveTextContent("None listed");
     expect(screen.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-controls", "meeting-tabpanel");
     expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "meeting-tab-summary");
@@ -226,6 +226,63 @@ describe("MeetingDetailsPage", () => {
     expect(screen.queryByText("Suggested assignee (unverified): Asha")).toBeNull();
   });
 
+  it("shows date-only deadlines as the meeting-zone date and timed deadlines with their time", async () => {
+    vi.mocked(meetingApi.getById).mockResolvedValue({ ...meeting, timezone_name: "Asia/Kolkata" });
+    vi.mocked(meetingApi.listTasks).mockResolvedValue({
+      items: [
+        { id: "d", meeting_id: "meeting-1", title: "Cost dashboard", description: null, assignee_id: null,
+          due_at: "2026-12-27T18:29:59.999999Z", status: "open", created_at: "2026-12-20T10:00:00Z", updated_at: "2026-12-20T10:00:00Z" },
+        { id: "t", meeting_id: "meeting-1", title: "Fix webhooks", description: null, assignee_id: null,
+          due_at: "2026-12-22T11:30:00Z", status: "open", created_at: "2026-12-20T10:00:00Z", updated_at: "2026-12-20T10:00:00Z" },
+      ],
+      pagination: { page: 1, page_size: 20, total: 2, total_pages: 1 },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("tab", { name: "Tasks" }));
+    const dateOnly = (await screen.findByText("Cost dashboard")).closest("li") as HTMLElement;
+    expect(dateOnly).toHaveTextContent(/27.*2026|2026.*27/);
+    expect(dateOnly).not.toHaveTextContent(/11:59|23:59|PM/);
+    const timed = screen.getByText("Fix webhooks").closest("li") as HTMLElement;
+    expect(timed).toHaveTextContent(/5:00\s?PM/i);
+  });
+
+  it("loads the owner-managed Participants tab and keeps the add form when none exist", async () => {
+    vi.mocked(meetingApi.listParticipants).mockResolvedValueOnce({ items: [] }).mockResolvedValue({ items: [
+      { id: "p1", meeting_id: "meeting-1", display_name: "Priya", original_name: "Priya", email: null, source: "meeting_form",
+        identity_state: "unconfirmed", confirmed_at: null, name_corrected_at: null, aliases: [], version: 1,
+        created_at: "2026-12-20T10:00:00Z", updated_at: "2026-12-20T10:00:00Z" }] });
+    renderPage("/meetings/meeting-1?tab=Participants");
+    expect(await screen.findByRole("form", { name: "Add participant" })).toBeInTheDocument();
+    expect(screen.getByText("No participants listed yet.")).toBeInTheDocument();
+    expect(screen.queryByText("No participants available.")).toBeNull();
+    expect(meetingApi.listParticipants).toHaveBeenCalledWith("meeting-1");
+  });
+
+  it("shows who a task is assigned to, edits it in place and keeps the AI suggestion out of the way", async () => {
+    const base = { meeting_id: "meeting-1", description: null, assignee_id: null, due_at: null, status: "open" as const,
+      created_at: "2026-12-20T10:00:00Z", updated_at: "2026-12-20T10:00:00Z", version: 1, owner_edited_fields: [] as string[] };
+    const assigned = { ...base, id: "a", title: "Cost dashboard", suggested_assignee_name: "Ananya", assignee_participant_id: "p2", assignee_participant_name: "Dev", version: 2, owner_edited_fields: ["assignee", "title"] };
+    const none = { ...base, id: "b", title: "Help center update", suggested_assignee_name: null, assignee_participant_id: null, assignee_participant_name: null };
+    vi.mocked(meetingApi.listTasks).mockResolvedValue({ items: [assigned, none], pagination: { page: 1, page_size: 20, total: 2, total_pages: 1 } });
+    vi.mocked(meetingApi.listParticipants).mockResolvedValue({ items: [] });
+    vi.mocked(meetingApi.updateTask).mockResolvedValue({ ...none, title: "Help center refresh", version: 2, owner_edited_fields: ["title"] });
+    renderPage();
+    fireEvent.click(await screen.findByRole("tab", { name: "Tasks" }));
+    const first = (await screen.findByText("Cost dashboard")).closest("li") as HTMLElement;
+    expect(first).toHaveTextContent("Assigned to Dev (set by you)");
+    expect(first).toHaveTextContent("Edited by you");
+    expect(first).not.toHaveTextContent("Suggested assignee (unverified)");
+    const second = screen.getByText("Help center update").closest("li") as HTMLElement;
+    expect(second).toHaveTextContent("Unassigned");
+    fireEvent.click(screen.getByRole("button", { name: "Edit task Help center update" }));
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Help center refresh" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Task saved.")).toBeInTheDocument();
+    expect(meetingApi.updateTask).toHaveBeenCalledWith("meeting-1", "b", { expected_version: 1, title: "Help center refresh" });
+    const refreshed = screen.getByText("Help center refresh").closest("li") as HTMLElement;
+    expect(refreshed).toHaveTextContent("Edited by you");
+  });
+
   it("shows loading and retries section failures", async () => {
     vi.mocked(meetingApi.listTasks).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(page);
     renderPage();
@@ -250,7 +307,7 @@ describe("MeetingDetailsPage", () => {
     expect(screen.getByRole("link", { name: "Meeting library" })).toHaveAttribute("href", "/meetings");
     expect(container.querySelector(".meeting-detail-loading-header")).toBeInTheDocument();
     expect(container.querySelector(".meeting-detail-meta-loading")).toBeInTheDocument();
-    expect(container.querySelectorAll(".meeting-detail-tab-skeleton")).toHaveLength(6);
+    expect(container.querySelectorAll(".meeting-detail-tab-skeleton")).toHaveLength(7);
     expect(container.querySelector(".meeting-detail-panel-loading")).toBeInTheDocument();
     expect(container.querySelector(".skeleton-panel")).not.toBeInTheDocument();
   });

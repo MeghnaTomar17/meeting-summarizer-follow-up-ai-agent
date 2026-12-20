@@ -137,7 +137,9 @@ class AIApplicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
         orchestrator = self.orchestrator_module.AIProcessingOrchestrator(provider)
         return self.service_module.AIProcessingService(orchestrator)
 
-    def _background_application(self, provider, *, timezone_name=None):
+    def _background_application(
+        self, provider, *, timezone_name=None, scheduled_at=None
+    ):
         """Connect the real AI path to MeetingService without service-package collisions."""
         provider.response_type = self.contracts.ModelResponse
         ai_service = self._service(provider)
@@ -166,6 +168,7 @@ class AIApplicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
             created_by=UUID("10000000-0000-0000-0000-000000000001"),
             title="Launch planning",
             timezone_name=timezone_name,
+            scheduled_at=scheduled_at,
             status=models.MeetingStatus.PENDING,
         )
         meeting.created_at = now
@@ -245,16 +248,21 @@ class AIApplicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await submission.run_next()
 
     async def test_trusted_meeting_timezone_reaches_task_due_date_mapping(self):
+        # The transcript says "by Thursday". The model wrongly computes a 2023 date
+        # (the recorded defect); the meeting's own date (Friday 2 October 2026,
+        # Kolkata) is what resolves the quoted word, end to end through MeetingService.
         provider = self._provider(responses={
             "TaskAgentOutput": json.dumps({"tasks": [{
                 "title": "Send the revised plan",
                 "description": None,
                 "assignee_name": "Ravi",
-                "due_date": "2026-10-08",
+                "due_date": "2023-10-05",
+                "due_text": "Thursday",
             }]})
         })
         ai_service, _, transcript_provider, _, meetings, _ = self._background_application(
-            provider, timezone_name="Asia/Kolkata"
+            provider, timezone_name="Asia/Kolkata",
+            scheduled_at=datetime(2026, 10, 2, 4, 30, tzinfo=timezone.utc),
         )
         job = self._background_job(["tasks"], self._trusted_context())
         executor = self.jobs.AIProcessingJobExecutorService(ai_service, transcript_provider)

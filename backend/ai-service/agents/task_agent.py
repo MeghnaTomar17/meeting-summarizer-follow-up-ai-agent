@@ -22,6 +22,14 @@ class TaskCandidate(BaseModel):
     description: str | None = Field(default=None, min_length=1, max_length=2000)
     assignee_name: str | None = Field(default=None, min_length=1, max_length=200)
     due_date: date | None = None
+    due_text: str | None = Field(default=None, min_length=1, max_length=120)
+
+    @field_validator("due_text")
+    @classmethod
+    def reject_blank_due_text(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("Deadline text must not be blank.")
+        return value
 
     @field_validator("title")
     @classmethod
@@ -65,11 +73,15 @@ TASK_AGENT_INSTRUCTIONS = (
     "Return only tasks supported by the transcript; distinguish action items from "
     "discussion or decisions, and do not invent tasks, assignees, or deadlines. "
     "Set assignee_name only when the transcript clearly identifies the owner; use "
-    "a transcript-level name, never a user or database ID. Set due_date only when "
-    "an explicit, unambiguous calendar date is stated. Use YYYY-MM-DD. "
+    "a transcript-level name, never a user or database ID. When a task has a stated "
+    "deadline, set due_text to the exact words the transcript uses for it, copied "
+    "verbatim (for example 'December 22, 5 PM' or 'tomorrow'); do not convert, "
+    "compute or add a year, and use null when no deadline is stated. Set due_date "
+    "only when the transcript itself states a complete date including the year, as "
+    "YYYY-MM-DD; otherwise leave it null. Never guess a year. When meeting_date is "
+    "supplied it is trusted context only; deadlines still come from transcript words. "
     "Use null for absent description or assignee_name, never blank strings. "
-    "Leave due_date null for relative or "
-    "ambiguous phrases such as 'by Friday'. Consolidate repeated mentions of the "
+    "Consolidate repeated mentions of the "
     "same action into one task. Return an empty tasks list when no action is present. "
     "Return only the required structured fields."
 )
@@ -105,6 +117,12 @@ class TaskAgent(Agent[TaskAgentOutput]):
                 for segment in transcript.segments
             ],
         }
+        reference = agent_input.meeting_reference
+        if reference is not None:
+            # Trusted metadata from the meeting record, not transcript text.
+            source["meeting_date"] = reference.local_date.isoformat()
+            source["meeting_weekday"] = reference.local_date.strftime("%A")
+            source["meeting_timezone"] = reference.timezone_name
         return ModelRequest(
             instructions=TASK_AGENT_INSTRUCTIONS,
             input_text=(

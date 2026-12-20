@@ -21,8 +21,12 @@ class TaskRepository:
         await self._session.flush()
         return task
 
-    async def get_by_id(self, task_id: UUID) -> Task | None:
+    async def get_by_id(self, task_id: UUID, *, for_update: bool = False) -> Task | None:
         statement = select(Task).where(Task.id == task_id)
+        if for_update:
+            # Re-read under the row lock so a concurrent edit is never overwritten
+            # from a stale copy already in the session.
+            statement = statement.with_for_update().execution_options(populate_existing=True)
         result = await self._session.execute(statement)
         return result.scalar_one_or_none()
 
@@ -45,5 +49,5 @@ class TaskRepository:
         # updated_at uses a SQL onupdate expression, which SQLAlchemy expires
         # after the UPDATE. Reload it here, inside the async context, so that
         # serializing the task never triggers implicit (sync) lazy IO.
-        await self._session.refresh(task, attribute_names=["updated_at"])
+        await self._session.refresh(task, attribute_names=["updated_at", "version"])
         return task

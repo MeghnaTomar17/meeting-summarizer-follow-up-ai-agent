@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.repositories.participant_repository import ParticipantRepository
 from app.repositories.task_repository import TaskRepository
 from app.services.meeting_service import MeetingService
 from app.services.participant_identity import (
@@ -14,10 +16,14 @@ from app.services.participant_identity import (
     AssigneeEligibility,
 )
 from shared.database.models.task import Task, TaskStatus as ORMTaskStatus
-from shared.exceptions.common import NotFoundError
+from shared.exceptions.common import ConflictError, NotFoundError
 from shared.exceptions.common import ValidationError as AppValidationError
+from shared.utils.deadlines import DeadlineRepresentationError, deadline_instant
 from shared.schemas.task import TaskBase, TaskInDB, TaskStatus as SchemaTaskStatus
 from shared.schemas.task import TaskUpdate
+
+
+STALE_TASK_MESSAGE = "This task was changed elsewhere. Reload and try again."
 
 
 class TaskService:
@@ -29,8 +35,10 @@ class TaskService:
         task_repository: TaskRepository,
         meeting_service: MeetingService,
         assignee_eligibility: AssigneeEligibility | None = None,
+        participant_repository: ParticipantRepository | None = None,
     ) -> None:
         self._session = session
+        self._participant_repository = participant_repository or ParticipantRepository(session)
         self._task_repository = task_repository
         self._meeting_service = meeting_service
         # Without an eligibility checker every assignment is rejected
@@ -62,7 +70,7 @@ class TaskService:
         )
         created = await self._task_repository.create(task)
         await self._session.commit()
-        return self._to_in_db(created)
+        return (await self._present([created]))[0]
 
     async def get_task(
         self,
@@ -77,7 +85,7 @@ class TaskService:
         await self._meeting_service.require_owned_meeting(
             str(task.meeting_id), authenticated_user_id
         )
-        return self._to_in_db(task)
+        return (await self._present([task]))[0]
 
     async def list_tasks(
         self,
@@ -93,7 +101,7 @@ class TaskService:
         tasks = await self._task_repository.list_by_meeting_id(
             meeting.id, status=orm_status
         )
-        return [self._to_in_db(task) for task in tasks]
+        return await self._present(tasks)
 
     async def update_task(
         self,
@@ -106,25 +114,127 @@ class TaskService:
         )
         if task is None:
             raise NotFoundError("Task not found.")
+        # Authorize, then serialize edits of this meeting (participant changes
+        # take the same lock) and re-read the task under its own row lock.
         meeting = await self._meeting_service.require_owned_meeting(
-            str(task.meeting_id), authenticated_user_id
+            str(task.meeting_id), authenticated_user_id, for_update=True
         )
+        task = await self._task_repository.get_by_id(task.id, for_update=True)
+        if task is None:
+            raise NotFoundError("Task not found.")
 
         changes = payload.model_dump(exclude_unset=True)
+        expected_version = changes.pop("expected_version", None)
         if not changes:
-            return self._to_in_db(task)
-        if "assignee_id" in changes and changes["assignee_id"] is not None:
-            changes["assignee_id"] = await self._eligible_assignee(
-                meeting, changes["assignee_id"]
-            )
-        if "status" in changes:
-            changes["status"] = self._to_orm_status(changes["status"])
-        for field_name, value in changes.items():
-            setattr(task, field_name, value)
+            return (await self._present([task]))[0]
+        if expected_version is not None and expected_version != task.version:
+            raise ConflictError(STALE_TASK_MESSAGE)
 
+        # Validate and resolve every input first, so a rejected field leaves the
+        # task entirely untouched.
+        new_user = task.assignee_id
+        if "assignee_id" in changes:
+            value = changes["assignee_id"]
+            new_user = (
+                await self._eligible_assignee(meeting, value) if value is not None else None
+            )
+        new_participant = task.assignee_participant_id
+        if "assignee_participant_id" in changes:
+            new_participant = await self._meeting_participant(
+                meeting.id, changes["assignee_participant_id"]
+            )
+        new_due = task.due_at
+        if "due" in changes:
+            new_due = self._resolve_due(meeting, changes["due"])
+        elif "due_at" in changes:
+            new_due = changes["due_at"]
+        new_status = (
+            self._to_orm_status(changes["status"]) if "status" in changes else task.status
+        )
+
+        now = datetime.now(timezone.utc)
+        edits: dict[str, Any] = dict(task.owner_edits or {})
+        changed = False
+
+        def record(field_name: str, before: Any) -> None:
+            nonlocal changed
+            changed = True
+            edits.setdefault(field_name, {"original": before, "at": now.isoformat()})
+
+        if "title" in changes and changes["title"] != task.title:
+            record("title", task.title)
+            task.title = changes["title"]
+        if "description" in changes and changes["description"] != task.description:
+            record("description", task.description)
+            task.description = changes["description"]
+        if new_user != task.assignee_id:
+            changed = True
+            task.assignee_id = new_user
+        if new_participant != task.assignee_participant_id:
+            record(
+                "assignee",
+                str(task.assignee_participant_id) if task.assignee_participant_id else None,
+            )
+            task.assignee_participant_id = new_participant
+        if new_due != task.due_at:
+            record("due_at", task.due_at.isoformat() if task.due_at else None)
+            task.due_at = new_due
+        if new_status != task.status:
+            changed = True
+            task.status = new_status
+
+        if not changed:
+            return (await self._present([task]))[0]
+        task.owner_edits = edits
+        task.version += 1
         updated = await self._task_repository.update(task)
         await self._session.commit()
-        return self._to_in_db(updated)
+        return (await self._present([updated]))[0]
+
+    async def _meeting_participant(self, meeting_id: UUID, value: str | None) -> UUID | None:
+        """Only a participant of this very meeting; anything else looks ineligible."""
+        if value is None:
+            return None
+        try:
+            participant_id = UUID(value)
+        except (TypeError, ValueError):
+            raise AppValidationError(INELIGIBLE_ASSIGNEE_MESSAGE) from None
+        participant = await self._participant_repository.get(meeting_id, participant_id)
+        if participant is None:
+            raise AppValidationError(INELIGIBLE_ASSIGNEE_MESSAGE)
+        return participant.id
+
+    @staticmethod
+    def _resolve_due(meeting, due: dict[str, Any] | None) -> datetime | None:
+        if due is None:
+            return None
+        if not meeting.timezone_name:
+            raise AppValidationError(
+                "This meeting has no timezone, so a deadline cannot be set."
+            )
+        try:
+            return deadline_instant(
+                due["day"], due.get("at"), meeting.timezone_name
+            ).due_at
+        except DeadlineRepresentationError:
+            raise AppValidationError(
+                "That date and time does not exist in the meeting's timezone."
+            ) from None
+
+    async def _present(self, tasks: list[Task]) -> list[TaskInDB]:
+        by_meeting: dict[UUID, set[UUID]] = {}
+        for task in tasks:
+            if task.assignee_participant_id is not None:
+                by_meeting.setdefault(task.meeting_id, set()).add(task.assignee_participant_id)
+        names: dict[UUID, str] = {}
+        for meeting_id, ids in by_meeting.items():
+            names.update(await self._participant_repository.names_for(meeting_id, ids))
+        return [
+            self._to_in_db(task, names.get(task.assignee_participant_id))
+            if task.assignee_participant_id is not None
+            else self._to_in_db(task)
+            for task in tasks
+        ]
 
     async def _eligible_assignee(self, meeting, value: str) -> UUID:
         assignee_id = self._parse_uuid(value, "assignee ID")
@@ -149,7 +259,7 @@ class TaskService:
             raise AppValidationError("Invalid task status.") from error
 
     @staticmethod
-    def _to_in_db(task: Task) -> TaskInDB:
+    def _to_in_db(task: Task, participant_name: str | None = None) -> TaskInDB:
         return TaskInDB(
             id=str(task.id),
             meeting_id=str(task.meeting_id),
@@ -157,6 +267,14 @@ class TaskService:
             description=task.description,
             assignee_id=str(task.assignee_id) if task.assignee_id is not None else None,
             suggested_assignee_name=task.suggested_assignee_name,
+            assignee_participant_id=(
+                str(task.assignee_participant_id)
+                if task.assignee_participant_id is not None
+                else None
+            ),
+            assignee_participant_name=participant_name,
+            version=task.version or 1,
+            owner_edited_fields=sorted((task.owner_edits or {}).keys()),
             due_at=task.due_at,
             status=SchemaTaskStatus(task.status.value),
             created_at=task.created_at,
