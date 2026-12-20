@@ -14,7 +14,7 @@ from shared.database.models.followup import Followup
 from shared.database.models.meeting import Meeting
 from shared.database.models.processing_job import ProcessingJobRecord
 from shared.database.models.summary import Summary
-from shared.database.models.task import Task, TaskStatus
+from shared.database.models.task import Task, TaskCompletionEvent, TaskStatus
 from shared.database.models.transcript import Transcript
 from shared.jobs.lifecycle import JobStatus
 from shared.schemas.followup import FollowupStatus
@@ -159,6 +159,20 @@ class AnalyticsRepository:
             "meeting_status_counts": meeting_status_counts,
             "processing_job_status_counts": job_status_counts,
         }
+
+    async def completion_counts(self, owner_id: UUID, start: datetime, end: datetime):
+        completed = TaskCompletionEvent.completed_at
+        week = func.date_trunc("week", func.timezone("UTC", completed)).label("week")
+        result = await self._session.execute(
+            select(week, func.count(TaskCompletionEvent.id))
+            .select_from(TaskCompletionEvent)
+            .join(Task, Task.id == TaskCompletionEvent.task_id)
+            .join(Meeting, Meeting.id == Task.meeting_id)
+            .where(Meeting.created_by == owner_id, Meeting.deleted_at.is_(None),
+                   completed >= start, completed < end)
+            .group_by(week).order_by(week)
+        )
+        return result.all()
 
     async def get_trends(
         self,

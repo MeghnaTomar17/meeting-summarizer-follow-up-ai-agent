@@ -27,6 +27,7 @@ from shared.schemas.analytics import (
     SpeakerParticipationResponse,
     MeetingSpeakerParticipation,
     TaskCompletionTrendsResponse,
+    WeeklyCompletionCount,
     TopicTrendCount,
     WeeklyDecisionCount,
     WeeklyMeetingCount,
@@ -224,17 +225,13 @@ class AnalyticsService:
     async def task_completion_trends(
         self, owner_id: UUID
     ) -> TaskCompletionTrendsResponse:
-        """Report why historical completion trends cannot be calculated."""
-        # The owner is accepted to keep all analytics service calls uniformly
-        # scoped; no database query can infer an event timestamp from updated_at.
-        del owner_id
+        now, first, start, _ = self._week_window(DEFAULT_ANALYTICS_WEEKS)
+        rows = await self._repository.completion_counts(owner_id, start, now)
+        counts = {week.date(): count for week, count in rows}
+        weeks = [first + timedelta(weeks=i) for i in range(DEFAULT_ANALYTICS_WEEKS)]
         return TaskCompletionTrendsResponse(
-            available=False,
-            reason=(
-                "Historical completion trends are unavailable: persisted tasks "
-                "have current status and updated_at only, with no completion "
-                "timestamp or status-transition history."
-            ),
+            available=True,
+            weeks=[WeeklyCompletionCount(week_start=w, count=counts.get(w, 0)) for w in weeks],
         )
 
     async def speaker_participation(

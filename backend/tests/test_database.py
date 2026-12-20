@@ -232,6 +232,7 @@ class DatabaseFoundationTestCase(unittest.TestCase):
                 "refresh_sessions",
                 "summaries",
                 "tasks",
+                "task_completion_events",
                 "decisions",
                 "followups",
                 "meeting_insights",

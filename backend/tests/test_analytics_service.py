@@ -421,12 +421,47 @@ class AnalyticsServiceTests(unittest.TestCase):
         self.assertIn("<=", sql[1])
         self.assertIn("order by", sql[1])
 
-    def test_task_completion_trends_reports_missing_history_without_querying(self):
-        service_type = importlib.import_module("app.services.analytics_service").AnalyticsService
-        repository = SimpleNamespace()
-        result = asyncio.run(service_type(repository).task_completion_trends(uuid.uuid4()))
-        self.assertFalse(result.available)
-        self.assertIn("no completion timestamp or status-transition history", result.reason)
+    def test_completion_migration_is_additive_and_follows_identity_policy(self):
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+        from io import StringIO
+        from unittest.mock import patch
+        config = Config()
+        config.set_main_option("script_location", str(BACKEND_ROOT / "migrations"))
+        revision = ScriptDirectory.from_config(config).get_revision("0018_task_completion_events")
+        self.assertEqual(revision.down_revision, "0017_participant_identity_policy")
+        sql = StringIO()
+        operations = Operations(MigrationContext.configure(dialect_name="postgresql", opts={
+            "as_sql": True, "output_buffer": sql,
+        }))
+        with patch.object(revision.module, "op", operations):
+            revision.module.upgrade()
+        ddl = sql.getvalue()
+        self.assertIn("CREATE TABLE task_completion_events", ddl)
+        self.assertIn("OLD.status IS DISTINCT FROM NEW.status AND NEW.status = 'done'", ddl)
+        self.assertNotIn("updated_at", ddl)
+        self.assertNotIn("UPDATE tasks SET", ddl)
+
+    def test_completion_history_has_utc_window_and_only_current_owner(self):
+        service = importlib.import_module("app.services.analytics_service").AnalyticsService
+        repository = importlib.import_module("app.repositories.analytics_repository").AnalyticsRepository
+        session = SimpleNamespace(execute=AsyncMock(return_value=_Result(rows=[
+            (datetime(2026, 12, 14), 2)
+        ])))
+        owner = uuid.uuid4()
+        now = datetime(2026, 12, 19, tzinfo=timezone.utc)
+        result = asyncio.run(service(repository(session), clock=lambda: now).task_completion_trends(owner))
+        self.assertTrue(result.available)
+        self.assertEqual([w.count for w in result.weeks], [0] * 11 + [2])
+        statement = session.execute.await_args.args[0].compile()
+        self.assertIn(owner, statement.params.values())
+        self.assertIn("UTC", statement.params.values())
+        self.assertIn("meetings.created_by =", statement.string)
+        self.assertIn("meetings.deleted_at IS NULL", statement.string)
+        self.assertNotIn("updated_at", statement.string)
+        self.assertNotIn("tasks.status", statement.string)
 
     def test_speaker_participation_aggregates_speakers_and_unknown_segments(self):
         service_type = importlib.import_module("app.services.analytics_service").AnalyticsService

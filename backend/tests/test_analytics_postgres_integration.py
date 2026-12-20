@@ -349,6 +349,23 @@ class AnalyticsPostgresIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
             task_completion = await service.task_completion_trends(self.owner_id)
             blockers = await service.recurring_blockers(self.owner_id)
 
+            # A no-op update must not add an event. Reopening retains the
+            # original completion and a later completion adds exactly one.
+            from sqlalchemy import update
+            task_id = await session.scalar(select(Task.id).where(
+                Task.meeting_id == self.meeting_ids[1], Task.status == TaskStatus.IN_PROGRESS
+            ).limit(1))
+            self.assertIsNotNone(task_id)
+            live = AnalyticsService(AnalyticsRepository(session))
+            for status, expected in ((TaskStatus.DONE, 1), (TaskStatus.DONE, 1),
+                                     (TaskStatus.OPEN, 1), (TaskStatus.DONE, 2)):
+                await session.execute(update(Task).where(Task.id == task_id).values(status=status))
+                history = await live.task_completion_trends(self.owner_id)
+                self.assertEqual(sum(w.count for w in history.weeks), expected)
+            foreign = await live.task_completion_trends(self.other_owner_id)
+            self.assertEqual(sum(w.count for w in foreign.weeks), 0)
+            await session.rollback()
+
         weekly = {row.week_start: row.topics for row in response.topic_trends}
         week_one = (monday - timedelta(days=28)).date()
         week_two = (monday - timedelta(days=21)).date()
@@ -386,7 +403,8 @@ class AnalyticsPostgresIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(revised.segment_count, 1)
         self.assertEqual([(item.speaker, item.segment_count) for item in revised.speakers],
                          [("Riya", 1)])
-        self.assertFalse(task_completion.available)
+        self.assertTrue(task_completion.available)
+        self.assertFalse(any(w.count for w in task_completion.weeks))
         self.assertEqual(blockers.recurring_blockers, [])
 
 

@@ -58,6 +58,13 @@ function resolveAnalytics() {
 describe("AnalyticsPage", () => {
   beforeEach(() => vi.resetAllMocks());
 
+  it("distinguishes completion events from current totals", async () => {
+    resolveAnalytics();
+    vi.mocked(analyticsApi.getTaskCompletionTrends).mockResolvedValue({ available: true, weeks: [{week_start:"2026-12-14",count:2}] });
+    render(<MemoryRouter><AnalyticsPage /></MemoryRouter>);
+    expect(await screen.findByRole("img", { name: "Task completion over time. 2026-12-14: 2" })).toBeInTheDocument();
+  });
+
   it("maps weekly meetings, decisions, current task counts, unavailable history, and exact topic totals", async () => {
     resolveAnalytics();
     render(<MemoryRouter><AnalyticsPage /></MemoryRouter>);
@@ -66,7 +73,7 @@ describe("AnalyticsPage", () => {
     expect(screen.getByRole("img", { name: /Decisions over time\. 2026-10-05: 1, 2026-10-12: 3, 2026-10-19: 0/ })).toBeInTheDocument();
     expect(screen.getByRole("img", { name: /Current task status\. Open: 3, Completed: 5/ })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Task completion over time" })).toBeInTheDocument();
-    expect(screen.getByText(/does not persist completion timestamps/)).toBeInTheDocument();
+
     expect(screen.getByText(/No completion timestamp or status-transition history/)).toBeInTheDocument();
     expect(screen.getByRole("img", { name: /Recurring topics\. Hiring: 3, Budget: 1/ })).toBeInTheDocument();
     expect(screen.getByText(/Exact normalized topic strings/)).toBeInTheDocument();

@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from enum import Enum
 
-from sqlalchemy import CheckConstraint, DateTime, Enum as SQLEnum, ForeignKey, Index, Text
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, Enum as SQLEnum, ForeignKey, Index, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -79,3 +79,14 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     assignee: Mapped["User | None"] = relationship(
         "User", back_populates="assigned_tasks"
     )
+
+
+class TaskCompletionEvent(Base):
+    """One database-recorded entry into done, retained across reopening."""
+
+    __tablename__ = "task_completion_events"
+    __table_args__ = (Index("ix_task_completion_time", "completed_at", "task_id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    task_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"))
+    completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

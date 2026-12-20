@@ -17,7 +17,7 @@ from shared.database.models.organization_membership import OrganizationMembershi
 from shared.database.models.processing_job import ProcessingJobRecord
 from shared.database.models.refresh_session import RefreshSession
 from shared.database.models.summary import Summary
-from shared.database.models.task import Task, TaskStatus
+from shared.database.models.task import Task, TaskCompletionEvent, TaskStatus
 from shared.database.models.transcript import Transcript
 from shared.database.models.transcript_index_job import TranscriptIndexJobRecord
 from shared.database.models.transcript_index_cleanup_job import TranscriptIndexCleanupJobRecord
@@ -40,6 +40,7 @@ __all__ = [
     "RefreshSession",
     "Summary",
     "Task",
+    "TaskCompletionEvent",
     "TaskStatus",
     "Transcript",
     "TranscriptIndexJobRecord",

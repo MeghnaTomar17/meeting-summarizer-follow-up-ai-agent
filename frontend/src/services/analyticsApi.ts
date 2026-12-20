@@ -40,8 +40,9 @@ export interface AnalyticsTrends {
 }
 
 export interface TaskCompletionTrends {
-  available: false;
-  reason: string;
+  available: boolean;
+  reason?: string | null;
+  weeks?: { week_start: string; count: number }[];
 }
 
 export interface UpcomingFollowup {

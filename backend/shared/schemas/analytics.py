@@ -139,13 +139,18 @@ class RecurringBlockersResponse(BaseModel):
     )
 
 
+class WeeklyCompletionCount(BaseModel):
+    week_start: date
+    count: int = Field(ge=0)
+
+
 class TaskCompletionTrendsResponse(BaseModel):
-    """Capability response; historical completion events are not persisted."""
+    """Weekly entries into done. Legacy unavailable responses remain readable."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-
-    available: Literal[False] = False
-    reason: str = Field(min_length=1, max_length=500)
+    available: bool
+    reason: str | None = Field(default=None, min_length=1, max_length=500)
+    weeks: list[WeeklyCompletionCount] = Field(default_factory=list, max_length=MAX_ANALYTICS_WEEKS)
 
 
 class SpeakerCount(BaseModel):
@@ -202,6 +207,7 @@ __all__ = [
     "MAX_TOPICS_PER_WEEK",
     "MAX_ANALYTICS_WEEKS",
     "TopicTrendCount",
+    "WeeklyCompletionCount",
     "WeeklyDecisionCount",
     "WeeklyMeetingCount",
     "WeeklyTopicTrend",
