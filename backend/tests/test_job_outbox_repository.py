@@ -102,6 +102,18 @@ class JobOutboxRepositoryTests(unittest.TestCase):
         self.assertIn("job_outbox_events.locked_until", statement)
         self.assertIn("job_outbox_events.attempt_count <", statement)
 
+    def test_index_precedes_ai_for_a_shared_submission_timestamp(self):
+        session, repository = self._repo(None)
+        self._claim(repository)
+        sql = str(session.statement.compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+        ))
+        self.assertIn(
+            "ORDER BY job_outbox_events.created_at ASC, "
+            "job_outbox_events.event_type = 'transcript.indexing.requested.v1' DESC, "
+            "job_outbox_events.id ASC", sql,
+        )
+
     def test_no_eligible_event_returns_none_without_mutation_or_commit(self) -> None:
         session, repository = self._repo(None)
 

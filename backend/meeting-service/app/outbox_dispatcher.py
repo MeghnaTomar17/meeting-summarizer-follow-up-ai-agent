@@ -95,7 +95,15 @@ async def run_outbox_dispatcher(
         stop_event = stop_event or asyncio.Event()
         if install_signal_handlers:
             remove_handlers = _install_shutdown_handlers(loop, stop_event)
-        callback = dispatch_once or (lambda: _dispatch_one(settings))
+        ready = False
+
+        async def callback() -> OneShotOutboxResult:
+            nonlocal ready
+            result = await (dispatch_once() if dispatch_once else _dispatch_one(settings))
+            if not ready:
+                logger.info("outbox_dispatcher_ready")
+                ready = True
+            return result
         dispatcher = OutboxPollingDispatcher(
             dispatch_once=callback,
             poll_interval_seconds=settings.outbox_dispatch_poll_interval_seconds,
@@ -124,6 +132,7 @@ async def run_outbox_dispatcher(
 
 def main() -> int:
     """Start the Meeting Service-owned polling process."""
+    logging.basicConfig(level=logging.INFO)
     try:
         asyncio.run(run_outbox_dispatcher())
     except Exception as error:

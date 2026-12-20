@@ -80,5 +80,8 @@ def run_migrations_online() -> None:
 
 if context.is_offline_mode():
     run_migrations_offline()
+elif config.attributes.get("connection") is not None:
+    # Keep the caller's verified connection and transaction for local upgrades.
+    do_run_migrations(config.attributes["connection"])
 else:
     run_migrations_online()

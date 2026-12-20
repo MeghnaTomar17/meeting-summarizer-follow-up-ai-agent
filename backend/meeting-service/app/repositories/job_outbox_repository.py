@@ -81,7 +81,14 @@ class JobOutboxRepository:
                     JobOutboxEvent.locked_until <= now,
                 ),
             )
-            .order_by(JobOutboxEvent.created_at.asc(), JobOutboxEvent.id.asc())
+            # A submission creates both events at the same transaction time.
+            # Send indexing first so its short-lived signature need not wait
+            # behind five sequential generations on a single consumer.
+            .order_by(
+                JobOutboxEvent.created_at.asc(),
+                (JobOutboxEvent.event_type == TRANSCRIPT_INDEXING_EVENT_TYPE).desc(),
+                JobOutboxEvent.id.asc(),
+            )
             .limit(1)
             .with_for_update(skip_locked=True)
         )

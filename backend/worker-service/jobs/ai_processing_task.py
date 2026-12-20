@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -17,12 +17,9 @@ from shared.schemas.ai_job_envelope import (
 from shared.security.background_job_authorization import verify_job_authorization
 from shared.security.execution_context import TrustedExecutionContext
 from worker_queue.celery_app import celery_app
-from shared.jobs.lifecycle import (
-    FailureCategory,
-    JobStatus,
-    JobTargetRejectedError,
-    LifecycleIdentityError,
-)
+
+if TYPE_CHECKING:
+    from shared.jobs.lifecycle import FailureCategory
 
 logger = logging.getLogger("worker.ai_processing")
 
@@ -169,6 +166,11 @@ def execute_job_envelope(payload: object) -> dict[str, str]:
 
 
 async def _execute_with_lifecycle(runtime, envelope, job, owner_id) -> dict[str, str]:
+    # Registering a Celery task should not load the persistence layer.
+    from shared.jobs.lifecycle import (
+        FailureCategory, JobStatus, JobTargetRejectedError, LifecycleIdentityError,
+    )
+
     lifecycle = runtime.lifecycle
     # The wire envelope carries plain operation strings (QueueOperation
     # literals); accept enum members too for in-process callers.
@@ -276,6 +278,8 @@ def _is_transient_processing_failure(result: Any) -> bool:
 
 
 def _failure_category(result: Any) -> FailureCategory:
+    from shared.jobs.lifecycle import FailureCategory
+
     failure = getattr(result, "failure", None)
     code = getattr(getattr(failure, "code", None), "value", "")
     if code in {"invalid_input", "transcript_not_found", "transcript_unavailable", "execution_context_required"}:

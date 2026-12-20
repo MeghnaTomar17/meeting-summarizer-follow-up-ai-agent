@@ -1,0 +1,47 @@
+# Standalone ephemeral stores for the local synthetic browser workflow only.
+# Never merge with docker-compose.yml or reuse application credentials.
+name: mannerai-task06-disposable
+
+x-local: &local
+  profiles: [disposable]
+  pull_policy: never
+  restart: "no"
+
+services:
+  postgres:
+    <<: *local
+    image: postgres:16-alpine
+    ports: ["127.0.0.1:55436:5432"]
+    tmpfs: [/var/lib/postgresql/data]
+    environment:
+      POSTGRES_USER: task06
+      POSTGRES_DB: task06_browser
+      POSTGRES_PASSWORD: ${TASK06_PG_PASSWORD:?Dedicated temporary password required}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "task06", "-d", "task06_browser"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  redis:
+    <<: *local
+    image: redis:7-alpine
+    ports: ["127.0.0.1:56379:6379"]
+    tmpfs: [/data]
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  qdrant:
+    <<: *local
+    image: qdrant/qdrant:v1.12.5
+    ports: ["127.0.0.1:16336:6333"]
+    tmpfs: [/qdrant/storage, /qdrant/snapshots]
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333'"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

@@ -88,6 +88,66 @@ class OllamaProviderTestCase(unittest.IsolatedAsyncioTestCase):
             effective_context_limit_tokens=100,
         )
 
+    async def test_local_slot_rejects_concurrent_answer_and_releases_on_exit(self):
+        import os
+        import tempfile
+        if os.name != "nt":
+            self.skipTest("Windows launcher")
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "MANNERAI_LOCAL_GENERATION_LOCK": str(Path(folder) / "generation.lock")
+        }):
+            async with self.provider_module.local_generation_slot(False):
+                with self.assertRaises(self.provider_module.ModelProviderUnavailableError):
+                    async with self.provider_module.local_generation_slot(True):
+                        self.fail("Unexpected concurrent generation")
+            async with self.provider_module.local_generation_slot(True):
+                pass
+
+    def test_local_launcher_bounds_answer_timeout_without_changing_workers(self):
+        import os
+        if os.name != "nt":
+            self.skipTest("Windows launcher")
+        from scripts import task06
+        from collections import defaultdict
+        keys = defaultdict(lambda: "synthetic")
+        with patch.object(task06, "local_env", side_effect=lambda: {}):
+            env = task06.service_env("ai", keys)
+            self.assertEqual(env["OLLAMA_TIMEOUT_SECONDS"], "90")
+            self.assertLess(90, int(env["AI_SERVICE_TIMEOUT_SECONDS"]))
+            self.assertNotIn("OLLAMA_TIMEOUT_SECONDS", task06.service_env("celery", keys))
+
+    async def test_answer_render_context_and_sanitized_counters(self):
+        from llm.ollama_runtime import OllamaRuntime
+        import json
+        calls = []
+
+        async def handler(request):
+            payload = json.loads(request.content)
+            calls.append(payload)
+            if payload.get("_debug_render_only"):
+                return httpx.Response(200, json={"_debug_info": {"rendered_template": "private"}})
+            return httpx.Response(200, json={"model": "llama3.2:3b", "done": True,
+                "message": {"content": "private"}, "load_duration": 11000000,
+                "prompt_eval_count": 53, "eval_duration": 3000000, "eval_count": 2})
+
+        request = self.request.model_copy(update={"budget_scope": "cross_meeting_answer"})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            url = "http://ollama.test:11434"
+            runtime = OllamaRuntime(client, url, "llama3.2:3b", render_context=100)
+            await runtime.render(request)
+            provider = self.provider_module.OllamaModelProvider(
+                base_url=url, model="llama3.2:3b", client=client, timeout_seconds=90)
+            assessment = self._verified_assessment(provider, request)
+            with patch.object(provider._budget_service, "require_verified_fit", return_value=assessment):
+                with self.assertLogs("llm.ollama_client", level="INFO") as logs:
+                    await provider.generate(request)
+        self.assertEqual([p["options"]["num_ctx"] for p in calls], [100, 100])
+        self.assertEqual(calls[0]["messages"], calls[1]["messages"])
+        for metric in ("answer_load_ms=11", "answer_eval_ms=3", "answer_prompt_eval_count=53",
+                       "answer_eval_count=2", "answer_timeout_s=90", "answer_slot_ms="):
+            self.assertIn(metric, str(logs.output))
+        self.assertNotIn("private", str(logs.output))
+
     async def test_chat_request_preserves_messages_schema_and_enforced_limits(self) -> None:
         captured = []
 
@@ -522,7 +582,9 @@ class OllamaProviderTestCase(unittest.IsolatedAsyncioTestCase):
 
         for agent_class, expected_scope in cases:
             with self.subTest(agent=agent_class.__name__):
-                result = agent_class(object()).output_model(insights=[]) if agent_class is InsightAgent else None
+                result = None
+                if agent_class in (InsightAgent, DecisionAgent):
+                    result = agent_class(object()).output_model(**{expected_scope + "s": []})
                 generated = AsyncMock(return_value=result)
                 with patch("agents.base.generate_structured_output", generated):
                     await agent_class(object()).execute(agent_input)
