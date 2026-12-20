@@ -75,12 +75,28 @@ def get_outbox_publication_port(
         ) from None
 
 
+# Fixed prompt cost of the answer request (instructions, schema, question, framing) and the
+# output reserve from llm/budget_policy.py; evidence gets what is left of the real context.
+_ANSWER_FIXED_TOKENS = 1500
+_ANSWER_OUTPUT_RESERVE = 2048
+
+
+def answer_evidence_budget(settings: AISettings) -> int:
+    available = (
+        settings.ai_context_tokens - _ANSWER_OUTPUT_RESERVE
+        - settings.ai_budget_safety_margin_tokens - _ANSWER_FIXED_TOKENS
+    )
+    return max(800, available)
+
+
 async def get_answer_service(
     settings: AISettings = Depends(get_settings),
 ) -> AsyncIterator[CrossMeetingAnswerService]:
     provider = create_model_provider(settings)
     try:
-        yield CrossMeetingAnswerService(provider)
+        yield CrossMeetingAnswerService(
+            provider, evidence_budget_tokens=answer_evidence_budget(settings)
+        )
     finally:
         await provider.aclose()
 

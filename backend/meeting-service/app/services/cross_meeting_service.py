@@ -38,6 +38,7 @@ class CrossMeetingService:
             "until": query.until,
             "page": query.page,
             "page_size": query.page_size,
+            "meeting_id": query.meeting_id,
         }
         meetings, meeting_total = await self._repository.list_meetings(owner_id, **common)
         tasks, task_total = await self._repository.list_tasks(
@@ -45,7 +46,10 @@ class CrossMeetingService:
             **common,
             task_filter=query.task_filter,
             as_of=self._clock(),
+            due_on=query.due_on,
+            unassigned_only=query.unassigned_only,
         )
+        participant_names, meeting_zones = await self._repository.task_context(owner_id, tasks)
         decisions, decision_total = await self._repository.list_decisions(owner_id, **common)
         insights, insight_total = await self._repository.list_insights(owner_id, **common)
 
@@ -54,6 +58,7 @@ class CrossMeetingService:
                 [CrossMeetingRecord(
                     id=row.id, title=row.title, description=row.description,
                     scheduled_at=row.scheduled_at, created_at=row.created_at,
+                    timezone_name=row.timezone_name,
                 ) for row in meetings],
                 page=query.page, page_size=query.page_size, total=meeting_total,
             ),
@@ -62,6 +67,8 @@ class CrossMeetingService:
                     id=row.id, meeting_id=row.meeting_id, title=row.title,
                     description=row.description, status=row.status,
                     due_at=row.due_at, created_at=row.created_at,
+                    **self._assignee(row, participant_names),
+                    meeting_timezone=meeting_zones.get(row.meeting_id),
                 ) for row in tasks],
                 page=query.page, page_size=query.page_size, total=task_total,
             ),
@@ -82,6 +89,17 @@ class CrossMeetingService:
                 page=query.page, page_size=query.page_size, total=insight_total,
             ),
         )
+
+
+    @staticmethod
+    def _assignee(task, participant_names: dict) -> dict:
+        """Owner-chosen participant first, then the AI's unverified suggestion."""
+        chosen = participant_names.get(task.assignee_participant_id)
+        if chosen:
+            return {"assignee_name": chosen, "assignee_source": "owner"}
+        if task.suggested_assignee_name:
+            return {"assignee_name": task.suggested_assignee_name, "assignee_source": "ai_suggestion"}
+        return {"assignee_name": None, "assignee_source": None}
 
 
 __all__ = ["CrossMeetingService"]

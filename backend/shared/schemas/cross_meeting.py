@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -29,6 +30,12 @@ class CrossMeetingDataQuery(BaseModel):
     since: datetime | None = None
     until: datetime | None = None
     task_filter: StructuredTaskFilter = StructuredTaskFilter.ALL
+    # Exactly one owned meeting. Enforced in every query below, never by the UI.
+    meeting_id: UUID | None = None
+    # Tasks whose deadline falls on this calendar day in their own meeting's timezone.
+    due_on: date | None = None
+    # Tasks with no owner-chosen, member or AI-suggested assignee.
+    unassigned_only: bool = False
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE)
 
@@ -52,6 +59,7 @@ class CrossMeetingRecord(BaseModel):
     description: str | None
     scheduled_at: datetime | None
     created_at: datetime
+    timezone_name: str | None = None
 
 
 class CrossMeetingTaskRecord(BaseModel):
@@ -62,6 +70,11 @@ class CrossMeetingTaskRecord(BaseModel):
     status: TaskStatus
     due_at: datetime | None
     created_at: datetime
+    # Who the task is for, and whether the owner chose that person or it is only the
+    # AI's unverified suggestion. Both come from the canonical task record.
+    assignee_name: str | None = None
+    assignee_source: Literal["owner", "ai_suggestion"] | None = None
+    meeting_timezone: str | None = None
 
 
 class CrossMeetingDecisionRecord(BaseModel):
@@ -115,6 +128,8 @@ class CrossMeetingQuestionRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     top_k: int = Field(default=10, ge=1, le=50)
     structured: CrossMeetingDataQuery = Field(default_factory=CrossMeetingDataQuery)
+    # Restrict the answer to exactly one of the caller's meetings (Ask AI in a meeting).
+    meeting_id: UUID | None = None
 
     @field_validator("question")
     @classmethod
@@ -167,6 +182,11 @@ class CrossMeetingAnswerGenerationRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     evidence: CrossMeetingEvidenceBundle
     task_filter: StructuredTaskFilter = StructuredTaskFilter.ALL
+    # Gateway-resolved, typed filters that shaped the structured page, so the answer
+    # can state exact coverage. ``scope_meeting_id`` re-checks scope inside the AI service.
+    due_on: date | None = None
+    unassigned_only: bool = False
+    scope_meeting_id: UUID | None = None
 
     @field_validator("question")
     @classmethod

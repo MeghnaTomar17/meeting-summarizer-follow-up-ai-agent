@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import Date, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.database.models.decision import Decision
 from shared.database.models.meeting import Meeting
 from shared.database.models.meeting_insight import MeetingInsight
+from shared.database.models.meeting_participant import MeetingParticipant
 from shared.database.models.task import Task, TaskStatus
 from shared.schemas.cross_meeting import StructuredTaskFilter
 
@@ -24,19 +25,33 @@ class CrossMeetingRepository:
 
     async def list_meetings(
         self, owner_id: UUID, *, since: datetime | None, until: datetime | None,
-        page: int, page_size: int,
+        page: int, page_size: int, meeting_id: UUID | None = None,
     ) -> tuple[list[Meeting], int]:
         return await self._list_page(
             Meeting, owner_id, timestamp=Meeting.scheduled_at,
             since=since, until=until, page=page, page_size=page_size,
+            meeting_id=meeting_id,
         )
 
     async def list_tasks(
         self, owner_id: UUID, *, since: datetime | None, until: datetime | None,
         task_filter: StructuredTaskFilter, as_of: datetime,
-        page: int, page_size: int,
+        page: int, page_size: int, meeting_id: UUID | None = None,
+        due_on: date | None = None, unassigned_only: bool = False,
     ) -> tuple[list[Task], int]:
         filters: list[Any] = []
+        if due_on is not None:
+            # The calendar day in each task's own meeting timezone (UTC if none is set).
+            local_day = cast(
+                func.timezone(func.coalesce(Meeting.timezone_name, "UTC"), Task.due_at), Date
+            )
+            filters.extend((Task.due_at.is_not(None), local_day == due_on))
+        if unassigned_only:
+            filters.extend((
+                Task.assignee_id.is_(None),
+                Task.assignee_participant_id.is_(None),
+                Task.suggested_assignee_name.is_(None),
+            ))
         if task_filter == StructuredTaskFilter.UNRESOLVED:
             filters.append(Task.status.in_((TaskStatus.OPEN, TaskStatus.IN_PROGRESS)))
         elif task_filter == StructuredTaskFilter.OVERDUE:
@@ -47,26 +62,50 @@ class CrossMeetingRepository:
             ))
         return await self._list_page(
             Task, owner_id, timestamp=Task.created_at, since=since, until=until,
-            page=page, page_size=page_size, filters=filters,
+            page=page, page_size=page_size, filters=filters, meeting_id=meeting_id,
         )
 
     async def list_decisions(
         self, owner_id: UUID, *, since: datetime | None, until: datetime | None,
-        page: int, page_size: int,
+        page: int, page_size: int, meeting_id: UUID | None = None,
     ) -> tuple[list[Decision], int]:
         return await self._list_page(
             Decision, owner_id, timestamp=Decision.created_at, since=since,
-            until=until, page=page, page_size=page_size,
+            until=until, page=page, page_size=page_size, meeting_id=meeting_id,
         )
 
     async def list_insights(
         self, owner_id: UUID, *, since: datetime | None, until: datetime | None,
-        page: int, page_size: int,
+        page: int, page_size: int, meeting_id: UUID | None = None,
     ) -> tuple[list[MeetingInsight], int]:
         return await self._list_page(
             MeetingInsight, owner_id, timestamp=MeetingInsight.created_at,
             since=since, until=until, page=page, page_size=page_size,
+            meeting_id=meeting_id,
         )
+
+    async def task_context(
+        self, owner_id: UUID, tasks: list[Task]
+    ) -> tuple[dict[UUID, str], dict[UUID, str | None]]:
+        """Participant names and meeting timezones for one page of owner-scoped tasks."""
+        participant_ids = {t.assignee_participant_id for t in tasks if t.assignee_participant_id}
+        meeting_ids = {t.meeting_id for t in tasks}
+        names: dict[UUID, str] = {}
+        zones: dict[UUID, str | None] = {}
+        if participant_ids:
+            result = await self._session.execute(
+                select(MeetingParticipant.id, MeetingParticipant.display_name)
+                .join(Meeting, Meeting.id == MeetingParticipant.meeting_id)
+                .where(MeetingParticipant.id.in_(participant_ids), Meeting.created_by == owner_id)
+            )
+            names = {row[0]: row[1] for row in result.all()}
+        if meeting_ids:
+            result = await self._session.execute(
+                select(Meeting.id, Meeting.timezone_name)
+                .where(Meeting.id.in_(meeting_ids), Meeting.created_by == owner_id)
+            )
+            zones = {row[0]: row[1] for row in result.all()}
+        return names, zones
 
     async def _list_page(
         self,
@@ -79,9 +118,12 @@ class CrossMeetingRepository:
         page: int,
         page_size: int,
         filters: list[Any] | None = None,
+        meeting_id: UUID | None = None,
     ) -> tuple[list[Any], int]:
         """Use one parent join and distinct IDs to keep evidence rows unique."""
         predicates = [Meeting.created_by == owner_id, Meeting.deleted_at.is_(None)]
+        if meeting_id is not None:
+            predicates.append(Meeting.id == meeting_id)
         if model is not Meeting:
             predicates.append(model.meeting_id == Meeting.id)
         if since is not None:

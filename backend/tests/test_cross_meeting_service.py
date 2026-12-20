@@ -37,14 +37,15 @@ class CrossMeetingServiceTests(unittest.TestCase):
         meeting_id, task_id, decision_id, insight_id = (uuid.uuid4() for _ in range(4))
         repository = SimpleNamespace(
             list_meetings=AsyncMock(return_value=([
-                SimpleNamespace(id=meeting_id, title="Project Atlas", description="Launch", scheduled_at=now, created_at=now, organization_id=uuid.uuid4(), created_by=uuid.uuid4())
+                SimpleNamespace(id=meeting_id, title="Project Atlas", description="Launch", scheduled_at=now, created_at=now, timezone_name=None, organization_id=uuid.uuid4(), created_by=uuid.uuid4())
             ], 1)),
             list_tasks=AsyncMock(return_value=([
-                SimpleNamespace(id=task_id, meeting_id=meeting_id, title="Review", description=None, status="in_progress", due_at=now, created_at=now, assignee_id=uuid.uuid4())
+                SimpleNamespace(id=task_id, meeting_id=meeting_id, title="Review", description=None, status="in_progress", due_at=now, created_at=now, assignee_id=uuid.uuid4(), assignee_participant_id=None, suggested_assignee_name=None)
             ], 1)),
             list_decisions=AsyncMock(return_value=([
                 SimpleNamespace(id=decision_id, meeting_id=meeting_id, statement="Proceed", context=None, participants=[], created_at=now)
             ], 1)),
+            task_context=AsyncMock(return_value=({}, {})),
             list_insights=AsyncMock(return_value=([
                 SimpleNamespace(id=insight_id, meeting_id=meeting_id, category="risk", title="Delay", description="Vendor review is late", created_at=now)
             ], 1)),
@@ -65,11 +66,11 @@ class CrossMeetingServiceTests(unittest.TestCase):
         self.assertEqual(result.tasks.pagination.page, 2)
         self.assertEqual(result.tasks.pagination.total, 1)
         repository.list_meetings.assert_awaited_once_with(
-            owner_id, since=now, until=None, page=2, page_size=5
+            owner_id, since=now, until=None, page=2, page_size=5, meeting_id=None
         )
         repository.list_tasks.assert_awaited_once_with(
-            owner_id, since=now, until=None, page=2, page_size=5,
-            task_filter=StructuredTaskFilter.OVERDUE, as_of=now,
+            owner_id, since=now, until=None, page=2, page_size=5, meeting_id=None,
+            task_filter=StructuredTaskFilter.OVERDUE, as_of=now, due_on=None, unassigned_only=False,
         )
         self.assertNotIn("assignee_id", result.tasks.items[0].model_dump())
 

@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator
 
 from app.contracts import ModelRequest
+from shared.utils.deadlines import format_deadline
 from shared.schemas.cross_meeting import CrossMeetingEvidenceBundle
 from llm.provider import ModelProvider
 
@@ -145,18 +146,26 @@ def compound_selection(question: str, evidence: CrossMeetingEvidenceBundle) -> P
     rows = []
     meetings = {}
 
-    def add(kind, identifier, meeting, text):
+    speakers = {}
+
+    def add(kind, identifier, meeting, text, speaker=None):
         if not text or not text.strip() or text.rstrip().endswith("?"):
             return
         key = f"S{len(rows) + 1}"
         passages[key] = (str(identifier), text.strip())
+        if speaker:
+            speakers[key] = speaker
         rows.append([key, meetings.setdefault(meeting, len(meetings) + 1), kind, text.strip()])
 
     for chunk in evidence.semantic.results:
         # The index joins complete transcript turns with newlines. Keep qualifiers
-        # and negations together instead of letting the model rewrite them.
-        for line in chunk.text.splitlines():
-            add("transcript", chunk.chunk_id, chunk.meeting_id, line)
+        # and negations together instead of letting the model rewrite them. When the
+        # lines map one-to-one onto the chunk's source segments, each keeps its speaker.
+        lines = chunk.text.splitlines()
+        aligned = len(lines) == len(chunk.source_segments)
+        for index, line in enumerate(lines):
+            add("transcript", chunk.chunk_id, chunk.meeting_id, line,
+                chunk.source_segments[index].speaker if aligned else None)
     data = evidence.structured
     for item in data.decisions.items:
         add("decision", item.id, item.meeting_id, item.statement + (" " + item.context if item.context else ""))
@@ -178,7 +187,12 @@ def compound_selection(question: str, evidence: CrossMeetingEvidenceBundle) -> P
         for name, keys in candidates.items()
     }
     schema = create_model("PassageChoices", __config__=ConfigDict(extra="forbid", strict=True), **fields)
-    payload = {"columns": ["key", "meeting", "type", "passage"], "sources": [row for row in rows if row[0] in eligible],
+    # The model sees who said each turn; the quoted passage itself stays verbatim.
+    labelled = [
+        [row[0], row[1], row[2], f"{speakers[row[0]]}: {row[3]}" if row[0] in speakers else row[3]]
+        for row in rows if row[0] in eligible
+    ]
+    payload = {"columns": ["key", "meeting", "type", "passage"], "sources": labelled,
                "meeting_titles": {meetings[m.id]: m.title for m in data.meetings.items if m.id in meetings},
                "questions": questions, "candidates": candidates}
     return PassageSelection(
@@ -211,6 +225,9 @@ class CrossMeetingAnswerAgent:
             page = getattr(structured, kind)
             for record in page.items:
                 values = record.model_dump(mode="json", exclude_none=True)
+                if kind == "tasks" and getattr(record, "due_at", None) is not None:
+                    # The model reads the deadline as the meeting stated it, not as a UTC instant.
+                    values["due_local"] = format_deadline(record.due_at, getattr(record, "meeting_timezone", None))
                 identifier = values.pop("id")
                 meeting = group(values.pop("meeting_id", identifier))
                 records.append({"source_type": kind[:-1], "record_id": identifier,

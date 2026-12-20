@@ -11,6 +11,7 @@ from uuid import UUID
 from agents.cross_meeting_agent import (
     CrossMeetingAnswerAgent, CrossMeetingAnswerOutput, compound_selection,
 )
+from app.evidence_engine import rank_tasks, select_evidence
 from llm.errors import MalformedModelOutputError, ModelExecutionError
 from llm.provider import ModelProvider
 from llm.structured_output import generate_structured_output
@@ -21,6 +22,10 @@ from shared.schemas.cross_meeting import (
     CrossMeetingQuestionResponse,
     StructuredTaskFilter,
 )
+from shared.utils.deadlines import format_deadline
+from shared.utils.question_analysis import (
+    COMPARE, COUNT, DEADLINE, LIST, OWNER, UNASSIGNED, analyze_question,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -30,9 +35,18 @@ logger = logging.getLogger(__name__)
 _MONEY = re.compile(r"[$£€¥₹]\s*\d+(?:[.,]\d+)*")
 
 
+# A single task answers an owner/deadline question deterministically only when it is a
+# clear, unambiguous match; otherwise the engine-selected evidence goes to the model.
+_FACT_MIN_COVERAGE = 0.6
+_FACT_MIN_SCORE = 0.55
+_FACT_MIN_MARGIN = 0.15
+_MAX_LISTED_TASKS = 40
+
+
 class CrossMeetingAnswerService:
-    def __init__(self, provider: ModelProvider) -> None:
+    def __init__(self, provider: ModelProvider, *, evidence_budget_tokens: int = 3500) -> None:
         self._provider = provider
+        self._evidence_budget_tokens = evidence_budget_tokens
 
     async def answer(self, request: CrossMeetingAnswerGenerationRequest) -> CrossMeetingQuestionResponse:
         evidence = request.evidence
@@ -76,6 +90,12 @@ class CrossMeetingAnswerService:
             )
 
         logger.info("answer_records=%d answer_chunks=%d", len(evidence_by_id), len(evidence.semantic.results))
+        trusted_now = datetime.now(timezone.utc)
+        analysis = analyze_question(request.question, today=trusted_now.date())
+        self._require_scope(request, evidence_by_id)
+        aggregate = self._aggregate_answer(request, analysis, evidence_by_id)
+        if aggregate is not None:
+            return aggregate
         if not evidence_by_id:
             logger.info("answer_missing_evidence")
             return CrossMeetingQuestionResponse(
@@ -84,7 +104,9 @@ class CrossMeetingAnswerService:
                 citations=[],
             )
 
-        trusted_now = datetime.now(timezone.utc)
+        fact = self._task_fact_answer(request, analysis, evidence_by_id)
+        if fact is not None:
+            return fact
         question_text = request.question.casefold()
         task_question = any(word in question_text for word in ("task", "action item", "deadline"))
         unresolved_question = task_question and any(
@@ -182,12 +204,34 @@ class CrossMeetingAnswerService:
                     answer=" ".join(lines), insufficient_evidence=not selected, evidence_ids=list(selected)
                 )
             else:
+                model_evidence, allowed_ids = evidence, tuple(evidence_by_id)
+                if not (overdue_question or unresolved_question or recurrence_question) \
+                        and request.task_filter == StructuredTaskFilter.ALL:
+                    focus = select_evidence(
+                        request.question, evidence,
+                        budget_tokens=self._evidence_budget_tokens, analysis=analysis,
+                    )
+                    logger.info(
+                        "answer_selection candidates=%d selected=%d omitted=%d est_tokens=%d top_score=%.2f",
+                        focus.candidates, focus.selected, focus.omitted,
+                        focus.estimated_tokens, focus.top_score,
+                    )
+                    if not focus.relevant:
+                        logger.info("answer_application_abstention")
+                        return CrossMeetingQuestionResponse(
+                            answer="There is insufficient relevant evidence to answer this question.",
+                            insufficient_evidence=True,
+                            citations=[],
+                        )
+                    model_evidence = focus.bundle
+                    allowed_ids = tuple(self._evidence_ids(focus.bundle))
                 model_request = CrossMeetingAnswerAgent.build_question_request(
-                    request.question, evidence, now=trusted_now.isoformat(), task_filter=request.task_filter.value,
+                    request.question, model_evidence, now=trusted_now.isoformat(),
+                    task_filter=request.task_filter.value,
                 )
                 generated = await generate_structured_output(
                     self._provider, model_request, CrossMeetingAnswerOutput,
-                    budget_scope="cross_meeting_answer", citation_ids=tuple(evidence_by_id),
+                    budget_scope="cross_meeting_answer", citation_ids=allowed_ids,
                 )
         except MalformedModelOutputError as exc:
             if selection and any(i["error_type"] == "literal_error" for i in exc.validation_issues):
@@ -286,6 +330,98 @@ class CrossMeetingAnswerService:
             answer=generated.answer.strip(),
             insufficient_evidence=generated.insufficient_evidence,
             citations=citations,
+        )
+
+
+    # ---- deterministic, exact-data helpers -------------------------------------
+    @staticmethod
+    def _evidence_ids(bundle) -> list[str]:
+        structured = bundle.structured
+        ids = [str(item.id) for page in (structured.meetings, structured.tasks, structured.decisions,
+                                         structured.insights) for item in page.items]
+        return ids + [str(chunk.chunk_id) for chunk in bundle.semantic.results]
+
+    @staticmethod
+    def _require_scope(request, evidence_by_id) -> None:
+        """Fail closed if any evidence lies outside the one meeting the caller scoped to."""
+        scope = request.scope_meeting_id
+        if scope is None:
+            return
+        if any(citation.meeting_id != scope for citation in evidence_by_id.values()):
+            logger.warning("answer_scope_violation")
+            raise MalformedModelOutputError()
+
+    @staticmethod
+    def _assignee_label(task) -> str:
+        if not task.assignee_name:
+            return "no assignee recorded"
+        if task.assignee_source == "owner":
+            return f"assigned to {task.assignee_name}"
+        return f"{task.assignee_name} (AI-suggested, unconfirmed)"
+
+    @staticmethod
+    def _due_label(task) -> str:
+        return "due " + format_deadline(task.due_at, task.meeting_timezone) if task.due_at else "no deadline recorded"
+
+    def _aggregate_answer(self, request, analysis, evidence_by_id):
+        """List/count tasks exhaustively from the authorized database page, never from top-k."""
+        if request.due_on is None and not request.unassigned_only:
+            return None
+        structured = request.evidence.structured
+        tasks = list(structured.tasks.items)
+        total = structured.tasks.pagination.total
+        criteria = []
+        if request.due_on is not None:
+            criteria.append(f"due on {request.due_on.day} {request.due_on:%b %Y}")
+        if request.unassigned_only:
+            criteria.append("with no assignee")
+        phrase = " and ".join(criteria)
+        if total == 0:
+            logger.info("answer_aggregate tasks=0")
+            return CrossMeetingQuestionResponse(
+                answer=f"No tasks {phrase} were found in your meetings.",
+                insufficient_evidence=False, citations=[],
+            )
+        titles = {str(m.id): m.title for m in structured.meetings.items}
+        shown = tasks[:_MAX_LISTED_TASKS]
+        citations, lines = [], []
+        for number, task in enumerate(shown, 1):
+            citations.append(evidence_by_id[str(task.id)])
+            status = "" if task.status.value in {"open", "in_progress"} else f" [{task.status.value}]"
+            meeting = titles.get(str(task.meeting_id), "another meeting")
+            lines.append(f"{number}. {task.title} ({meeting}): {self._assignee_label(task)}; {self._due_label(task)}{status} [{number}]")
+        lead = f"{total} task{'s' if total != 1 else ''} {phrase}"
+        if COUNT in analysis.intents and total == len(shown):
+            lead = f"There {'are' if total != 1 else 'is'} {lead}"
+        answer = lead + ":\n" + "\n".join(lines)
+        if total > len(shown):
+            answer += f"\nShowing {len(shown)} of {total} matching tasks; the list is partial."
+        logger.info("answer_aggregate tasks=%d shown=%d", total, len(shown))
+        return CrossMeetingQuestionResponse(answer=answer, insufficient_evidence=False, citations=citations)
+
+    def _task_fact_answer(self, request, analysis, evidence_by_id):
+        """Owner/deadline of one clearly matching task, straight from its canonical record."""
+        asked = analysis.intents & {OWNER, DEADLINE}
+        if not asked or analysis.intents & {LIST, COUNT, COMPARE, UNASSIGNED}:
+            return None
+        if not request.evidence.structured.tasks.items or not analysis.terms:
+            return None
+        ranked = rank_tasks(request.evidence, analysis)
+        task, score, coverage = ranked[0]
+        runner_up = ranked[1][1] if len(ranked) > 1 else 0.0
+        if coverage < _FACT_MIN_COVERAGE or score < _FACT_MIN_SCORE or score - runner_up < _FACT_MIN_MARGIN:
+            return None
+        parts = []
+        if OWNER in asked:
+            parts.append(self._assignee_label(task))
+        if DEADLINE in asked:
+            parts.append(self._due_label(task))
+        status = "" if task.status.value in {"open", "in_progress"} else f" (status: {task.status.value})"
+        logger.info("answer_task_fact score=%.2f coverage=%.2f", score, coverage)
+        return CrossMeetingQuestionResponse(
+            answer=f"“{task.title}”: " + "; ".join(parts) + status + ".",
+            insufficient_evidence=False,
+            citations=[evidence_by_id[str(task.id)]],
         )
 
 

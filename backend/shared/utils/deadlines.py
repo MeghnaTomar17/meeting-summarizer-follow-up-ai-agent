@@ -96,6 +96,19 @@ def is_date_only(due_at: datetime) -> bool:
     return due_at.microsecond == DATE_ONLY_MICROSECOND
 
 
+def format_deadline(due_at: datetime, timezone_name: str | None) -> str:
+    """Plain-text deadline in the meeting's zone; date-only is never shown as a time."""
+    try:
+        zone = ZoneInfo(timezone_name) if timezone_name else timezone.utc
+    except (ZoneInfoNotFoundError, ValueError):
+        zone = timezone.utc
+    local = due_at.astimezone(zone)
+    day = f"{local.day} {local:%b %Y}"
+    if is_date_only(due_at):
+        return f"{day} (date only)"
+    return f"{day}, {local:%H:%M} {local.tzname() or ''}".rstrip()
+
+
 def normalize_for_grounding(value: str) -> str:
     """Lowercase alphanumeric words so quoted text can be matched to the source."""
     return " ".join(_NON_ALNUM.sub(" ", value.lower()).split())
@@ -259,6 +272,7 @@ __all__ = [
     "MAX_YEARLESS_LOOKAHEAD_DAYS",
     "ResolvedDeadline",
     "deadline_instant",
+    "format_deadline",
     "is_date_only",
     "is_grounded",
     "normalize_for_grounding",
