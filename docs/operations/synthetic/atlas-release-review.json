@@ -1,0 +1,120 @@
+{
+ "language": "en",
+ "segments": [
+  {
+   "index": 0,
+   "speaker": "Aarav",
+   "text": "Welcome everyone. Today we review release readiness for Project Atlas version 2.4."
+  },
+  {
+   "index": 1,
+   "speaker": "Priya",
+   "text": "Two payment reconciliation tests are failing in the integration suite."
+  },
+  {
+   "index": 2,
+   "speaker": "Rohan",
+   "text": "Can you explain what is failing?"
+  },
+  {
+   "index": 3,
+   "speaker": "Priya",
+   "text": "One is related to transaction isolation. The other occurs when the external payment provider sends duplicate webhook events. We currently process the same event twice under certain concurrent conditions."
+  },
+  {
+   "index": 4,
+   "speaker": "Aarav",
+   "text": "That is a release blocker. Priya, please implement idempotency protection and fix both integration tests by December 22, 5 PM."
+  },
+  {
+   "index": 5,
+   "speaker": "Priya",
+   "text": "Confirmed. I will also add regression tests for duplicate and out-of-order webhook delivery."
+  },
+  {
+   "index": 6,
+   "speaker": "Neha",
+   "text": "Accessibility has three open fixes: color contrast, keyboard focus order and screen reader labels. I will finish them by December 22 and QA can verify the next morning."
+  },
+  {
+   "index": 7,
+   "speaker": "Karan",
+   "text": "I will complete the backup restoration drill by December 23 at noon. I also set the Redis memory alert at 80 percent. Redis clustering is deferred to January."
+  },
+  {
+   "index": 8,
+   "speaker": "Rohan",
+   "text": "QA status: 186 test cases, 174 passed, 8 failed and 4 blocked."
+  },
+  {
+   "index": 9,
+   "speaker": "Rohan",
+   "text": "The refresh token and session expiration behavior needs investigation."
+  },
+  {
+   "index": 10,
+   "speaker": "Aarav",
+   "text": "Priya, please investigate the refresh token and session expiration issue by December 21, 6 PM."
+  },
+  {
+   "index": 11,
+   "speaker": "Rohan",
+   "text": "I will run the full regression on December 23 at 9 AM. Staging must be available by 8:30 AM."
+  },
+  {
+   "index": 12,
+   "speaker": "Karan",
+   "text": "I will prepare the release candidate on December 22 and handle the staging deployment."
+  },
+  {
+   "index": 13,
+   "speaker": "Rohan",
+   "text": "We should add a cross-organization CSV export isolation test to the QA plan."
+  },
+  {
+   "index": 14,
+   "speaker": "Aarav",
+   "text": "Agreed. PDF export is excluded from version 2.4 and moves to the January backlog. CSV export stays."
+  },
+  {
+   "index": 15,
+   "speaker": "Karan",
+   "text": "Rollout plan: ten percent first, monitor for thirty minutes, then fifty percent, then full release."
+  },
+  {
+   "index": 16,
+   "speaker": "Aarav",
+   "text": "Rollback if the error rate exceeds two percent or the payment failure rate increases significantly."
+  },
+  {
+   "index": 17,
+   "speaker": "Karan",
+   "text": "I will propose the payment failure threshold by December 22. The final threshold is not decided yet."
+  },
+  {
+   "index": 18,
+   "speaker": "Neha",
+   "text": "I will write the release notes by December 23."
+  },
+  {
+   "index": 19,
+   "speaker": "Aarav",
+   "text": "The go or no go decision is December 23 at 5 PM. The release is planned for December 24 only if there are zero unresolved critical defects, the restoration succeeds, and QA approves."
+  },
+  {
+   "index": 20,
+   "speaker": "Aarav",
+   "text": "I give final approval. Karan deploys. Rohan owns the acceptance checklist."
+  },
+  {
+   "index": 21,
+   "speaker": "Neha",
+   "text": "The API documentation for the notification preference endpoints is outdated. Nobody is assigned to update it."
+  },
+  {
+   "index": 22,
+   "speaker": "Aarav",
+   "text": "Understood. Let us close the meeting."
+  }
+ ]
+}

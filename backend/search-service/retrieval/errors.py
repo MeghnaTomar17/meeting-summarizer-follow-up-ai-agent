@@ -12,4 +12,14 @@ class SemanticSearchUnavailableError(ServiceUnavailableError):
         super().__init__("Semantic search is temporarily unavailable.")
 
 
-__all__ = ["SemanticSearchUnavailableError"]
+class IndexingAuthorizationWindowError(ServiceUnavailableError):
+    """Embedding would outlive the signed job authorization; stopped before any write."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Transcript indexing did not finish inside its authorization window.",
+            code="INDEX_AUTHORIZATION_WINDOW",
+        )
+
+
+__all__ = ["IndexingAuthorizationWindowError", "SemanticSearchUnavailableError"]

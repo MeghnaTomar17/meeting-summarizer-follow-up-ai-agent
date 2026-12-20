@@ -1,0 +1,70 @@
+{
+ "language": "en",
+ "segments": [
+  {
+   "index": 0,
+   "speaker": "Rahul",
+   "text": "Welcome. Today we review cloud infrastructure cost optimization."
+  },
+  {
+   "index": 1,
+   "speaker": "Rahul",
+   "text": "Monthly cost rose from INR 80,000 to INR 112,000. Compute is about 55 percent of the bill."
+  },
+  {
+   "index": 2,
+   "speaker": "Rahul",
+   "text": "Our target is a 20 percent cost reduction by the end of January without increasing the production error rate. At an unchanged baseline the projected cost is INR 89,600."
+  },
+  {
+   "index": 3,
+   "speaker": "Dev",
+   "text": "I will implement automatic shutdown for development environments from 9 PM to 8 AM by December 23, with a manual override for overnight tests. Production and staging are excluded."
+  },
+  {
+   "index": 4,
+   "speaker": "Ananya",
+   "text": "I will write the storage lifecycle policy by December 24. We propose 30 days for application logs and 180 days for security audit logs, subject to compliance."
+  },
+  {
+   "index": 5,
+   "speaker": "Rahul",
+   "text": "No deletion happens until the policy is approved."
+  },
+  {
+   "index": 6,
+   "speaker": "Dev",
+   "text": "I will run load tests in development by December 26 measuring CPU, memory, latency and queue throughput."
+  },
+  {
+   "index": 7,
+   "speaker": "Rahul",
+   "text": "No production instance resizing before those benchmarks are done."
+  },
+  {
+   "index": 8,
+   "speaker": "Sneha",
+   "text": "Reserved instances are deferred because the forecast is unreliable. A database migration is excluded from this plan."
+  },
+  {
+   "index": 9,
+   "speaker": "Ananya",
+   "text": "I will build the cost monitoring dashboard by December 27."
+  },
+  {
+   "index": 10,
+   "speaker": "Sneha",
+   "text": "I will define the performance alert thresholds by December 23."
+  },
+  {
+   "index": 11,
+   "speaker": "Rahul",
+   "text": "Reviewing unused third party subscriptions has no owner. Nobody is assigned to it."
+  },
+  {
+   "index": 12,
+   "speaker": "Rahul",
+   "text": "The next review is December 28 at 3 PM."
+  }
+ ]
+}

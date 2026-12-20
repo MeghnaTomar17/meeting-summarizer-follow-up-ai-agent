@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 import logging
 from uuid import UUID
@@ -12,7 +13,7 @@ from chunking.transcript_chunker import TranscriptChunker
 from embeddings.contracts import EmbeddingModelIdentity
 from embeddings.service import EmbeddingService
 from indexing.pipeline import TranscriptIndexingPipeline
-from retrieval.errors import SemanticSearchUnavailableError
+from retrieval.errors import IndexingAuthorizationWindowError, SemanticSearchUnavailableError
 from shared.exceptions.common import ValidationError
 from shared.schemas.transcript_indexing import (
     TranscriptIndexSource,
@@ -53,6 +54,7 @@ class TranscriptIndexingService:
         meeting_id: UUID,
         owner_id: UUID,
         source_eligibility_check: Callable[[], Awaitable[bool]] | None = None,
+        embedding_deadline_seconds: float | None = None,
     ) -> TranscriptIndexingResult:
         """Validate source identity, prepare all vectors, then replace the transcript."""
         try:
@@ -78,8 +80,20 @@ class TranscriptIndexingService:
             except Exception:
                 raise SemanticSearchUnavailableError() from None
 
+        if embedding_deadline_seconds is not None and embedding_deadline_seconds <= 0:
+            # The signed authorization is already (nearly) spent: do not start embedding.
+            raise IndexingAuthorizationWindowError()
         try:
-            batch = await self._pipeline.prepare(source.transcript, scope=scope)
+            try:
+                # The embedding stage cannot be re-authorized mid-flight, and the post-embedding
+                # source re-check must still be authorized. Stop before the window closes instead
+                # of burning the whole HTTP budget on work that would be rejected. Nothing has
+                # been written to the vector store at this point.
+                async with asyncio.timeout(embedding_deadline_seconds):
+                    batch = await self._pipeline.prepare(source.transcript, scope=scope)
+            except TimeoutError:
+                _logger.warning("transcript_indexing_authorization_window_exceeded")
+                raise IndexingAuthorizationWindowError() from None
             if source_eligibility_check is not None:
                 try:
                     if not await source_eligibility_check():
@@ -106,7 +120,7 @@ class TranscriptIndexingService:
                         transcript_id=transcript_id,
                     )
                     raise ValidationError("Transcript is no longer an eligible source.")
-        except ValidationError:
+        except (ValidationError, IndexingAuthorizationWindowError):
             raise
         except Exception as error:
             _logger.error("transcript_indexing_failed error_type=%s", type(error).__name__)

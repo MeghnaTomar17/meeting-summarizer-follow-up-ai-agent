@@ -1,0 +1,80 @@
+{
+ "language": "en",
+ "segments": [
+  {
+   "index": 0,
+   "speaker": "Ishita",
+   "text": "Welcome. Today we plan the customer onboarding automation sprint."
+  },
+  {
+   "index": 1,
+   "speaker": "Ishita",
+   "text": "Our goal is to reduce the average onboarding time from 48 hours to 12 hours."
+  },
+  {
+   "index": 2,
+   "speaker": "Aditya",
+   "text": "Successful identity verification will approve the customer automatically. Failed or uncertain verification goes to manual review."
+  },
+  {
+   "index": 3,
+   "speaker": "Aditya",
+   "text": "I will build the verification API with duplicate request safety by December 23."
+  },
+  {
+   "index": 4,
+   "speaker": "Ishita",
+   "text": "Audit logging is mandatory for both automatic and manual decisions."
+  },
+  {
+   "index": 5,
+   "speaker": "Simran",
+   "text": "I will deliver the manual review dashboard by December 22."
+  },
+  {
+   "index": 6,
+   "speaker": "Vivek",
+   "text": "WhatsApp reminders are excluded because we have no documented consent. We will use email only."
+  },
+  {
+   "index": 7,
+   "speaker": "Simran",
+   "text": "I will prepare the email reminder templates by December 24."
+  },
+  {
+   "index": 8,
+   "speaker": "Ishita",
+   "text": "Verified document retention of 90 days is proposed but not approved."
+  },
+  {
+   "index": 9,
+   "speaker": "Vivek",
+   "text": "I will provide legal feedback on the retention period by December 26."
+  },
+  {
+   "index": 10,
+   "speaker": "Aditya",
+   "text": "I will set up monitoring for median onboarding time, verification failures and manual review volume by December 27."
+  },
+  {
+   "index": 11,
+   "speaker": "Ishita",
+   "text": "The help center update has no owner yet. Nobody is assigned to it."
+  },
+  {
+   "index": 12,
+   "speaker": "Ishita",
+   "text": "The pilot starts on December 29 with a maximum of 20 customers."
+  },
+  {
+   "index": 13,
+   "speaker": "Vivek",
+   "text": "Expanded rollout depends on compliance approval and a successful pilot."
+  },
+  {
+   "index": 14,
+   "speaker": "Ishita",
+   "text": "We will review progress on December 27 at 11 AM. Thank you all."
+  }
+ ]
+}

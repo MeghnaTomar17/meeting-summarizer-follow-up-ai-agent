@@ -284,6 +284,62 @@ describe("MeetingDetailsPage", () => {
     expect(refreshed).toHaveTextContent("Edited by you");
   });
 
+  describe("summary requests follow the durable processing status (IMP-06)", () => {
+    const status = (overrides: Record<string, unknown>) => ({ meeting_id: "meeting-1", status: null, updated_at: null, completed_at: null,
+      indexing_status: null, indexing_updated_at: null, indexing_completed_at: null, ...overrides });
+
+    it("does not request a summary that cannot exist yet, and says it is being generated", async () => {
+      vi.mocked(meetingApi.getProcessingStatus).mockResolvedValue(status({ status: "running", operation_statuses: { summary: "running" } }) as never);
+      renderPage();
+      expect(await screen.findByText(/The summary is being generated/)).toBeInTheDocument();
+      expect(meetingApi.getSummary).not.toHaveBeenCalled();
+      expect(screen.queryByText("No summary available.")).toBeNull();
+    });
+
+    it("requests the summary once, after the first status is known, when nothing is running", async () => {
+      vi.mocked(meetingApi.getSummary).mockResolvedValue({ id: "s1", meeting_id: "meeting-1", content: "Launch is on track.", key_topics: [], model_provider: null, model_name: null, version: 1, created_at: "2026-12-20T10:00:00Z" });
+      vi.mocked(meetingApi.getProcessingStatus).mockResolvedValue(status({ status: "completed", operation_statuses: { summary: "completed" } }) as never);
+      renderPage();
+      expect(await screen.findByText("Launch is on track.")).toBeInTheDocument();
+      expect(meetingApi.getSummary).toHaveBeenCalledTimes(1);
+    });
+
+    it("still shows an existing summary while a retry of another operation is running", async () => {
+      vi.mocked(meetingApi.getSummary).mockResolvedValue({ id: "s1", meeting_id: "meeting-1", content: "Existing summary.", key_topics: [], model_provider: null, model_name: null, version: 1, created_at: "2026-12-20T10:00:00Z" });
+      vi.mocked(meetingApi.getProcessingStatus).mockResolvedValue(status({ status: "running", operation_statuses: { summary: "completed", follow_ups: "running" } }) as never);
+      renderPage();
+      expect(await screen.findByText("Existing summary.")).toBeInTheDocument();
+    });
+
+    it("keeps real not-found, server and authorization errors distinct once processing is finished", async () => {
+      vi.mocked(meetingApi.getProcessingStatus).mockResolvedValue(status({ status: "completed", operation_statuses: { summary: "failed" } }) as never);
+      vi.mocked(meetingApi.getSummary).mockRejectedValueOnce(new ApiError("not found", 404));
+      const first = renderPage();
+      expect(await screen.findByText("No summary available.")).toBeInTheDocument();
+      first.unmount();
+      vi.mocked(meetingApi.getSummary).mockRejectedValueOnce(new ApiError("forbidden", 403));
+      const second = renderPage();
+      expect(await screen.findByText(/Summary couldn’t load/)).toBeInTheDocument();
+      second.unmount();
+      vi.mocked(meetingApi.getSummary).mockRejectedValueOnce(new ApiError("boom", 500));
+      renderPage();
+      expect(await screen.findByText(/Summary couldn’t load/)).toBeInTheDocument();
+    });
+
+    it("loads the summary when a running job finishes, without a stale flash in between", async () => {
+      vi.mocked(meetingApi.getProcessingStatus)
+        .mockResolvedValueOnce(status({ status: "running", operation_statuses: { summary: "running" } }) as never)
+        .mockResolvedValue(status({ status: "completed", operation_statuses: { summary: "completed" } }) as never);
+      vi.mocked(meetingApi.getSummary).mockResolvedValue({ id: "s1", meeting_id: "meeting-1", content: "Done now.", key_topics: [], model_provider: null, model_name: null, version: 1, created_at: "2026-12-20T10:00:00Z" });
+      renderPage();
+      expect(await screen.findByText(/The summary is being generated/)).toBeInTheDocument();
+      expect(meetingApi.getSummary).not.toHaveBeenCalled();
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5200)); });
+      expect(await screen.findByText("Done now.")).toBeInTheDocument();
+      expect(meetingApi.getSummary).toHaveBeenCalledTimes(1);
+    }, 15000);
+  });
+
   it("shows loading and retries section failures", async () => {
     vi.mocked(meetingApi.listTasks).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(page);
     renderPage();
@@ -323,7 +379,8 @@ describe("MeetingDetailsPage", () => {
     vi.mocked(meetingApi.getProcessingStatus).mockResolvedValue({ meeting_id: "meeting-1", status: "completed", updated_at: null, completed_at: null, indexing_status: null, indexing_updated_at: null, indexing_completed_at: null });
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(meetingApi.getProcessingStatus).toHaveBeenCalledTimes(2);
-    expect(meetingApi.getSummary).toHaveBeenCalledTimes(2);
+    // Not requested while the job ran (it could only 404); requested once when it completed.
+    expect(meetingApi.getSummary).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
   });
 

@@ -1,0 +1,71 @@
+# Indexing authorization window (stabilization Gate G, IMP-08)
+
+## Finding (verified in code; live behavior not reproduced)
+
+* A transcript-indexing job carries an RS256 authorization signed by the AI service. Its
+  lifetime is hard-capped at **120 s** (`_MAX_TTL_SECONDS` in
+  `shared/security/transcript_indexing_authorization.py`, enforced when issuing and
+  verifying).
+* The Search service verifies it on entry, embeds the whole transcript, and re-checks
+  the source with the **same bearer** against the Meeting Service three times: before
+  embedding, after embedding, and after the vector write. The Meeting Service verifies
+  the token again each time (`routes/transcripts.py`), so an expired token fails closed.
+* The Worker's HTTP budget for the Search request is 300 s (local profile).
+* Therefore a transcript whose embedding takes longer than the remaining validity (about
+  120 s after issue) can never complete: the work finishes, the post-embedding re-check
+  is rejected, nothing is published (fail closed), a bounded retry is consumed, and a
+  fresh authorization has the same 120 s. Slow CPU embedding of a long transcript fails
+  every attempt until retries are exhausted. It did not occur in the three-meeting run
+  (embedding was fast enough), so this is a demonstrated *design limit*, not an observed
+  failure.
+
+Nothing here was weakened: the TTL was not extended, post-write validation was not
+disabled, and no expired authorization is accepted.
+
+## Change made (safe subset)
+
+`TranscriptIndexingService.index(..., embedding_deadline_seconds=...)`: the Search route
+now reads the remaining validity of the already-verified token and gives the embedding
+stage `remaining - 15 s` (reserved for the two re-checks and the upsert). If embedding would
+outlive that, it is cancelled and the request fails with `INDEX_AUTHORIZATION_WINDOW`
+(HTTP 503) **before any write**; an already-spent window never starts embedding.
+
+This does not make long transcripts index; it stops wasting up to 300 s of CPU and memory
+on a result that would be rejected, leaves no partial vectors, and gives a distinct,
+countable error instead of a generic "unavailable". Tests: `test_index_authorization_window.py`
+(no write on timeout, all three re-checks still enforced, a revision that changes after
+embedding is still rejected and cleaned, ordinary failures still sanitized, TTL cap and
+expiry rejection unchanged).
+
+## Proposal for the real fix (needs the owner's decision; not implemented)
+
+Options that stay inside the threat model:
+
+1. **Embed in bounded batches with a fresh authorization per stage.** Search asks the AI
+   service (the only holder of the signing key) for a new purpose-bound, job-bound,
+   revision-bound token for the post-embedding re-check. New AI-service endpoint,
+   authenticated service-to-service; each token keeps the 120 s cap. Smallest conceptual
+   change; adds one internal call and a new trust edge to threat-model.
+2. **Resumable writes.** Split embedding into batches that are upserted under a
+   per-attempt staging marker and only made visible (current) after a final authorized
+   check. Longest work, strongest against slow hardware; needs a staging state in the
+   vector payload and cleanup of abandoned attempts.
+3. **A separate, longer recheck window for the read-only eligibility check only** (for
+   example, accept the same token up to 120 s + the 300 s HTTP budget at
+   `/internal/transcript-indexing/current-source`). Simple, but it extends a replay
+   window for a boolean read, which the plan says not to do blindly; if chosen, it needs
+   an explicit risk acceptance.
+
+Recommendation: option 1. Alternatively accept the fail-closed bounded behavior as a
+documented local limitation (transcripts that embed in under about 100 s), which is the
+state after this change.
+
+Rollback of the change made: revert the commit; no data or contract change (the new field
+is an optional keyword argument and the new error is a 503 like the existing ones).
+
+## To verify on the Ollama machine
+
+See the live test guide, "Indexing authorization window": index a deliberately long
+synthetic transcript on an isolated stack and confirm either success under the window or
+`INDEX_AUTHORIZATION_WINDOW` with no vectors and a counted retry; confirm no stale or
+duplicate vectors are queryable afterwards.

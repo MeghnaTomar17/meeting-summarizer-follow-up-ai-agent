@@ -121,7 +121,23 @@ def verify_transcript_indexing_authorization(
         raise TranscriptIndexingAuthorizationError("Indexing authorization is invalid.") from None
 
 
+def authorization_seconds_remaining(token: str) -> float | None:
+    """Seconds until a token that has *already been verified* expires, or ``None``.
+
+    Reads the ``exp`` claim without re-verifying; call only after
+    ``verify_transcript_indexing_authorization`` succeeded for the same token.
+    """
+    try:
+        expires = jwt.get_unverified_claims(token).get("exp")
+    except Exception:
+        return None
+    if type(expires) is not int:
+        return None
+    return expires - datetime.now(timezone.utc).timestamp()
+
+
 __all__ = [
+    "authorization_seconds_remaining",
     "TranscriptIndexingAuthorizationError",
     "issue_transcript_indexing_authorization",
     "verify_transcript_indexing_authorization",

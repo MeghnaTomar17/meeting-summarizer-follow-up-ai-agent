@@ -100,7 +100,7 @@ export default function MeetingDetailsPage() {
   const [meetingAttempt, setMeetingAttempt] = useState(0);
   const requestedTab = tabs.find((tab) => tab.toLowerCase() === new URLSearchParams(location.search).get("tab")?.toLowerCase());
   const [activeTab, setActiveTab] = useState<Tab>(requestedTab ?? "Summary");
-  const [sections, setSections] = useState<Partial<Record<Tab, { data?: SectionData; error?: string; loading?: boolean; empty?: boolean }>>>({});
+  const [sections, setSections] = useState<Partial<Record<Tab, { data?: SectionData; error?: string; loading?: boolean; empty?: boolean; pending?: boolean }>>>({});
   const [sectionAttempt, setSectionAttempt] = useState(0);
   const [recovering, setRecovering] = useState(false);
   const [recoveryError, setRecoveryError] = useState(false);
@@ -122,8 +122,20 @@ export default function MeetingDetailsPage() {
     return () => { active = false; };
   }, [meetingId, meetingAttempt]);
 
+  // The summary does not exist until its operation completes. While processing is known to be
+  // running and the summary is not done, asking for it only produces a 404 (the expected absence),
+  // so wait for the durable status instead. Real 404s, errors and authorization failures after that
+  // are still reported as before.
+  const summaryPending = activeTab === "Summary" && (processingLoading
+    || ((processing?.status === "queued" || processing?.status === "running")
+      && processing.operation_statuses?.summary !== "completed"));
+
   useEffect(() => {
     let active = true;
+    if (summaryPending) {
+      setSections((current) => ({ ...current, [activeTab]: { pending: true } }));
+      return () => { active = false; };
+    }
     // Keep what is already shown while reloading, so an open editor is not thrown away.
     setSections((current) => ({ ...current, [activeTab]: { data: current[activeTab]?.data, loading: true } }));
     void loaders[activeTab](meetingId).then((data) => {
@@ -135,7 +147,7 @@ export default function MeetingDetailsPage() {
       setSections((current) => ({ ...current, [activeTab]: isMissing(error) ? { empty: true } : { error: "Unable to load this section. Try again." } }));
     });
     return () => { active = false; };
-  }, [meetingId, activeTab, sectionAttempt, processing?.status === "completed" || processing?.status === "partial"]);
+  }, [meetingId, activeTab, sectionAttempt, summaryPending, processing?.status === "completed" || processing?.status === "partial"]);
 
   const refreshStatus = useCallback(async (active: () => boolean): Promise<MeetingProcessingStatus | null> => {
     if (active()) setProcessingLoading(true);
@@ -264,6 +276,7 @@ export default function MeetingDetailsPage() {
 
       <section className={`detail-section detail-section-${activeTab.toLowerCase().replaceAll(" ", "-")}`} role="tabpanel" id="meeting-tabpanel" aria-labelledby={tabId(activeTab)} tabIndex={0}>
         <div className="detail-section-heading"><div><p className="eyebrow">Meeting record</p><h2>{activeTab === "Summary" ? "AI summary" : activeTab === "Follow-up" ? "Follow-up drafts" : activeTab}</h2></div>{activeTab === "Follow-up" && <span className="draft-review-label">Owner review required</span>}</div>
+        {section?.pending && <p role="status">The summary is being generated. It will appear here when processing finishes.</p>}
         {section?.loading && <p role="status">Loading {activeTab.toLowerCase()}…</p>}
         {section?.error && <StatePanel kind="error" title={`${activeTab} couldn’t load`} description={section.error} action={<Button variant="primary" onClick={() => setSectionAttempt((number) => number + 1)} type="button">Try again</Button>} />}
         {section?.empty && activeTab !== "Participants" && activeTab !== "Ask AI" && <StatePanel kind="empty" title={activeTab === "Tasks" && (processing?.operation_statuses?.tasks === "completed" || processing?.status === "completed") ? "No action items identified" : `No ${activeTab.toLowerCase()} available.`} description={activeTab === "Summary" ? "A summary will appear here when processing has produced one." : `There is no ${activeTab.toLowerCase()} content for this meeting yet.`} />}

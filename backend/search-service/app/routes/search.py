@@ -28,6 +28,7 @@ from retrieval.contracts import (
     SemanticSearchResponse,
 )
 from retrieval.semantic_search import SemanticSearch
+from shared.security.transcript_indexing_authorization import authorization_seconds_remaining
 from shared.schemas.transcript_indexing import (
     TranscriptIndexSource,
     TranscriptIndexingExecutionRequest,
@@ -53,6 +54,9 @@ from shared.schemas.transcript_index_cleanup_job import (
     TranscriptIndexCleanupResult,
 )
 from vectorstore.qdrant_store import QdrantVectorRepository
+
+# Time kept back from a job authorization for the two source re-checks and the vector write.
+INDEX_AUTHORIZATION_RESERVE_SECONDS = 15.0
 
 router = APIRouter(prefix="/search", tags=["search"])
 
@@ -115,12 +119,17 @@ async def execute_transcript_index_job(
             from shared.exceptions.common import UnauthorizedError
 
             raise UnauthorizedError()
+        remaining = authorization_seconds_remaining(credentials.credentials)
         result = await service.index(
             payload.source,
             meeting_id=payload.envelope.meeting_id,
             owner_id=owner_id,
             source_eligibility_check=lambda: source_eligibility_client.is_current(
                 payload.envelope, credentials.credentials
+            ),
+            # Leave time for the pre-write check, the upsert and the post-write check.
+            embedding_deadline_seconds=(
+                None if remaining is None else remaining - INDEX_AUTHORIZATION_RESERVE_SECONDS
             ),
         )
     except Exception:
