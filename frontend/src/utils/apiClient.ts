@@ -28,6 +28,7 @@ export interface AuthTokens {
 }
 
 export interface RequestOptions {
+  signal?: AbortSignal;
   authenticated?: boolean;
   retryOnUnauthorized?: boolean;
   headers?: HeadersInit;
@@ -116,6 +117,7 @@ async function request<T>(
     return fetch(apiUrl(path), {
       method,
       headers,
+      ...(options.signal ? { signal: options.signal } : {}),
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   };
@@ -141,6 +143,7 @@ async function request<T>(
       }
     }
   } catch {
+    if (options.signal?.aborted) throw new ApiError("Request timed out.", 408, "CLIENT_TIMEOUT");
     throw new ApiError("Unable to reach the Gateway. Check your connection and try again.", 0, "NETWORK_ERROR");
   }
 

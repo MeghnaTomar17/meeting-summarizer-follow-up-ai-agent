@@ -82,6 +82,17 @@ class GatewayAIClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured["path"], "/internal/intelligence/answers")
         self.assertEqual(captured["json"]["question"], payload.question)
         self.assertEqual(result.insufficient_evidence, True)
+        Response.status_code = 503
+        for code, expected in [("ANSWER_PROVIDER_TIMEOUT", "ANSWER_PROVIDER_TIMEOUT"),
+                               ("ANSWER_MALFORMED_OUTPUT", "ANSWER_MALFORMED_OUTPUT"),
+                               ("ANSWER_TOKEN_BUDGET_EXCEEDED", "ANSWER_TOKEN_BUDGET_EXCEEDED"),
+                               ("secret", "ANSWER_UNAVAILABLE")]:
+            Response.json = staticmethod(lambda: {"error":{"code":code, "message":"private"}})
+            with patch.object(module.httpx, "AsyncClient", return_value=Client()):
+                with self.assertRaises(module.ServiceUnavailableError) as caught:
+                    await module.AIServiceClient(settings).answer(payload, user_id=owner_id, request_id=None)
+            self.assertEqual(caught.exception.code, expected)
+            self.assertNotIn("private", str(caught.exception))
 
 
 if __name__ == "__main__":

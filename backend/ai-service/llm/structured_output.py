@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import TypeVar
 
@@ -72,14 +73,22 @@ async def generate_structured_output(
     output_model: type[TOutput],
     *,
     budget_scope: str | None = None,
+    citation_ids: tuple[str, ...] | None = None,
 ) -> TOutput:
     """Call the provider and validate its content without exposing raw failures."""
     if provider is None:
         raise ProviderNotConfiguredError()
 
+    schema = output_model.model_json_schema()
+    if citation_ids is not None:
+        # Constrain decoding to the same owner-validated IDs checked after generation.
+        ids = schema["properties"]["evidence_ids"]
+        ids["items"]["enum"] = list(citation_ids)
+        ids["maxItems"] = min(len(citation_ids), ids["maxItems"])
+        ids["uniqueItems"] = True
     provider_request = request.model_copy(
         update={
-            "response_schema": output_model.model_json_schema(),
+            "response_schema": schema,
             "budget_scope": budget_scope or request.budget_scope,
         }
     )
@@ -101,9 +110,20 @@ async def generate_structured_output(
     try:
         return output_model.model_validate_json(response.content)
     except ValidationError as error:
-        raise MalformedModelOutputError(
-            validation_issues=_safe_validation_issues(error, output_model)
-        ) from None
+        issues = _safe_validation_issues(error, output_model)
+        scope = provider_request.budget_scope
+        if scope in ("task", "follow_up"):
+            for issue in issues[:3]:
+                field = issue["field_path"].split(".")[-1].split("[")[0]
+                if field not in {"title", "description", "assignee_name", "due_date", "tasks",
+                                 "followups", "subject", "body_html", "recipients", "name", "email"}:
+                    field = "other"
+                code = issue["error_type"]
+                if code not in {"json_invalid", "missing", "extra_forbidden", "string_too_short",
+                                "string_too_long", "value_error", "date_parsing"}:
+                    code = "type" if code.endswith("_type") else "other"
+                logging.getLogger(__name__).warning("invalid_%s_%s_%s", scope, field, code)
+        raise MalformedModelOutputError(validation_issues=issues) from None
 
 
 __all__ = ["generate_structured_output"]

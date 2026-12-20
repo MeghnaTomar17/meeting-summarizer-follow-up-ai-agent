@@ -88,6 +88,15 @@ class TaskAgentTestCase(unittest.IsolatedAsyncioTestCase):
     def _agent(self, provider):
         return self.task_module.TaskAgent(provider)
 
+    async def test_bad_date_diagnostic_excludes_values(self):
+        provider = FakeModelProvider('{"tasks":[{"title":"private","due_date":"by Friday"}]}')
+        with self.assertLogs("llm.structured_output", level="WARNING") as logs:
+            with self.assertRaises(self.errors.MalformedModelOutputError):
+                await self._agent(provider).execute(self.agent_input)
+        self.assertIn("invalid_task_due_date_", logs.output[0])
+        self.assertNotIn("Friday", str(logs.output))
+        self.assertNotIn("private", str(logs.output))
+
     async def test_identity_common_agent_and_injected_provider(self) -> None:
         provider = FakeModelProvider()
         agent = self._agent(provider)

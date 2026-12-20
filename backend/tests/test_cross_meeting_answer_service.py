@@ -323,6 +323,225 @@ class CrossMeetingAnswerServiceTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(MalformedModelOutputError):
                 await self.Service(FakeProvider(output)).answer(self._request("Question?"))
 
+    async def test_confirmation_and_explicit_uncertainty_are_both_citable(self):
+        chunks = self.evidence.semantic.results
+        evidence = self.evidence.model_copy(update={"semantic": self.evidence.semantic.model_copy(update={
+            "results": [chunks[0].model_copy(update={"text": "We decided to stage the rollout."}),
+                        chunks[1].model_copy(update={"text": "The vendor review remains unconfirmed."})]
+        })})
+        provider = FakeProvider({"answer": "Staged rollout was chosen. Vendor review is unconfirmed.",
+                                 "insufficient_evidence": False,
+                                 "evidence_ids": [str(self.chunk_a), str(self.chunk_b)]})
+        response = await self.Service(provider).answer(self._request(
+            "What did we decide about rollout and vendor review status?", evidence=evidence))
+        self.assertFalse(response.insufficient_evidence)
+        self.assertEqual({c.meeting_id for c in response.citations}, {self.meeting_a, self.meeting_b})
+        prompt = provider.requests[0]
+        rows = json.loads(prompt.input_text.splitlines()[-1])["evidence"]
+        self.assertTrue(all("record_id" in row for row in rows))
+        allowed = prompt.response_schema["properties"]["evidence_ids"]["items"]["enum"]
+        self.assertEqual(set(allowed), {row["record_id"] for row in rows})
+        self.assertIn("Silence alone", prompt.instructions)
+        self.assertIn("IS evidence", prompt.instructions)
+
+    async def test_compound_passages_roundtrip_with_explicit_uncertainty(self):
+        from shared.schemas.cross_meeting import CrossMeetingAnswerGenerationRequest
+        chunks = self.evidence.semantic.results
+        fixtures = BACKEND.parent / "docs/operations/synthetic"
+        for i, name in enumerate(("launch", "pilot")):
+            turns = json.loads((fixtures / f"cedar-{name}.json").read_text(encoding="utf-8"))["segments"]
+            chunks[i] = chunks[i].model_copy(update={"text": "\n".join(s["text"] for s in turns)})
+        request = self._request(
+            "What did we decide about offline mode for Cedar, and is legal approval of the Cedar vendor contract confirmed?"
+        )
+        request = CrossMeetingAnswerGenerationRequest.model_validate_json(request.model_dump_json())
+        provider = FakeProvider({"part_1": "S1", "part_2": "S6"})
+        with self.assertLogs("app.cross_meeting_answers", level="INFO") as logs:
+            response = await self.Service(provider).answer(request)
+        self.assertEqual(len(provider.requests), 1)
+        prompt = provider.requests[0]
+        self.assertEqual(prompt.budget_scope, "cross_meeting_answer")
+        data = json.loads(prompt.input_text)
+        passages = {row[0]: row[3] for row in data["sources"]}
+        self.assertIn("offline mode disabled in version one", passages["S1"])
+        self.assertIn("remains unknown", passages["S6"])
+        self.assertEqual(response.answer, f'“{passages["S1"]}” [1] “{passages["S6"]}” [2]')
+        self.assertFalse(response.insufficient_evidence)
+        self.assertEqual([c.record_id for c in response.citations], [self.chunk_a, self.chunk_b])
+        self.assertEqual([c.meeting_id for c in response.citations], [self.meeting_a, self.meeting_b])
+        self.assertEqual(response.citations[1].transcript_id, self.transcript_id)
+        self.assertEqual(prompt.response_schema["required"], ["part_1", "part_2"])
+        self.assertIn("answer_supported_parts=2", str(logs.output))
+        self.assertNotIn("Cedar", str(logs.output))
+        self.assertNotIn(str(self.chunk_a), prompt.input_text)
+
+    async def test_launch_decision_cannot_fill_pilot_slot_or_replace_a_missing_answer(self):
+        from llm.errors import MalformedModelOutputError
+        chunks = self.evidence.semantic.results
+        chunks[0] = chunks[0].model_copy(update={"text": "For the Cedar launch, we decided to keep offline mode disabled in version one."})
+        chunks[1] = chunks[1].model_copy(update={"text": "Nobody has an answer. Legal approval of the Cedar vendor contract remains unknown."})
+        decisions = self.evidence.structured.decisions.items
+        decisions[0] = decisions[0].model_copy(update={
+            "meeting_id": self.meeting_a, "statement": "keep offline mode disabled in version one for the Cedar launch",
+            "context": "Cedar launch",
+        })
+        request = self._request("What did we decide about offline mode for Cedar, and is legal approval of the Cedar vendor contract confirmed?")
+        for first, second in [("S1", "S3"), ("S2", "S1"), ("S1", "S1")]:
+            provider = FakeProvider({"part_1": first, "part_2": second})
+            with self.assertRaises(MalformedModelOutputError):
+                await self.Service(provider).answer(request)
+            self.assertEqual(len(provider.requests), 1)
+            data = json.loads(provider.requests[0].input_text)
+            self.assertEqual(data["candidates"], {"part_1": ["S1", "S3"], "part_2": ["S2"]})
+        with self.assertLogs("app.cross_meeting_answers", level="INFO") as logs:
+            result = await self.Service(FakeProvider({"part_1": "S1", "part_2": "missing"})).answer(request)
+        self.assertIn("Part 2 lacks supporting evidence.", result.answer)
+        self.assertEqual([c.record_id for c in result.citations], [self.chunk_a])
+        self.assertIn("answer_missing_part=2", str(logs.output))
+        self.assertIn("answer_supported_parts=1", str(logs.output))
+
+    async def test_distinct_project_facts_ignore_common_name_and_follow_question_order(self):
+        chunks = self.evidence.semantic.results
+        chunks[0] = chunks[0].model_copy(update={"text": "Orion storage capacity is undecided."})
+        chunks[1] = chunks[1].model_copy(update={"text": "Orion ships by rail.\nOrion hired a designer."})
+        provider = FakeProvider({"part_1": "S2", "part_2": "S1"})
+        response = await self.Service(provider).answer(
+            self._request("Does Orion use rail and is Orion storage capacity settled?"))
+        self.assertEqual(response.answer, "“Orion ships by rail.” [1] “Orion storage capacity is undecided.” [2]")
+        self.assertEqual([c.meeting_id for c in response.citations], [self.meeting_b, self.meeting_a])
+        self.assertNotIn("designer", provider.requests[0].input_text)
+
+    async def test_duplicate_fact_from_two_records_is_rejected_before_coverage_is_logged(self):
+        from llm.errors import MalformedModelOutputError
+        chunks = self.evidence.semantic.results
+        chunks[0] = chunks[0].model_copy(update={"text": "Transit passes include ferry access."})
+        chunks[1] = chunks[1].model_copy(update={"text": "Ferry access included? Transit passes include ferry access."})
+        with self.assertLogs("app.cross_meeting_answers", level="INFO") as logs:
+            with self.assertRaises(MalformedModelOutputError):
+                await self.Service(FakeProvider({"part_1": "S1", "part_2": "S2"})).answer(
+                    self._request("Who gets transit passes and when is ferry access available?"))
+        self.assertIn("answer_duplicate_part=2", str(logs.output))
+        self.assertNotIn("answer_supported_parts=2", str(logs.output))
+
+    async def test_partial_answer_and_missing_decision_do_not_invent_support(self):
+        chunks = self.evidence.semantic.results
+        chunks[1] = chunks[1].model_copy(update={"text": "The safety audit remains pending."})
+        provider = FakeProvider({"part_1": "missing", "part_2": "S2"})
+        response = await self.Service(provider).answer(
+            self._request("What did we decide about pricing and is the safety audit complete?"))
+        self.assertFalse(response.insufficient_evidence)
+        self.assertEqual(response.answer, "Part 1 lacks supporting evidence. “The safety audit remains pending.” [1]")
+        self.assertEqual([c.record_id for c in response.citations], [self.chunk_b])
+
+    async def test_compound_no_support_is_distinct_from_invalid_choices_or_timeout(self):
+        from llm.errors import MalformedModelOutputError, ModelTimeoutError
+        request = self._request("When is the picnic, and who has the tickets?")
+        with self.assertLogs("app.cross_meeting_answers", level="INFO") as logs:
+            result = await self.Service(FakeProvider({"part_1": "missing", "part_2": "missing"})).answer(request)
+        self.assertIn("answer_model_abstention", str(logs.output))
+        self.assertTrue(result.insufficient_evidence)
+        self.assertFalse(result.citations)
+        for output, reason in [
+            ({"part_1": "S999", "part_2": "missing"}, "answer_invalid_citation"),
+            ({"part_1": "missing"}, "answer_invalid_generation"),
+            ({"part_1": "S2", "part_2": "missing"}, "answer_invalid_citation"),
+            ({"part_1": "missing", "part_2": "missing", "answer": "Confirmed."}, "answer_invalid_generation"),
+        ]:
+            with self.assertLogs("app.cross_meeting_answers", level="WARNING") as logs:
+                with self.assertRaises(MalformedModelOutputError):
+                    await self.Service(FakeProvider(output)).answer(request)
+            self.assertIn(reason, str(logs.output))
+        with self.assertRaises(ModelTimeoutError):
+            await self.Service(FakeProvider(error=ModelTimeoutError())).answer(request)
+
+    async def test_decision_part_rejects_insight_and_question_only_is_not_a_passage(self):
+        chunks = self.evidence.semantic.results
+        chunks[0] = chunks[0].model_copy(update={"text": "Was the permit issued?"})
+        chunks[1] = chunks[1].model_copy(update={"text": "We decided to stage the rollout."})
+        insights = self.evidence.structured.insights.items
+        insights[0] = insights[0].model_copy(update={"title": "Rollout vendor dependency"})
+        provider = FakeProvider({"part_1": "S3", "part_2": "missing"})
+        from llm.errors import MalformedModelOutputError
+        with self.assertRaises(MalformedModelOutputError):
+            await self.Service(provider).answer(self._request("What was decided about rollout and is the vendor dependency resolved?"))
+        prompt = provider.requests[0]
+        self.assertNotIn("Was the permit issued?", prompt.input_text)
+        self.assertNotIn("S3", prompt.response_schema["properties"]["part_1"]["enum"])
+        self.assertIn("S3", prompt.response_schema["properties"]["part_2"]["enum"])
+
+    async def test_two_turns_in_one_source_share_one_resolved_citation(self):
+        chunks = self.evidence.semantic.results
+        chunks[0] = chunks[0].model_copy(update={"text": "We chose rail.\nThe fare is unknown."})
+        provider = FakeProvider({"part_1": "S1", "part_2": "S2"})
+        result = await self.Service(provider).answer(self._request("What transport was chosen and is the fare known?"))
+        self.assertEqual(result.answer, "“We chose rail.” [1] “The fare is unknown.” [1]")
+        self.assertEqual([c.record_id for c in result.citations], [self.chunk_a])
+
+    async def test_unrelated_question_does_not_turn_abstention_into_success(self):
+        provider = FakeProvider({"answer": "No budget records.", "insufficient_evidence": True, "evidence_ids": []})
+        response = await self.Service(provider).answer(self._request("What is the catering budget?"))
+        self.assertTrue(response.insufficient_evidence)
+        self.assertFalse(response.citations)
+
+    async def test_service_deadline_cancels_once_and_returns_timeout(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from app import routes
+
+        async def pending(_request):
+            await asyncio.sleep(5)
+
+        service = SimpleNamespace(answer=AsyncMock(side_effect=pending))
+        deadline = asyncio.timeout(0)
+        with patch.object(routes.asyncio, "timeout", return_value=deadline) as limit:
+            with self.assertRaises(routes.ServiceUnavailableError) as caught:
+                await routes.answer_question(self._request("Question?"), service=service)
+        limit.assert_called_once_with(110)
+        self.assertEqual(caught.exception.code, "ANSWER_PROVIDER_TIMEOUT")
+        service.answer.assert_awaited_once()
+
+    async def test_nearest_candidate_is_not_proof_of_a_price(self):
+        from llm.errors import MalformedModelOutputError, ModelTimeoutError
+        request = self._request("What was the price?")
+        output = {"answer": "Possibly $500.", "insufficient_evidence": True,
+                  "evidence_ids": [str(self.chunk_a)]}
+        provider = FakeProvider(output)
+        result = await self.Service(provider).answer(request)
+        self.assertTrue(result.insufficient_evidence)
+        self.assertNotIn("500", result.answer)
+        self.assertEqual(result.citations, [])
+        prompt = provider.requests[0].input_text
+        for field in ('"score"', '"source_segments"', '"transcript_id"', '"start_ms"'):
+            self.assertNotIn(field, prompt)
+        output["insufficient_evidence"] = False
+        with self.assertRaises(MalformedModelOutputError):
+            await self.Service(provider).answer(request)
+        timeout = FakeProvider(error=ModelTimeoutError())
+        with self.assertRaises(ModelTimeoutError):
+            await self.Service(timeout).answer(request)
+        self.assertEqual(len(timeout.requests), 1)
+
+    async def test_amount_must_be_in_the_cited_source(self):
+        from llm.errors import MalformedModelOutputError
+        chunks = self.evidence.semantic.results
+        chunks[0] = chunks[0].model_copy(update={"text": "The price is $500."})
+        provider = FakeProvider({"answer": "The price is $500.", "insufficient_evidence": False,
+                                 "evidence_ids": [str(self.chunk_b)]})
+        with self.assertRaises(MalformedModelOutputError):
+            await self.Service(provider).answer(self._request("What was the price?"))
+        provider.result["evidence_ids"] = [str(self.chunk_a)]
+        answer = await self.Service(provider).answer(self._request("What was the price?"))
+        self.assertFalse(answer.insufficient_evidence)
+
+    async def test_ambiguous_duplicate_source_id_fails_closed(self):
+        from llm.errors import MalformedModelOutputError
+        semantic = self.evidence.semantic
+        chunk = semantic.results[0].model_copy(update={"chunk_id": self.decision_id})
+        evidence = self.evidence.model_copy(update={"semantic": semantic.model_copy(update={"results": [chunk]})})
+        with self.assertRaises(MalformedModelOutputError):
+            await self.Service(FakeProvider()).answer(self._request("Question?", evidence=evidence))
+
     def test_answer_generation_has_no_direct_database_or_qdrant_access(self):
         module = importlib.import_module("app.cross_meeting_answers")
         source = inspect.getsource(module)

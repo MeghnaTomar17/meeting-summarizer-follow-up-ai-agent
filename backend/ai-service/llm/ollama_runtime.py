@@ -19,6 +19,7 @@ keeps generation blocked.
 from __future__ import annotations
 
 import asyncio
+import os
 import json
 import logging
 from dataclasses import dataclass
@@ -63,6 +64,8 @@ def build_chat_payload(
         "options": dict(options or {}),
         "stream": False,
     }
+    if os.environ.get("MANNERAI_SHORT_RESIDENCY") == "1":
+        payload["keep_alive"] = "30s"
     if request.response_schema is not None:
         payload["format"] = request.response_schema
     if debug_render_only:
@@ -167,7 +170,8 @@ _TOKENIZER_CACHE: dict[tuple[str, str, str], tuple[LlamaBpeTokenizer, int]] = {}
 class OllamaRuntime:
     """HTTP access to the Ollama endpoints used for verification and counting."""
 
-    def __init__(self, client: httpx.AsyncClient, base_url: str, model: str) -> None:
+    def __init__(self, client: httpx.AsyncClient, base_url: str, model: str, *, render_context: int | None = None) -> None:
+        self._render_context = render_context
         self._client = client
         self._base_url = base_url.rstrip("/")
         self._model = model
@@ -227,7 +231,9 @@ class OllamaRuntime:
 
     async def render(self, request: ModelRequest) -> str:
         """Return Ollama's own rendered prompt for the request, without generating."""
-        payload = build_chat_payload(self._model, request, debug_render_only=True)
+        # A different render context forces Ollama to reload the runner for chat.
+        options = {"num_ctx": self._render_context} if self._render_context is not None else None
+        payload = build_chat_payload(self._model, request, options=options, debug_render_only=True)
         try:
             body = await self._post_json("/api/chat", payload)
         except (httpx.HTTPError, ValueError):

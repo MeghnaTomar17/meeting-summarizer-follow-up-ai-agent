@@ -242,6 +242,26 @@ class FollowUpAgentTestCase(unittest.IsolatedAsyncioTestCase):
                         self.agent_input
                     )
 
+    async def test_recipient_correction_is_bounded_and_budgeted(self):
+        from app.contracts import ModelResponse
+        from unittest.mock import AsyncMock
+        invalid = '{"followups":[{"subject":"Notes","body_html":"Notes","recipients":[{"email":"invalid"}]}]}'
+        provider = FakeModelProvider(invalid)
+        provider.generate = AsyncMock(return_value=ModelResponse(content=invalid))
+        with self.assertLogs(level="WARNING") as logs:
+            with self.assertRaises(self.errors.MalformedModelOutputError):
+                await self._agent(provider).execute(self.agent_input)
+        self.assertEqual(str(logs.output).count("invalid_follow_up_email_value_error"), 2)
+        self.assertIn("followup_correction_started", str(logs.output))
+        self.assertNotIn(invalid, str(logs.output))
+        self.assertEqual(provider.generate.await_count, 2)
+        first, second = [call.args[0] for call in provider.generate.await_args_list]
+        self.assertEqual(first.budget_scope, "follow_up")
+        self.assertEqual(first.budget_scope, second.budget_scope)
+        self.assertEqual(first.response_schema, second.response_schema)
+        self.assertEqual(first.input_text, second.input_text)
+        self.assertNotIn(invalid, second.instructions)
+
     async def test_provider_failures_remain_controlled(self) -> None:
         with self.assertRaises(self.errors.ProviderNotConfiguredError):
             await self._agent(None).execute(self.agent_input)

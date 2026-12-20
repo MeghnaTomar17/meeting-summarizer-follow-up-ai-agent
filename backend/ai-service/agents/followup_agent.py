@@ -17,8 +17,8 @@ class FollowUpRecipient(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    name: str | None = Field(default=None, max_length=200)
-    email: EmailStr | None = Field(default=None, max_length=254)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    email: EmailStr | None = Field(default=None, max_length=254, description="Exact transcript email address or null. Never put a name here.")
 
     @field_validator("name")
     @classmethod
@@ -80,7 +80,10 @@ FOLLOWUP_AGENT_INSTRUCTIONS = (
     "recipients explicitly supported as intended recipients; do not assume all "
     "participants receive the message. Preserve names as stated. Include an email only "
     "if that exact address appears in the transcript; otherwise use the name alone, "
-    "or omit an ambiguous recipient. Write a concise, professional, specific subject "
+    "or omit an ambiguous recipient. For a named person without an address use "
+    'a recipient object with their name and "email": null. Never use blank strings, '
+    "placeholder addresses, or objects with both fields null. Use [] if no recipient "
+    "is known. Write a concise, professional, specific subject "
     "and a useful body_html grounded in the relevant transcript context. Use simple "
     "email HTML such as paragraphs and lists. Consolidate repeated mentions of the "
     "same communication into one draft, keep distinct purposes separate, and return "
@@ -102,6 +105,38 @@ class FollowUpAgent(Agent[FollowUpAgentOutput]):
     @property
     def output_model(self) -> type[FollowUpAgentOutput]:
         return FollowUpAgentOutput
+
+    async def execute(self, agent_input: AgentInput) -> FollowUpAgentOutput:
+        from llm.errors import MalformedModelOutputError
+        import logging
+
+        try:
+            return await super().execute(agent_input)
+        except MalformedModelOutputError as error:
+            issues = error.validation_issues
+            category = "response"
+            if issues:
+                category = "recipient" if any("recipients" in i["field_path"] for i in issues) else "schema"
+            logging.getLogger(__name__).warning("followup_invalid_%s", category)
+            if category != "recipient":
+                raise
+            # One correction for a known schema issue only. Never replay the
+            # rejected text or relax any validation, budget or identity gate.
+            from llm.structured_output import generate_structured_output
+            request = self.build_model_request(agent_input)
+            correction = (
+                " Recipient validation failed. For each intended recipient, use a nonblank "
+                "transcript name and null email unless the exact address is present. "
+                "If neither is available omit that recipient. Never guess an address."
+            )
+            logging.getLogger(__name__).warning("followup_correction_started")
+            result = await generate_structured_output(
+                self._model_provider, request.model_copy(update={"instructions": request.instructions + correction}),
+                self.output_model, budget_scope=self.kind.value,
+            )
+
+            logging.getLogger(__name__).info("followup_correction_succeeded")
+            return result
 
     def build_model_request(self, agent_input: AgentInput) -> ModelRequest:
         transcript = agent_input.transcript

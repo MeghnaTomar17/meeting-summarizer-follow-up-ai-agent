@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from time import monotonic
+import logging
 from fastapi import APIRouter, Depends, Request
 
 from app.auth.dependencies import get_current_user
@@ -73,7 +75,11 @@ async def answer_cross_meeting_question(
     request_id = getattr(request.state, "request_id", None)
     if not isinstance(request_id, str):
         request_id = None
-    return await service.answer(query, user_id=current_user.id, request_id=request_id)
+    started = monotonic()
+    try:
+        return await service.answer(query, user_id=current_user.id, request_id=request_id)
+    finally:
+        logging.getLogger(__name__).info("answer_gateway_ms=%d", (monotonic() - started) * 1000)
 
 
 __all__ = ["router"]

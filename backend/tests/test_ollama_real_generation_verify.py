@@ -25,6 +25,15 @@ REAL_ASYNC_CLIENT = HARNESS.httpx.AsyncClient
 
 
 class OllamaRealGenerationHarnessTests(unittest.TestCase):
+    def setUp(self):
+        # Different service roots all provide an "app" package. Restore the
+        # caller's imports after each harness test during full discovery.
+        self.enterContext(patch.object(sys, "path", [str(AI_ROOT), *sys.path]))
+        self.enterContext(patch.dict(sys.modules))
+        for name in list(sys.modules):
+            if name.split(".")[0] in {"app", "llm", "agents", "pipelines"}:
+                del sys.modules[name]
+
     def test_archived_synthetic_outputs_offline(self):
         from shared.schemas.cross_meeting import CrossMeetingQuestionResponse
 

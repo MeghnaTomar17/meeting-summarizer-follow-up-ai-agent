@@ -330,6 +330,15 @@ class SearchOllamaEmbeddingProviderTests(unittest.IsolatedAsyncioTestCase):
         options.update(overrides)
         return self.provider_module.OllamaEmbeddingProvider(**options), client
 
+    async def test_launcher_releases_embedding_after_request(self):
+        import os
+        from unittest.mock import patch
+        provider, client = self._provider(response=FakeHTTPResponse(body=self._body(["one"])))
+        with patch.dict(os.environ, {"MANNERAI_RELEASE_EMBEDDINGS":"1"}):
+            await provider.embed(self._request(["one"]))
+        self.assertEqual(client.calls[0]["json"]["keep_alive"], 0)
+        self.assertIs(client.calls[0]["json"]["truncate"], False)
+
     async def test_single_and_batch_inputs_use_explicit_nontruncating_request(self):
         single_client = FakeHTTPClient(
             response=FakeHTTPResponse(body=self._body(["one"]))

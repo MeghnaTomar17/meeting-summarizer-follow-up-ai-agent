@@ -187,6 +187,9 @@ class CrossMeetingEvidenceService:
                 user_id=user_id,
                 request_id=request_id,
             )
+        except ServiceUnavailableError as error:
+            _logger.warning("cross_meeting_answer_generation_failed")
+            raise ServiceUnavailableError("The answer service is unavailable.", code=error.code) from None
         except Exception as error:
             _logger.error("cross_meeting_answer_generation_failed error_type=%s", type(error).__name__)
             raise ServiceUnavailableError("The answer service is unavailable.") from None

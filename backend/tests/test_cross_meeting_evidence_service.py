@@ -163,6 +163,19 @@ class CrossMeetingEvidenceServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("qdrant-key", str(raised.exception))
         self.meeting_client.query_cross_meeting_data.assert_awaited_once()
 
+    async def test_other_owner_chunk_cannot_reach_answer_generator(self):
+        from shared.schemas.cross_meeting import CrossMeetingQuestionRequest, CrossMeetingQuestionResponse
+        other = uuid.uuid4()
+        check = self.meeting_client.validate_current_transcript_sources
+        check.side_effect = None
+        check.return_value = SimpleNamespace(current=[])
+        ai = SimpleNamespace(answer=AsyncMock(return_value=CrossMeetingQuestionResponse(
+            answer="No matching sources.", insufficient_evidence=True, citations=[])))
+        service = self.Service(self.meeting_client, self.search_client, ai)
+        await service.answer(CrossMeetingQuestionRequest(question="What was discussed?"), user_id=other, request_id=None)
+        self.assertEqual(check.await_args.kwargs["user_id"], other)
+        self.assertEqual(ai.answer.await_args.args[0].evidence.semantic.results, [])
+
     async def test_stale_transcript_revision_is_removed_before_evidence_is_returned(self):
         from shared.schemas.semantic_search import SemanticSearchResponse
 

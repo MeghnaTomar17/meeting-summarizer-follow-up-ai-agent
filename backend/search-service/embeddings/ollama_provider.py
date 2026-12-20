@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 from typing import Any
 
 import httpx
@@ -78,6 +79,8 @@ class OllamaEmbeddingProvider:
             "dimensions": self._identity.dimensions,
             "truncate": False,
         }
+        if os.environ.get("MANNERAI_RELEASE_EMBEDDINGS") == "1":
+            payload["keep_alive"] = 0
         try:
             response = await client.post(f"{self._base_url}/api/embed", json=payload)
         except httpx.TimeoutException:

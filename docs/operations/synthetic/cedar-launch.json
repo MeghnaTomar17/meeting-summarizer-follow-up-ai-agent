@@ -1,0 +1,9 @@
+{
+  "language": "en",
+  "segments": [
+    {"index":0,"speaker":"Jonah","text":"For the Cedar launch, we decided to keep offline mode disabled in version one."},
+    {"index":1,"speaker":"Kai","text":"Mira, please email the Cedar release notes to me after this meeting."},
+    {"index":2,"speaker":"Mira","text":"I will email the Cedar release notes to Kai by 2026-12-21."},
+    {"index":3,"speaker":"Jonah","text":"The onboarding checklist review is blocked because the test account is unavailable. No one has been assigned to the review."}
+  ]
+}

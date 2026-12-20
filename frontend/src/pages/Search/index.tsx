@@ -100,7 +100,7 @@ export default function SearchPage() {
         </div>
         {validationError
           ? <p id="search-validation-error" className="form-message form-error" role="alert">{validationError}</p>
-          : <p id="search-score-help" className="field-hint">Scores are raw vector-search scores; higher means more similar. They are not percentages, and their range depends on the configured distance metric.</p>}
+          : <p id="search-score-help" className="field-hint">Higher scores indicate closer matches. Scores are not percentages.</p>}
       </form>
       </Panel>
 

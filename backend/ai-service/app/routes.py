@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from time import monotonic
 from collections.abc import AsyncIterator
+from llm.errors import ModelExecutionError, ModelTimeoutError
+from app.processing_results import failure_for_exception
 from fastapi import APIRouter, Depends, status
 
 from app.auth import get_authenticated_outbox_publisher, get_authenticated_user_id
@@ -86,10 +91,23 @@ async def answer_question(
     _user_id=Depends(get_authenticated_user_id),
     service: CrossMeetingAnswerService = Depends(get_answer_service),
 ) -> CrossMeetingQuestionResponse:
+    started = monotonic()
     try:
-        return await service.answer(payload)
-    except Exception:
-        raise ServiceUnavailableError("The answer service is unavailable.") from None
+        # One deadline includes the slot, identity checks, rendering and validation.
+        # The isolated Gateway allows 120 seconds for this call.
+        try:
+            async with asyncio.timeout(110):
+                return await service.answer(payload)
+        except TimeoutError:
+            logging.getLogger(__name__).warning("answer_timeout_service")
+            raise ModelTimeoutError() from None
+    except Exception as error:
+        category = type(error).__name__ if isinstance(error, ModelExecutionError) else "InternalError"
+        logging.getLogger(__name__).warning("answer_failure_%s", category)
+        code = failure_for_exception(error).code.value.upper()
+        raise ServiceUnavailableError("The answer service is unavailable.", code="ANSWER_" + code) from None
+    finally:
+        logging.getLogger(__name__).info("answer_service_ms=%d", (monotonic() - started) * 1000)
 
 
 @outbox_router.post(

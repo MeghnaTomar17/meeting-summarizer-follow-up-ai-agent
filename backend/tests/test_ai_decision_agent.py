@@ -87,6 +87,21 @@ class DecisionAgentTestCase(unittest.IsolatedAsyncioTestCase):
     def _agent(self, provider):
         return self.decision_module.DecisionAgent(provider)
 
+    async def test_delivery_commitment_is_not_a_decision(self):
+        provider = FakeModelProvider(json.dumps({"decisions": [
+            {"statement": "Alex will email the review notes to Sam."},
+            {"statement": "Send the deck to Lee."},
+            {"statement": "Share data with partners."},
+            {"statement": "We will email weekly reports to managers."},
+            {"statement": "Use email instead of chat for review notes."},
+        ]}))
+        result = await self._agent(provider).execute(self.agent_input)
+        self.assertEqual([d.statement for d in result.decisions], [
+            "Share data with partners.",
+            "We will email weekly reports to managers.",
+            "Use email instead of chat for review notes.",
+        ])
+
     async def test_identity_common_agent_and_injected_provider(self) -> None:
         provider = FakeModelProvider()
         agent = self._agent(provider)

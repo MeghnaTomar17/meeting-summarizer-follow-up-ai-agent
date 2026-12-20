@@ -1,0 +1,10 @@
+{
+  "language": "en",
+  "segments": [
+    {"index":0,"speaker":"Mira","text":"We decided to use the blue banner for the Cedar pilot."},
+    {"index":1,"speaker":"Kai","text":"Has legal approved the Cedar vendor contract?"},
+    {"index":2,"speaker":"Jonah","text":"Nobody has an answer. Legal approval of the Cedar vendor contract remains unknown."},
+    {"index":3,"speaker":"Kai","text":"Jonah, please email the Cedar pilot checklist to Mira after this meeting."},
+    {"index":4,"speaker":"Jonah","text":"I will email the pilot checklist to Mira by 2026-12-22."}
+  ]
+}

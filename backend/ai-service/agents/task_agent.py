@@ -19,8 +19,8 @@ class TaskCandidate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     title: str = Field(min_length=1, max_length=300)
-    description: str | None = Field(default=None, max_length=2000)
-    assignee_name: str | None = Field(default=None, max_length=200)
+    description: str | None = Field(default=None, min_length=1, max_length=2000)
+    assignee_name: str | None = Field(default=None, min_length=1, max_length=200)
     due_date: date | None = None
 
     @field_validator("title")
@@ -66,7 +66,9 @@ TASK_AGENT_INSTRUCTIONS = (
     "discussion or decisions, and do not invent tasks, assignees, or deadlines. "
     "Set assignee_name only when the transcript clearly identifies the owner; use "
     "a transcript-level name, never a user or database ID. Set due_date only when "
-    "an explicit, unambiguous calendar date is stated; leave it null for relative or "
+    "an explicit, unambiguous calendar date is stated. Use YYYY-MM-DD. "
+    "Use null for absent description or assignee_name, never blank strings. "
+    "Leave due_date null for relative or "
     "ambiguous phrases such as 'by Friday'. Consolidate repeated mentions of the "
     "same action into one task. Return an empty tasks list when no action is present. "
     "Return only the required structured fields."

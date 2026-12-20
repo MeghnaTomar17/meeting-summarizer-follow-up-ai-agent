@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { ApiError } from "../../utils/apiClient";
 import IntelligencePage from "./index";
 import { crossMeetingApi } from "../../services/crossMeetingApi";
 
-vi.mock("../../services/crossMeetingApi", () => ({ crossMeetingApi: { retrieveEvidence: vi.fn() } }));
+vi.mock("../../services/crossMeetingApi", () => ({ crossMeetingApi: { retrieveEvidence: vi.fn(), answer: vi.fn() } }));
 
 const page = <T,>(items: T[]) => ({ items, pagination: { page: 1, page_size: 25, total: items.length, total_pages: items.length ? 1 : 0 } });
 const evidence = {
@@ -19,7 +20,34 @@ const evidence = {
 function submit(query: string) { fireEvent.change(screen.getByRole("searchbox", { name: "Question or topic" }), { target: { value: query } }); fireEvent.click(screen.getByRole("button", { name: "Explore evidence" })); }
 
 describe("IntelligencePage", () => {
-  beforeEach(() => vi.resetAllMocks());
+  beforeEach(() => { vi.resetAllMocks(); vi.unstubAllEnvs(); });
+  it.each([
+    ["ANSWER_TOKEN_BUDGET_EXCEEDED","verified context"],
+    ["ANSWER_MALFORMED_OUTPUT","citations failed validation"],
+    ["ANSWER_PROVIDER_TIMEOUT","timed out"],
+  ])("preserves evidence on %s and waits for explicit retry", async (code, expected) => {
+    vi.stubEnv("VITE_LOCAL_ANSWERS", "1");
+    vi.mocked(crossMeetingApi.retrieveEvidence).mockResolvedValue(evidence);
+    vi.mocked(crossMeetingApi.answer).mockRejectedValue(new ApiError("private",503,code));
+    render(<MemoryRouter><IntelligencePage /></MemoryRouter>); submit("Question?");
+    fireEvent.click(await screen.findByText("Generate answer"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(expected);
+    expect(screen.getByText(evidence.semantic.results[0].text)).toBeInTheDocument();
+    expect(crossMeetingApi.answer).toHaveBeenCalledOnce();
+  });
+  it("generates only on request and links the cited meeting", async () => {
+    vi.stubEnv("VITE_LOCAL_ANSWERS", "1");
+    vi.mocked(crossMeetingApi.retrieveEvidence).mockResolvedValue(evidence);
+    vi.mocked(crossMeetingApi.answer).mockResolvedValue({ answer: "Review comes first.", insufficient_evidence: false,
+      citations: [{ source_type: "decision", record_id: "decision-1", meeting_id: "meeting-1", start_ms: null, end_ms: null }] });
+    render(<MemoryRouter><IntelligencePage /></MemoryRouter>); submit("What comes first?");
+    const generate = await screen.findByRole("button", { name: "Generate answer" });
+    expect(crossMeetingApi.answer).not.toHaveBeenCalled();
+    fireEvent.click(generate);
+    expect(await screen.findByText("Review comes first.")).toBeInTheDocument();
+    expect(crossMeetingApi.answer).toHaveBeenCalledWith("What comes first?");
+    expect(screen.getByRole("region", { name: "Answer" }).querySelector("a")).toHaveAttribute("href", "/meetings/meeting-1");
+  });
   it("retrieves evidence and links transcript and structured sources to their meetings", async () => {
     vi.mocked(crossMeetingApi.retrieveEvidence).mockResolvedValue(evidence);
     render(<MemoryRouter><IntelligencePage /></MemoryRouter>);

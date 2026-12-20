@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from uuid import UUID
 
 import httpx
@@ -47,10 +48,26 @@ class AIServiceClient:
                     json=payload.model_dump(mode="json"),
                     headers=headers,
                 )
+        except httpx.TimeoutException:
+            logging.getLogger(__name__).warning("answer_timeout_gateway")
+            raise ServiceUnavailableError("The answer service timed out.", code="ANSWER_PROVIDER_TIMEOUT") from None
         except httpx.HTTPError:
             raise ServiceUnavailableError("The answer service is unavailable.") from None
         if not 200 <= response.status_code < 300:
-            raise ServiceUnavailableError("The answer service is unavailable.")
+            code = "ANSWER_UNAVAILABLE"
+            if response.status_code in (401, 403):
+                code = "ANSWER_INTERNAL_AUTH"
+            elif response.status_code == 503:
+                try:
+                    reported = response.json()["error"]["code"]
+                    if reported in {"ANSWER_PROVIDER_TIMEOUT", "ANSWER_PROVIDER_UNAVAILABLE",
+                                    "ANSWER_PROVIDER_REJECTED", "ANSWER_TOKEN_BUDGET_UNVERIFIED",
+                                    "ANSWER_TOKEN_BUDGET_EXCEEDED", "ANSWER_MALFORMED_OUTPUT",
+                                    "ANSWER_PROVIDER_NOT_CONFIGURED", "ANSWER_UNEXPECTED_FAILURE"}:
+                        code = reported
+                except (TypeError, ValueError, KeyError):
+                    pass
+            raise ServiceUnavailableError("The answer service is unavailable.", code=code)
         try:
             return CrossMeetingQuestionResponse.model_validate(response.json())
         except Exception:

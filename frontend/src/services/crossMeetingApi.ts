@@ -12,7 +12,14 @@ export interface CrossMeetingEvidenceResponse {
   semantic: SemanticSearchResponse;
 }
 
+export interface CrossMeetingAnswer {
+  answer: string;
+  insufficient_evidence: boolean;
+  citations: { source_type: string; record_id: string; meeting_id: string; start_ms: number | null; end_ms: number | null }[];
+}
+
 export const crossMeetingApi = {
+  answer: (question: string) => apiClient.post<CrossMeetingAnswer>("intelligence/questions", { question }, {signal: AbortSignal.timeout(215_000)}),
   retrieveEvidence: (query: string) => apiClient.post<CrossMeetingEvidenceResponse>("intelligence/evidence", {
     semantic: { query, top_k: 10 },
     structured: { task_filter: "all", page: 1, page_size: 25 },

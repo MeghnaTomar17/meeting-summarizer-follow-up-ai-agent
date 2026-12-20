@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 import logging
+from time import monotonic
+from contextlib import asynccontextmanager
 import math
 from dataclasses import replace
 from pathlib import Path
@@ -33,6 +37,30 @@ from llm.provider import ModelProvider
 from llm.token_budget import BudgetAssessment, BudgetStatus, TokenBudgetService
 
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def local_generation_slot(interactive: bool):
+    """Serialize the Windows launcher's two local generation processes."""
+    path = os.environ.get("MANNERAI_LOCAL_GENERATION_LOCK")
+    if not path:
+        yield
+        return
+    import msvcrt
+    with open(path, "a+b") as slot:
+        slot.seek(0)
+        deadline = asyncio.get_running_loop().time() + 300
+        while True:
+            try:
+                msvcrt.locking(slot.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                if interactive or asyncio.get_running_loop().time() >= deadline:
+                    logger.warning("ollama_generation_busy")
+                    raise ModelProviderUnavailableError() from None
+                await asyncio.sleep(0.25)
+        # Closing this handle releases its byte lock, including on cancellation.
+        yield
 
 
 class OllamaModelProvider(ModelProvider):
@@ -93,8 +121,23 @@ class OllamaModelProvider(ModelProvider):
 
     async def generate(self, request: ModelRequest) -> ModelResponse:
         """Require a verified budget, then submit the complete structured chat."""
+        interactive = request.budget_scope == "cross_meeting_answer"
+        started = monotonic()
+        async with local_generation_slot(interactive):
+            if interactive:
+                logger.info("answer_slot_ms=%d", (monotonic() - started) * 1000)
+            return await self._generate_verified(request)
+
+    async def _generate_verified(self, request: ModelRequest) -> ModelResponse:
+        interactive = request.budget_scope == "cross_meeting_answer"
+        started = monotonic()
+        if interactive:
+            logger.info("answer_stage_preflight answer_timeout_s=%d", self._timeout_seconds)
         assessment, metadata = await self._require_verified_budget(request)
         self._validate_assessment(assessment, request, metadata)
+        if interactive:
+            logger.info("answer_preflight_ms=%d answer_input_tokens=%d",
+                        (monotonic() - started) * 1000, assessment.input_tokens)
         payload = build_chat_payload(
             self._model,
             request,
@@ -104,18 +147,30 @@ class OllamaModelProvider(ModelProvider):
             },
         )
 
+        started = monotonic()
+        if interactive:
+            logger.info("answer_stage_chat")
         try:
             response = await self._get_client().post(
                 f"{self._base_url}/api/chat", json=payload
             )
-        except httpx.TimeoutException:
+        except httpx.TimeoutException as exc:
+            if interactive:
+                kind = "read" if isinstance(exc, httpx.ReadTimeout) else "transport"
+                logger.warning("answer_timeout_%s", kind)
             raise ModelTimeoutError() from None
         except httpx.RequestError:
             raise ModelProviderUnavailableError() from None
         except Exception:
             raise UnexpectedModelProviderError() from None
 
+        finally:
+            if interactive:
+                logger.info("answer_chat_ms=%d", (monotonic() - started) * 1000)
+
         if response.status_code == 408:
+            if interactive:
+                logger.warning("answer_timeout_http408")
             raise ModelTimeoutError()
         if response.status_code == 429 or response.status_code >= 500:
             raise ModelProviderUnavailableError()
@@ -130,6 +185,18 @@ class OllamaModelProvider(ModelProvider):
             content = message["content"]
         except (ValueError, TypeError, KeyError):
             raise MalformedModelOutputError() from None
+        if interactive:
+            # Ollama reports durations in ns. An absent counter is unknown, not zero.
+            metrics = []
+            for key in ("load_duration", "prompt_eval_duration", "eval_duration", "total_duration",
+                        "prompt_eval_count", "eval_count"):
+                value = body.get(key)
+                if type(value) is int and value >= 0:
+                    if key.endswith("_duration"):
+                        metrics.append(f"answer_{key[:-9]}_ms={value // 1_000_000}")
+                    else:
+                        metrics.append(f"answer_{key}={value}")
+            logger.info("answer_stage_validation %s", " ".join(metrics))
         if not isinstance(content, str) or not content.strip():
             raise MalformedModelOutputError()
         if body.get("done_reason") == "length":
@@ -171,7 +238,10 @@ class OllamaModelProvider(ModelProvider):
                 self._metadata,
             )
         evidence = TokenParityEvidence.load(self._evidence_path)
-        runtime = OllamaRuntime(self._get_client(), self._base_url, self._model)
+        runtime = OllamaRuntime(
+            self._get_client(), self._base_url, self._model,
+            render_context=self._context_tokens if request.budget_scope == "cross_meeting_answer" else None,
+        )
         try:
             identity, tokenizer = await runtime.inspect()
         except OllamaRuntimeUnverifiedError as error:
