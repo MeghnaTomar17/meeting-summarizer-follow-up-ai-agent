@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { Button } from "../../components/ui/Button";
 import { crossMeetingApi, type CrossMeetingAnswer } from "../../services/crossMeetingApi";
 import { ApiError } from "../../utils/apiClient";
-import { answersEnabled, describeAnswerError } from "../../utils/answerErrors";
+import { answersEnabled, describeAnswerError, isIndexingFailedNotice, isProcessingNotice, isUsableAnswer } from "../../utils/answerErrors";
 
 const MAX_QUESTION = 2000;
 const sourceLabels: Record<string, string> = { transcript_chunk: "Transcript", task: "Task", decision: "Decision", insight: "Insight", meeting: "Meeting" };
@@ -23,6 +23,9 @@ export function AskMeetingPanel({ meetingId, meetingTitle }: { meetingId: string
   const [answer, setAnswer] = useState<{ asked: string; result: CrossMeetingAnswer } | null>(null);
   const [error, setError] = useState("");
   const controller = useRef<AbortController | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  // Move focus to the result when it arrives so keyboard and screen-reader users land on it.
+  useEffect(() => { if (answer) heading.current?.focus(); }, [answer]);
   const sequence = useRef(0);
   // Leaving the tab (or switching meetings) cancels any request still running and drops its result.
   useEffect(() => () => { sequence.current += 1; controller.current?.abort(); }, [meetingId]);
@@ -40,11 +43,7 @@ export function AskMeetingPanel({ meetingId, meetingTitle }: { meetingId: string
     try {
       const result = await crossMeetingApi.answer(asked, meetingId, controller.current.signal);
       // A supported answer must cite; the only citation-free answer is an exact "no matching task" result.
-      const exactNone = /^No tasks .+ were found in your meetings\.$/.test(result?.answer ?? "");
-      if (typeof result?.answer !== "string" || typeof result.insufficient_evidence !== "boolean" || !Array.isArray(result.citations)
-        || (!result.insufficient_evidence && !result.citations.length && !exactNone)) {
-        throw new ApiError("Missing citations", 502, "ANSWER_MALFORMED_OUTPUT");
-      }
+      if (!isUsableAnswer(result)) throw new ApiError("Missing citations", 502, "ANSWER_MALFORMED_OUTPUT");
       if (result.citations.some((citation) => citation.meeting_id !== meetingId)) {
         throw new ApiError("Out of scope", 502, "ANSWER_MALFORMED_OUTPUT");
       }
@@ -64,7 +63,7 @@ export function AskMeetingPanel({ meetingId, meetingTitle }: { meetingId: string
     <p className="field-hint">Ask a question about <strong>{meetingTitle}</strong> only. Answers use this meeting’s own transcript and records and cite them; other meetings are never searched, even if the answer is not here.</p>
     <form className="search-form" onSubmit={(event) => void ask(event)} noValidate aria-label={`Ask about ${meetingTitle}`}>
       <label htmlFor="ask-meeting-question">Question about this meeting</label>
-      <textarea id="ask-meeting-question" rows={2} maxLength={MAX_QUESTION} disabled={asking} value={question}
+      <textarea id="ask-meeting-question" rows={2} maxLength={MAX_QUESTION} readOnly={asking} aria-busy={asking} value={question}
         placeholder="Who is responsible for the payment webhook fix?" aria-invalid={!!validation}
         onChange={(event) => { setQuestion(event.target.value); setValidation(""); }} />
       <div className="participant-actions">
@@ -75,13 +74,18 @@ export function AskMeetingPanel({ meetingId, meetingTitle }: { meetingId: string
     </form>
     {asking && <p role="status">Generating an answer from this meeting. Keep this page open.</p>}
     {error && <p role="alert" className="form-message form-error">{error}</p>}
-    {answer && (answer.result.insufficient_evidence
-      ? <section aria-label="Answer" className="answer-card">
-          <h3>Not found in this meeting</h3>
+    <div aria-live="polite">{answer && (answer.result.insufficient_evidence
+      ? (isProcessingNotice(answer.result.answer) || isIndexingFailedNotice(answer.result.answer))
+        ? <section aria-label="Answer" className="answer-card">
+            <h3 ref={heading} tabIndex={-1}>{isProcessingNotice(answer.result.answer) ? "Still processing" : "This meeting can’t be searched yet"}</h3>
+            <p>{answer.result.answer}</p>
+          </section>
+        : <section aria-label="Answer" className="answer-card">
+          <h3 ref={heading} tabIndex={-1}>Not found in this meeting</h3>
           <p>This meeting’s transcript and records do not contain enough to answer “{answer.asked}”. Other meetings were not searched. Try the Intelligence page to ask across all your meetings.</p>
         </section>
       : <section aria-label="Answer" className="answer-card">
-          <h3>Answer</h3>
+          <h3 ref={heading} tabIndex={-1}>Answer</h3>
           <p style={{ whiteSpace: "pre-line" }}>{answer.result.answer}</p>
           <h4>Sources in this meeting</h4>
           <ul className="detail-list">
@@ -92,6 +96,6 @@ export function AskMeetingPanel({ meetingId, meetingTitle }: { meetingId: string
             </li>)}
           </ul>
           <p className="field-hint">Check the answer against its sources before relying on it.</p>
-        </section>)}
+        </section>)}</div>
   </div>;
 }

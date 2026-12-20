@@ -1,4 +1,4 @@
-import { answersEnabled, describeAnswerError } from "../../utils/answerErrors";
+import { answersEnabled, describeAnswerError, isUsableAnswer } from "../../utils/answerErrors";
 import { Excerpt } from "../../components/ui/Excerpt";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
@@ -55,8 +55,7 @@ export default function IntelligencePage() {
     setAsking(true); setAnswerError("");
     try {
       const result = await crossMeetingApi.answer(submitted);
-      if (typeof result?.answer !== "string" || typeof result.insufficient_evidence !== "boolean"
-        || !Array.isArray(result.citations) || (!result.insufficient_evidence && !result.citations.length)) throw new ApiError("Missing citations", 502, "ANSWER_MALFORMED_OUTPUT");
+      if (!isUsableAnswer(result)) throw new ApiError("Missing citations", 502, "ANSWER_MALFORMED_OUTPUT");
       if (seq.current === id) setAnswer(result);
     } catch (error) {
       const reason = describeAnswerError(error);

@@ -15,15 +15,15 @@ automated results from things that need the model machine. Nothing was pushed or
 | IMP-05 speaker identity | Speaker kept per turn in prompts (engine and compound path) | `test_evidence_engine.py` | Whether the 3B model uses it better |
 | IMP-06 summary 404s | Expected absence confirmed; request now waits for durable status; real errors still distinct | `MeetingDetailsPage.test.tsx` (5 new tests) | Network-tab check on a live job |
 | IMP-07 memory | Admission, residency and release policy read from the code and documented with a decision rule; no change made (not justified without numbers) | `docs/operations/local-memory-and-residency.md`, guide §8 | All measurements; Ollama behavior after a cancelled request |
-| IMP-08 indexing authorization | Limit demonstrated in code; early-stop guard added; real fix proposed, needs owner choice | `index-authorization-window.md`, `test_index_authorization_window.py` | Live behavior on a long transcript; owner decision on the proposed fix |
+| IMP-08 indexing authorization | Limit demonstrated in code; early-stop guard added (elapsed-time aware, unverified vectors removed, distinct worker failure label); real fix proposed, needs owner choice | `index-authorization-window.md`, `test_index_authorization_window.py` | Live behavior on a long transcript; owner decision on the proposed fix |
 | IMP-09 assignee correction | Done: assign a participant of the meeting, clear, edit; AI suggestion kept as provenance | `task-editing.md`; PostgreSQL integration tests | Browser walkthrough |
 | IMP-10 deadline year | Root cause found and fixed; policy documented; audit found and fixed further wrong-date cases | `deadline-resolution.md`; `test_deadline_resolution.py` (30 tests) | `due_text` fidelity of the 3B model (guide §2) |
-| IMP-11 task editing/protection | Done: versioned edits, provenance, AI persistence proven insert-only | PostgreSQL integration (concurrency, retry safety) | |
-| IMP-12 hybrid structured+semantic | Exact filters for due date (meeting timezone) and unassigned; task-fact answers; partial-coverage wording | `test_cross_meeting_postgres_integration.py`, `test_evidence_engine.py` | Other aggregates (status counts, "pending approval") still rely on retrieval |
+| IMP-11 task editing/protection | Done: versioned edits, provenance, AI persistence proven insert-only | PostgreSQL integration (disposable embedded PostgreSQL 16.2 with timezone data) | Participants (9) and task editing (10) passed after the audit-1 fixes; cross-meeting (12, including daylight-saving change, unknown-zone fallback, status and assignee filters, owner edit reflected in the next query) passed after the audit-2 fixes. |
+| IMP-12 hybrid structured+semantic | Exact filters for due date (meeting timezone), unassigned, status and assignee, applied only when the whole question is explained by them; strict task-fact answers; partial-coverage wording; redacted per-unit trace and budget summary (a persisted answer-log store is not built) | `test_cross_meeting_postgres_integration.py`, `test_evidence_engine.py` | Other aggregates ("pending approval", ranges, project qualifiers) still rely on retrieval |
 | IMP-13 participant editing | Done: new table, add/edit/confirm/merge/remove, UI | `participant-management.md`; PostgreSQL integration | |
 | IMP-14 reference integrity | Done: same-meeting composite FK, SET NULL on the participant column only, version bumps on re-pointing | migration checks on real PostgreSQL 16 | Follow-up drafts hold no participant id (by design, documented) |
-| IMP-15 meeting Ask AI | Done: tab, explicit scope, no fallback, discards out-of-scope citations | `AskMeetingPanel.test.tsx`, `test_meeting_scope.py` | Live matrix (guide §7); answers stay dev-only by default |
-| IMP-16 scoped citation/auth | Done at Gateway, Meeting Service SQL and AI service; each fails closed | `test_meeting_scope.py`, PostgreSQL cross-owner tests | |
+| IMP-15 meeting Ask AI | Done in dev builds (answers are off in production builds by default): tab, explicit scope, no fallback, discards out-of-scope citations | `AskMeetingPanel.test.tsx`, `test_meeting_scope.py` | Live matrix (guide §7); answers stay dev-only by default |
+| IMP-16 scoped citation/auth | Done (dev builds for the UI) at Gateway, Meeting Service SQL and AI service; each fails closed | `test_meeting_scope.py`, PostgreSQL cross-owner tests | |
 
 ## Verification run (this machine, Windows, no Docker/Ollama)
 
@@ -71,11 +71,11 @@ automated results from things that need the model machine. Nothing was pushed or
 
 | Suite | Result |
 |---|---|
-| Backend `backend/tests` (full) | 1225 passed, 63 skipped, 3 failed. Two of the failures were new ablation-script tests that only failed in the full run (module-path pollution); fixed afterwards and verified in the same mixed order (43 passed). The third is `test_ollama_real_generation_verify::test_failed_report_preserves_partial_results` (Windows 8.3 short-path), unrelated to this work and also failing before it. The full run was not repeated after that fix. |
+| Backend `backend/tests` (full) | 1253 passed, 69 skipped (opt-in live/PostgreSQL/Redis suites), 0 failed. Run alone; the Celery heartbeat test is timing-sensitive under load. |
 | PostgreSQL integration (disposable PostgreSQL 16.2 with timezone data) | 25 passed: 9 participants, 10 task editing (including overdue counts against the date-only and timed conventions and AI-persistence safety), 6 cross-meeting filters and scope. Run after the audit fixes; later commits did not touch the Meeting Service. |
 | Migration 0001 to 0021 | Upgrade, backfill, every constraint, downgrade and re-upgrade verified on real PostgreSQL. |
-| Frontend | 183 passed in 20 files; type-check and production build pass. Upload page tests are timing-sensitive and can fail under CPU load (they also failed on a clean `HEAD` copy). |
-| Independent audit | A separate reviewer checked sections 4 to 7 of the plan against the code; its defects (wrong dates in ranges, military times and weekday plus day-number, ownership/lock order, dashboard timezone, confirmation carry-over, stale editors, recipient pairing) were fixed and tested, and four doc claims were corrected. |
+| Frontend | 191 passed in 21 files; type-check and production build pass. Upload page tests are timing-sensitive under CPU load (do not run suites concurrently). |
+| Independent audits | Two separate reviewers. Audit 1 (plan sections 4 to 7: dates, ownership/lock order, timezone, recipients, stale editors) and audit 2 (Gates E to G: typed-filter over-reach, task-fact wording, empty-result handling, scope notices, indexing guard accounting, trace fields, accessibility) found defects that were fixed and tested; doc claims were corrected. A selection-loop defect (second ranking pass skipped) was found while testing the trace and fixed. |
 
 Not run anywhere: Docker stack, Ollama, a browser, Gmail, and the Celery/Redis opt-in
 integration. See the live test guide.

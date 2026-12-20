@@ -173,7 +173,12 @@ meetings with an answer on screen: the previous answer must clear. Edit a task (
 deadline) and ask again: the answer reflects the edit. Second account: asking with another
 account's meeting id (use the API with its token from the browser session only, never paste
 tokens into reports) must be denied. Ask while a meeting is still processing: expect the
-"still being processed" message. Confirm Intelligence (global) and Search still work.
+"Still processing" card with the sentence "This meeting is still being processed. Ask again
+once processing and indexing have finished." (not "Not found"). If a meeting's indexing
+failed, expect "This meeting can’t be searched yet". Also ask "List all tasks due Dec 23"
+(exact list or "No tasks ... were found in this meeting.", no error), "List tasks due before
+Dec 23" (a normal model answer, not a wrong exact list), and "Who owns X?" where X has only
+an AI-suggested owner (the answer must say AI-suggested, unconfirmed). Confirm Intelligence (global) and Search still work.
 
 ## 8. Gate G: performance, 404s, memory, indexing window
 

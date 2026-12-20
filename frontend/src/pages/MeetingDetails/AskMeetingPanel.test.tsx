@@ -66,6 +66,33 @@ describe("AskMeetingPanel", () => {
     expect(screen.queryByText("Sources in this meeting")).toBeNull();
   });
 
+  it("shows the processing and indexing notices as such, not as 'not found'", async () => {
+    vi.mocked(crossMeetingApi.answer).mockResolvedValueOnce({ answer: "This meeting is still being processed. Ask again once processing and indexing have finished.", insufficient_evidence: true, citations: [] });
+    renderPanel();
+    ask("Anything?");
+    expect(await screen.findByText("Still processing")).toBeInTheDocument();
+    expect(screen.getByText(/Ask again once processing and indexing have finished/)).toBeInTheDocument();
+    expect(screen.queryByText("Not found in this meeting")).toBeNull();
+    vi.mocked(crossMeetingApi.answer).mockResolvedValueOnce({ answer: "This meeting's transcript could not be indexed, so it cannot be searched yet. Retry its processing from the meeting page, then ask again.", insufficient_evidence: true, citations: [] });
+    fireEvent.click(screen.getByRole("button", { name: "Ask this meeting" }));
+    expect(await screen.findByText("This meeting can’t be searched yet")).toBeInTheDocument();
+    expect(screen.queryByText("Not found in this meeting")).toBeNull();
+  });
+
+  it("moves focus to the result, keeps the question box focusable while asking, and announces politely", async () => {
+    let resolve!: (value: CrossMeetingAnswer) => void;
+    vi.mocked(crossMeetingApi.answer).mockImplementation(() => new Promise((r) => { resolve = r; }));
+    const { container } = renderPanel();
+    ask("Who owns it?");
+    const box = screen.getByLabelText("Question about this meeting");
+    expect(box).toHaveAttribute("readonly");
+    expect(box).not.toBeDisabled();
+    resolve(supported);
+    const heading = await screen.findByRole("heading", { name: "Answer" });
+    await waitFor(() => expect(heading).toHaveFocus());
+    expect(container.querySelector("[aria-live='polite']")).toContainElement(heading);
+  });
+
   it("discards an answer that cites another meeting", async () => {
     vi.mocked(crossMeetingApi.answer).mockResolvedValue({
       ...supported, citations: [{ source_type: "task", record_id: "t9", meeting_id: OTHER, start_ms: null, end_ms: null }] });
@@ -80,9 +107,9 @@ describe("AskMeetingPanel", () => {
     renderPanel();
     ask("Anything?");
     expect(await screen.findByRole("alert")).toHaveTextContent("failed validation");
-    vi.mocked(crossMeetingApi.answer).mockResolvedValueOnce({ answer: "No tasks due on 30 Dec 2026 were found in your meetings.", insufficient_evidence: false, citations: [] });
+    vi.mocked(crossMeetingApi.answer).mockResolvedValueOnce({ answer: "No tasks due on 30 Dec 2026 were found in this meeting.", insufficient_evidence: false, citations: [] });
     fireEvent.click(screen.getByRole("button", { name: "Ask this meeting" }));
-    expect(await screen.findByText(/No tasks due on 30 Dec 2026/)).toBeInTheDocument();
+    expect(await screen.findByText(/No tasks due on 30 Dec 2026 were found in this meeting/)).toBeInTheDocument();
   });
 
   it("maps failures to safe messages", async () => {

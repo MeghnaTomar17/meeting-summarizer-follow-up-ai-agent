@@ -18,11 +18,23 @@ export interface CrossMeetingAnswer {
   citations: { source_type: string; record_id: string; meeting_id: string; start_ms: number | null; end_ms: number | null }[];
 }
 
+// Aborts when either signal does. Uses AbortSignal.any where it exists, otherwise forwards both by hand
+// so a Cancel is never silently dropped.
+export function combineSignals(first: AbortSignal, second: AbortSignal): AbortSignal {
+  if (typeof AbortSignal.any === "function") return AbortSignal.any([first, second]);
+  const joined = new AbortController();
+  for (const source of [first, second]) {
+    if (source.aborted) { joined.abort(source.reason); break; }
+    source.addEventListener("abort", () => joined.abort(source.reason), { once: true });
+  }
+  return joined.signal;
+}
+
 export const crossMeetingApi = {
   // ``meetingId`` restricts the answer to exactly that meeting; the server enforces it.
   answer: (question: string, meetingId?: string, cancel?: AbortSignal) => {
     const timeout = AbortSignal.timeout(import.meta.env.VITE_TASK06_LONG_ANSWER === "1" ? 1_020_000 : 215_000);
-    const signal = cancel && typeof AbortSignal.any === "function" ? AbortSignal.any([timeout, cancel]) : timeout;
+    const signal = cancel ? combineSignals(timeout, cancel) : timeout;
     return apiClient.post<CrossMeetingAnswer>("intelligence/questions", meetingId ? { question, meeting_id: meetingId } : { question }, { signal });
   },
   retrieveEvidence: (query: string) => apiClient.post<CrossMeetingEvidenceResponse>("intelligence/evidence", {

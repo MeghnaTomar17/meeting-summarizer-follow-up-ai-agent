@@ -19,3 +19,18 @@ export function describeAnswerError(error: unknown): string {
   if (error instanceof ApiError && error.status === 404) return "This meeting is no longer available.";
   return (error instanceof ApiError && reasons[error.code]) || "Local inference is unavailable. Check diagnostics before retrying.";
 }
+
+export interface AnswerLike { answer?: unknown; insufficient_evidence?: unknown; citations?: unknown }
+
+// The one answer without citations that is valid: an exhaustive "no matching task" result computed from the
+// database (it cites nothing because nothing matched). Anything else supported must cite its sources.
+export const isExactNoTaskAnswer = (answer: string): boolean => /^No tasks .+ were found in (?:your meetings|this meeting)\.$/.test(answer);
+
+export function isUsableAnswer(result: AnswerLike | null | undefined): boolean {
+  if (typeof result?.answer !== "string" || typeof result.insufficient_evidence !== "boolean" || !Array.isArray(result.citations)) return false;
+  return result.insufficient_evidence || result.citations.length > 0 || isExactNoTaskAnswer(result.answer);
+}
+
+// Gateway notices for a scoped meeting that cannot be searched yet (not a "not found").
+export const isProcessingNotice = (answer: string): boolean => answer.startsWith("This meeting is still being processed");
+export const isIndexingFailedNotice = (answer: string): boolean => answer.startsWith("This meeting's transcript could not be indexed");

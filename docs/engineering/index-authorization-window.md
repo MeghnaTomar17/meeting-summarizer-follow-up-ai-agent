@@ -10,7 +10,11 @@
   the source with the **same bearer** against the Meeting Service three times: before
   embedding, after embedding, and after the vector write. The Meeting Service verifies
   the token again each time (`routes/transcripts.py`), so an expired token fails closed.
-* The Worker's HTTP budget for the Search request is 300 s (local profile).
+* The Worker's HTTP budget for the Search request is 300 s in the local profile (60 s is
+  the code default of `index_request_timeout_seconds`; confirm the value in your launcher
+  or settings). The "120 s" validity is the token cap in
+  `shared/security/transcript_indexing_authorization.py`; the "about 100 s" below is that
+  cap minus the 15 s reserve, minus the time the eligibility check before embedding takes.
 * Therefore a transcript whose embedding takes longer than the remaining validity (about
   120 s after issue) can never complete: the work finishes, the post-embedding re-check
   is rejected, nothing is published (fail closed), a bounded retry is consumed, and a
@@ -28,11 +32,20 @@ disabled, and no expired authorization is accepted.
 now reads the remaining validity of the already-verified token and gives the embedding
 stage `remaining - 15 s` (reserved for the two re-checks and the upsert). If embedding would
 outlive that, it is cancelled and the request fails with `INDEX_AUTHORIZATION_WINDOW`
-(HTTP 503) **before any write**; an already-spent window never starts embedding.
+(HTTP 503) **before any write**; an already-spent window never starts embedding. Time
+already spent inside the call (the pre-embedding source check is an HTTP request) counts
+against the window. If the final re-check after the vector write cannot run at all (for
+example the authorization expired meanwhile), the vectors just written are removed on a
+best-effort basis before the request fails, so nothing unverified stays searchable; a
+failing cleanup never hides the original failure and the retry replaces the vectors.
 
 This does not make long transcripts index; it stops wasting up to 300 s of CPU and memory
-on a result that would be rejected, leaves no partial vectors, and gives a distinct,
-countable error instead of a generic "unavailable". Tests: `test_index_authorization_window.py`
+on a result that would be rejected, leaves no partial vectors, and gives a distinct error
+instead of a generic "unavailable": in the Search service logs and response code
+`INDEX_AUTHORIZATION_WINDOW`, and in the Worker's job record as failure category
+`authorization_window_exceeded` (stored in the same retryable way as `search_unavailable`;
+retry counts, leases and queue behaviour are unchanged). Counting these needs a query on
+the job table or the Search logs; there is no metric endpoint. Tests: `test_index_authorization_window.py`
 (no write on timeout, all three re-checks still enforced, a revision that changes after
 embedding is still rejected and cleaned, ordinary failures still sanitized, TTL cap and
 expiry rejection unchanged).

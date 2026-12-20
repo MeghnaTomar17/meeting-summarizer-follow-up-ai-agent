@@ -1,6 +1,7 @@
 # Shared answer pipeline and meeting-scoped Ask AI (stabilization Gates E and F)
 
-Covers IMP-02, IMP-03, IMP-05, IMP-12 (Gate E) and IMP-15, IMP-16 (Gate F).
+Covers IMP-02, IMP-03, IMP-05 (Gate E) and IMP-15, IMP-16 (Gate F). IMP-12 (answer
+diagnostics) is partly done: see "Trace/logging" and "Not done".
 Everything below that needs a running model is **unmeasured here**; the test guide
 (`docs/operations/stabilization-live-test-guide.md`) has the procedures.
 
@@ -30,7 +31,9 @@ live ablation in the test guide confirms or refutes it.
 ```
 question + owner-scoped retrieval (structured page + semantic chunks)
    -> analysis (shared/utils/question_analysis.py): intents, entities, quoted phrases,
-      typed filters (due_on, unassigned) - allowlisted values, never SQL, never a model
+      typed filters (due_on, unassigned, statuses, assignee) - allowlisted values, never
+      SQL, never a model; applied only when EVERY word of the question is explained by a
+      filter, otherwise no filter is used and the question takes the normal path
    -> exact data first:
         list/count with a typed filter  -> answered from the authorized DB page
         one clearly matching task       -> owner/deadline from its canonical record
@@ -57,27 +60,57 @@ Key properties:
   `meeting_timezone`; meetings expose their timezone. Deadlines are rendered in the
   meeting's zone ("22 Dec 2026, 17:00 IST", "23 Dec 2026 (date only)").
 * **Exhaustive aggregates**: `due_on` (calendar day in each task's own meeting
-  timezone) and `unassigned_only` are parameterized SQL filters. For these the
-  gateway fetches one page of up to 100 and the answer states "Showing N of M ...
-  partial" when `M > N`. A definite empty result is "No tasks ... were found", not an
-  abstention, because the query is exhaustive for the owner. Top-k is never used to
-  claim completeness.
-* **Task-fact answers** need the task itself to cover at least 60% of the question's
-  topic words, a score of at least 0.55 and a 0.15 margin over the runner-up;
-  otherwise the engine-selected evidence goes to the model. The answer names the
-  task, labels an AI-suggested assignee "AI-suggested, unconfirmed", and says "no
-  assignee / no deadline recorded" instead of guessing. (For "Who owns payment
-  idempotency?" the task title lacks "payment", so it deliberately goes to the model.)
-* **Abstention**: deterministic only when there is no evidence at all, or a topic
-  question has neither a lexical nor a semantic match. Otherwise the model decides,
-  as before; the semantic score is a prior, so approximate retrieval still reaches it.
+  timezone; an unknown zone falls back to UTC), `unassigned_only`, `statuses` and
+  `assignee` are parameterized SQL filters. They are derived only from an explicit
+  date ("Dec 23"), "unassigned", a status word or "assigned to / <name>'s". Anything
+  the filters cannot express discards ALL filters and the question goes to the normal
+  path: before/after/by/between, "not", "overdue", relative days (tomorrow, Friday: the
+  viewer's timezone is unknown), project or topic qualifiers ("for Atlas"), "completed
+  by <person>", "not done" (it would also include cancelled work). For a filtered
+  question the gateway fetches one page of up to 100 and the answer states "Showing N
+  of M ... the list is partial" when `M > N` or when the 7000-character cap trims the
+  list. A zero result for date/status/unassigned filters is "No tasks ... were found in
+  your meetings / in this meeting"; the UI accepts that one sentence without citations
+  (nothing matched, so nothing can be cited) and rejects any other uncited claim. A
+  zero result for an *assignee* filter is not turned into a definite "no tasks": the name
+  may be a project or a misread word, so the question continues to the model. A first name
+  that matches several people is stated ("The name matches more than one person: ...").
+  "Unassigned" means no assignee is recorded (no owner choice, member or AI suggestion);
+  the answer says the transcript is not searched for statements that something is
+  unassigned.
+* **Task-fact answers** are only for an explicit ownership question ("who owns /
+  is responsible for / is assigned") or deadline question ("deadline / due date / when
+  is it due"), never for a loose "who approved" or "when is the release". The task
+  itself must contain EVERY topic word of the question, score at least 0.55 and lead
+  the runner-up by 0.15; otherwise the engine-selected evidence goes to the model. The
+  answer begins "Closest matching task <title>", words an owner-chosen assignee as
+  "assigned to" and an AI guess as "suggested assignee X (AI-suggested, unconfirmed)",
+  and when the asked-for fact (owner or deadline) is not recorded it does NOT answer
+  "none recorded": the question goes to the model so the transcript can be consulted.
+  Owner-chosen assignees may be a meeting participant or a workspace member (shown as
+  "a workspace member"; no display name is stored for a login).
+* **Abstention**: deterministic only when there is no evidence at all. The relevance
+  floor trims the lexical tail of the selected evidence; it does not by itself abstain,
+  because the semantic prior is min-max normalised within the retrieved set and so always
+  gives the best chunk a high score. Whether the evidence answers the question is the
+  model's decision, as before.
+* **Conflicts**: the model is told that a task record with `assignee_source "owner"` (and
+  its `due_local`) overrides conflicting transcript wording and that `ai_suggestion` is
+  unverified. This is an instruction, not a guarantee; it is covered by a prompt test and
+  a PostgreSQL test that an owner's edit is what the next query reports, and the model's
+  behaviour on a contradiction is a live-test item.
 * **Safety unchanged**: citations are rebuilt server-side from retrieved records and
   must be among the ids the model was shown; money, recurrence, overdue and unresolved
   checks are untouched; transcript text stays untrusted data; nothing is cached across
   requests; no model, timeout, retry, lease or queue setting changed.
 * **Trace/logging**: `answer_selection candidates=.. selected=.. omitted=.. est_tokens=..
-  top_score=..` and `answer_aggregate` / `answer_task_fact` lines carry counts only.
-  `EvidenceSelection.trace` has ids, kinds, scores and sizes for diagnostics, never text.
+  top_score=..`, `answer_selection_ms`, `answer_retrieval_ms` and `answer_aggregate` /
+  `answer_task_fact` lines carry counts and timings only. At DEBUG level `answer_trace`
+  lists, per unit, id, kind, score, token size, selected flag, reason (`selected`,
+  `context`, `small_set`, `below_cutoff`, `duplicate`, `over_budget`, `not_reached`),
+  meeting id and revision (the transcript id of a chunk), and `answer_trace_summary` gives
+  the budget, evidence tokens, fixed prompt and output reserve, counts omitted per reason
+  and the abstention reason. Never source text.
 
 ## Gate F: meeting-scoped Ask AI
 
@@ -108,13 +141,15 @@ Key properties:
 
 ## Not done (stated so nothing is assumed)
 
-* **Hybrid breadth**: aggregates are exact for `due_on` and `unassigned`. Other
-  aggregates (status counts, "pending approval", "deferred items") still rely on
-  retrieval and the model and are reported as non-exhaustive by the model's wording.
-  Typed filters for them would be a further extension.
+* **Hybrid breadth**: aggregates are exact for `due_on`, `unassigned`, task status and
+  assignee, alone or combined, when the whole question is explained by them. Other
+  aggregates ("pending approval", "deferred items", date ranges, "by <person> completed",
+  project-qualified lists) still rely on retrieval and the model.
 * **Conflict handling** between a corrected canonical fact and an old AI extraction is
-  covered only where structured facts are used directly (they are canonical); the model
-  path is told to prefer structured task facts (existing instruction).
+  instruction-level on the model path (see "Conflicts"); there is no post-check that the
+  model's wording respects it.
+* **IMP-12 in full** (a persisted answer-log store or dashboard) is not built; logs and
+  the DEBUG trace are the diagnostics, summarised by `scripts/summarize_answer_logs.py`.
 * **Cross-meeting source coverage** is enforced per meeting for relevant units; no
   claim is made for questions whose evidence is not retrieved at all.
 * **Live measurements** (accuracy on the section 12 matrix, abstention rates, token and
@@ -122,7 +157,8 @@ Key properties:
 
 ## Tests
 
-* `test_evidence_engine.py`: question analysis (intents, typed filters, hostile text),
+* `test_evidence_engine.py`: question analysis (intents, typed filters and the cases that
+  must NOT filter, strict owner/deadline detection, hostile text), trace reasons,
   the Atlas scenario (small speaker-labelled prompt, at most 40% of the baseline),
   budget, coverage, duplicates, determinism, trace without text, citation ids, exact
   list/count/partial/none answers, task-fact answers and their refusals, scope
