@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "../../components/ui/Button";
 import { Dialog } from "../../components/ui/Dialog";
 import { StatusBadge } from "../../components/ui/StatusBadge";
@@ -23,6 +23,12 @@ export function ParticipantsPanel({ meetingId, initial, onReload }: { meetingId:
   const [notice, setNotice] = useState("");
   const [removal, setRemoval] = useState<{ participant: ParticipantRecord; tasks: number } | null>(null);
   useEffect(() => setItems(initial), [initial]);
+  const container = useRef<HTMLDivElement>(null);
+  // Return focus to the row's action after an editor closes (the trigger was unmounted while it was open).
+  function closeEditor(id: string, action: "edit" | "merge") {
+    setMode(null);
+    requestAnimationFrame(() => container.current?.querySelector<HTMLElement>(`[data-participant-action="${action}:${id}"]`)?.focus());
+  }
 
   function replace(updated: ParticipantRecord) {
     setItems((current) => current.map((item) => (item.id === updated.id ? updated : item)));
@@ -58,7 +64,7 @@ export function ParticipantsPanel({ meetingId, initial, onReload }: { meetingId:
     setRemoval(null);
   }, "Couldn’t remove this participant. Try again.");
 
-  return <div className="participants-panel">
+  return <div className="participants-panel" ref={container}>
     <p className="field-hint">Names come from the meeting form. Correct spellings, add anyone missing, and confirm who each person is. An email is only what you enter: nothing is guessed from a name, and the transcript is never changed.</p>
     <AddParticipant meetingId={meetingId} busy={busy} run={run} onAdded={(created) => { setItems((current) => [...current, created]); setNotice(`${created.display_name} added.`); }} />
     {notice && <p role="status">{notice}</p>}
@@ -74,13 +80,13 @@ export function ParticipantsPanel({ meetingId, initial, onReload }: { meetingId:
           {participant.source === "owner_added" && <span>Added by you</span>}
         </div>
         {mode?.id === participant.id && mode.kind === "edit" && <EditForm meetingId={meetingId} participant={participant} busy={busy} run={run}
-          onSaved={(updated) => { replace(updated); setMode(null); setNotice(`${updated.display_name} saved.`); }} onCancel={() => setMode(null)} />}
+          onSaved={(updated) => { replace(updated); closeEditor(updated.id, "edit"); setNotice(`${updated.display_name} saved.`); }} onCancel={() => closeEditor(participant.id, "edit")} />}
         {mode?.id === participant.id && mode.kind === "merge" && <MergeForm meetingId={meetingId} participant={participant} others={items.filter((item) => item.id !== participant.id)} busy={busy} run={run}
-          onMerged={(target, removedId, moved) => { setItems((current) => current.filter((item) => item.id !== removedId).map((item) => (item.id === target.id ? target : item))); setMode(null); setNotice(`Merged into ${target.display_name}${moved ? `; ${moved} task(s) moved.` : "."}`); }} onCancel={() => setMode(null)} />}
+          onMerged={(target, removedId, moved) => { setItems((current) => current.filter((item) => item.id !== removedId).map((item) => (item.id === target.id ? target : item))); setMode(null); setNotice(`Merged into ${target.display_name}${moved ? `; ${moved} task(s) moved.` : "."}`); }} onCancel={() => closeEditor(participant.id, "merge")} />}
         {!(mode?.id === participant.id) && <div className="participant-actions">
-          <Button type="button" disabled={busy} aria-label={`Edit ${participant.display_name}`} onClick={() => { setError(null); setMode({ kind: "edit", id: participant.id }); }}>Edit</Button>
+          <Button type="button" disabled={busy} aria-label={`Edit ${participant.display_name}`} data-participant-action={`edit:${participant.id}`} onClick={() => { setError(null); setMode({ kind: "edit", id: participant.id }); }}>Edit</Button>
           {participant.identity_state !== "confirmed" && <Button type="button" disabled={busy} aria-label={`Confirm identity of ${participant.display_name}`} onClick={() => void confirmIdentity(participant)}>Confirm identity</Button>}
-          {items.length > 1 && <Button type="button" disabled={busy} aria-label={`Merge ${participant.display_name} into another participant`} onClick={() => { setError(null); setMode({ kind: "merge", id: participant.id }); }}>Merge…</Button>}
+          {items.length > 1 && <Button type="button" disabled={busy} aria-label={`Merge ${participant.display_name} into another participant`} data-participant-action={`merge:${participant.id}`} onClick={() => { setError(null); setMode({ kind: "merge", id: participant.id }); }}>Merge…</Button>}
           <Button type="button" disabled={busy} aria-label={`Remove ${participant.display_name}`} onClick={() => void askRemove(participant)}>Remove</Button>
         </div>}
       </li>)}
@@ -126,7 +132,16 @@ function EditForm({ meetingId, participant, busy, run, onSaved, onCancel }: { me
   const [name, setName] = useState(participant.display_name);
   const [email, setEmail] = useState(participant.email ?? "");
   const [confirmed, setConfirmed] = useState(participant.identity_state === "confirmed");
+  const [touched, setTouched] = useState(false);
   const [validation, setValidation] = useState("");
+  const first = useRef<HTMLInputElement>(null);
+  useEffect(() => first.current?.focus(), []);
+  // A different address is a different identity claim: the confirmation is withdrawn until the
+  // owner ticks the box again, so it can never be carried over to a new address by default.
+  function changeEmail(value: string) {
+    setEmail(value);
+    if (!touched) setConfirmed(participant.identity_state === "confirmed" && value.trim() === (participant.email ?? ""));
+  }
   function submit(event: FormEvent) {
     event.preventDefault();
     const trimmedName = name.trim();
@@ -148,10 +163,10 @@ function EditForm({ meetingId, participant, busy, run, onSaved, onCancel }: { me
     }, "Couldn’t save this participant. Check the name and email, then try again.");
   }
   return <form className="participant-form" onSubmit={submit} aria-label={`Edit ${participant.display_name}`} noValidate>
-    <label>Name<input value={name} maxLength={200} onChange={(event) => setName(event.target.value)} aria-invalid={!!validation} /></label>
-    <label>Email (optional)<input type="email" value={email} maxLength={254} onChange={(event) => setEmail(event.target.value)} /></label>
-    <label className="checkbox-row"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /> I confirm this person and email are correct</label>
-    {participant.identity_state === "confirmed" && email.trim() !== (participant.email ?? "") && <p className="field-hint">Changing the email withdraws the confirmation unless the box stays checked.</p>}
+    <label>Name<input ref={first} value={name} maxLength={200} onChange={(event) => setName(event.target.value)} aria-invalid={!!validation} /></label>
+    <label>Email (optional)<input type="email" value={email} maxLength={254} onChange={(event) => changeEmail(event.target.value)} /></label>
+    <label className="checkbox-row"><input type="checkbox" checked={confirmed} onChange={(event) => { setTouched(true); setConfirmed(event.target.checked); }} /> I confirm this person and email are correct</label>
+    {participant.identity_state === "confirmed" && email.trim() !== (participant.email ?? "") && <p className="field-hint">Changing the email withdraws the confirmation. Tick the box to confirm the new address.</p>}
     <div className="participant-actions">
       <Button type="submit" variant="primary" disabled={busy}>{busy ? "Saving…" : "Save"}</Button>
       <Button type="button" data-cancel disabled={busy} onClick={onCancel}>Cancel</Button>

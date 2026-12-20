@@ -33,7 +33,12 @@ def _coerce_recipient(item: object) -> object:
     if isinstance(item, str):
         text = item.strip()
         return {"email": text} if "@" in text else {"name": text}
-    return item if isinstance(item, (dict, FollowUpRecipient)) else None
+    if isinstance(item, FollowUpRecipient):
+        return item
+    if isinstance(item, dict):
+        # A non-text name or email is junk, not a reason to fail the draft.
+        return {key: (item.get(key) if isinstance(item.get(key), str) else None) for key in ("name", "email")}
+    return None
 
 
 class FollowUpDraft(BaseModel):

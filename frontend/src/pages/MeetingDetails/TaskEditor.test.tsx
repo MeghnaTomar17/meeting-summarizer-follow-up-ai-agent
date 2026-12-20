@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { TaskEditor } from "./TaskEditor";
 import { meetingApi, type ParticipantRecord, type TaskRecord } from "../../services/meetingApi";
 import { ApiError } from "../../utils/apiClient";
@@ -143,5 +144,52 @@ describe("TaskEditor", () => {
     vi.mocked(meetingApi.listParticipants).mockResolvedValue({ items: [] });
     setup();
     expect(await screen.findByText(/no participants yet/)).toBeInTheDocument();
+  });
+
+  it("is fully keyboard operable: logical tab order and Enter saves", async () => {
+    vi.mocked(meetingApi.updateTask).mockResolvedValue({ ...task, version: 4, title: "Renamed" });
+    const user = userEvent.setup({ delay: null });
+    const { onSaved } = setup();
+    await waitFor(() => expect(screen.getByLabelText("Assignee")).toBeEnabled());
+    const order = ["Title", "Description (optional)", "Assignee", "Date", "Time (optional)"];
+    await user.click(screen.getByLabelText("Title"));
+    for (const [index, label] of order.entries()) {
+      expect(screen.getByLabelText(label)).toHaveFocus();
+      if (index < order.length - 1) await user.tab();
+    }
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Clear deadline" })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await user.click(screen.getByLabelText("Title"));
+    await user.clear(screen.getByLabelText("Title"));
+    await user.type(screen.getByLabelText("Title"), "Renamed{Enter}");
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(meetingApi.updateTask).toHaveBeenCalledWith("m1", "t1", { expected_version: 3, title: "Renamed" });
+  }, 20000);
+
+  it("focuses the title on open and saves against the version it was opened on", async () => {
+    vi.mocked(meetingApi.updateTask).mockRejectedValue(new ApiError("This task was changed elsewhere. Reload and try again.", 409, "CONFLICT"));
+    const onReload = vi.fn();
+    const { rerender } = render(<TaskEditor task={task} zone="Asia/Kolkata" onSaved={vi.fn()} onCancel={vi.fn()} onReload={onReload} />);
+    expect(screen.getByLabelText("Title")).toHaveFocus();
+    // The task is changed elsewhere while the form is open (new version, new title).
+    rerender(<TaskEditor task={{ ...task, version: 9, title: "Changed in another tab" }} zone="Asia/Kolkata" onSaved={vi.fn()} onCancel={vi.fn()} onReload={onReload} />);
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Mine" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("alert");
+    // It still saved against the version it was opened on, so the server can refuse it.
+    expect(meetingApi.updateTask).toHaveBeenCalledWith("m1", "t1", { expected_version: 3, title: "Mine" });
+  });
+
+  it("announces problems through alert regions tied to the form and exposes it as a named form", () => {
+    setup();
+    expect(screen.getByRole("form", { name: "Edit task Set up cost dashboard" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter a task title.");
+    expect(screen.getByLabelText("Title")).toHaveAttribute("aria-invalid", "true");
   });
 });

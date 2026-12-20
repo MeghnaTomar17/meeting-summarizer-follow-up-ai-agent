@@ -48,10 +48,15 @@ No migration. No queue, lease, retry or timeout change.
   gives 2027-01-05; a meeting on 3 Jan 2027 and "December 20" gives none.
 * **Relative words**: `today`, `tomorrow`, and a bare or "this" weekday (the next
   such weekday strictly after the meeting date) resolve only with a reference.
-  `next/last <weekday>`, ranges, `12/23`, "the 23rd", "next week" are ambiguous: no
-  deadline.
-* **Clock time**: an explicit time ("5 PM", "17:30", "noon") is kept. Several
-  different times keep the date and drop the time.
+  `next/last <weekday>`, "next week" are ambiguous: no deadline.
+* **Ambiguity beats a wrong date** (found by the independent audit and fixed):
+  numeric `12/23` anywhere; a day number that cannot be tied to a month ("the 23rd",
+  "Monday the 28th"); ranges and choices ("22-24", "Dec 22 to 24", "22 or 23"); and an
+  explicit year more than 5 years from the meeting (a misread "2000") all give no
+  deadline. "1930 hours" is a time, never a year.
+* **Clock time**: kept only when unambiguous ("5 PM", "17:30", "09:30", "noon",
+  "1930 hours"). Several different times, a bare "5:00", "12 AM", or any phrase naming
+  a zone ("5 PM EST") keep the date and store it date-only; the instant is never guessed.
 * **Date-only** deadlines are stored as the last microsecond of the local day
   (`…23:59:59.999999`). `is_date_only` (backend) and `isDateOnlyDeadline`
   (frontend) recognise this convention, so the UI shows a date and never an
@@ -60,10 +65,13 @@ No migration. No queue, lease, retry or timeout change.
 * **Unknown stays null**: ungrounded quotes, ambiguous phrases, a missing
   reference for a year-less phrase, and an unquoted model date outside
   `[meeting date, +366 days]` all give `due_at = NULL`. The task is kept.
-* **Fail closed (unchanged behavior)**: a stated deadline with no meeting
-  timezone, an unknown timezone, or a local time skipped by a clock change
-  raises `DeadlineRepresentationError`, which fails the tasks operation with
-  `domain_mapping_failed`, as it did before.
+* **Fail closed**: a deadline that resolved to a date but has no meeting timezone, an
+  unknown timezone, or a local time skipped by a clock change raises
+  `DeadlineRepresentationError`, which fails the tasks operation with
+  `domain_mapping_failed`. Text that resolves to nothing never raises. (The audit
+  noted that, because `due_text` is now filled for almost every deadline, this trigger
+  is broader than before for meetings **without a timezone**; the web form always
+  sends one.)
 
 ## Compatibility and behavior changes
 
@@ -74,9 +82,9 @@ No migration. No queue, lease, retry or timeout change.
 * A meeting created without a date or timezone gets deadlines only from
   explicit full dates in the transcript (a timezone is still required to store
   any deadline).
-* The overview drawer has no meeting timezone in its payload, so it formats in
-  the browser zone. A date-only deadline can show a different day only if the
-  viewer's zone is far from the meeting's. The meeting page uses the meeting zone.
+* The overview drawer now receives each task's meeting timezone and formats in it
+  (it previously used the browser zone, which showed the wrong day for any viewer
+  east or west of the meeting's offset).
 * Rollback: revert the Gate A commit(s). No data was rewritten, no schema changed.
 
 ## Existing records

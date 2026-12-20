@@ -272,6 +272,8 @@ class ParticipantService:
     # ---- helpers ---------------------------------------------------------
     async def _lock_owned_meeting(self, meeting_id: str, user_id: UUID) -> Meeting:
         """Authorize, then serialize concurrent edits of this meeting's participants."""
+        # Authorize first without a lock, so a non-owner can never hold the owner's lock.
+        await self._meeting_service.require_owned_meeting(meeting_id, user_id)
         return await self._meeting_service.require_owned_meeting(
             meeting_id, user_id, for_update=True
         )
@@ -308,17 +310,21 @@ class ParticipantService:
     async def _insert(self, participant: MeetingParticipant) -> None:
         try:
             await self._repository.add(participant)
-        except IntegrityError:
+        except IntegrityError as error:
             await self._session.rollback()
-            raise ConflictError(DUPLICATE_NAME_MESSAGE) from None
+            raise ConflictError(self._duplicate_message(error)) from None
 
     async def _flush(self) -> None:
         try:
             await self._session.flush()
-        except IntegrityError:
+        except IntegrityError as error:
             # The pre-checks make this a lost race; never surface a raw DB error.
             await self._session.rollback()
-            raise ConflictError(DUPLICATE_NAME_MESSAGE) from None
+            raise ConflictError(self._duplicate_message(error)) from None
+
+    @staticmethod
+    def _duplicate_message(error: IntegrityError) -> str:
+        return DUPLICATE_EMAIL_MESSAGE if "meeting_email" in str(error.orig) else DUPLICATE_NAME_MESSAGE
 
     async def _sync_mirror(self, meeting: Meeting) -> None:
         rows = await self._repository.list_for_meeting(meeting.id)

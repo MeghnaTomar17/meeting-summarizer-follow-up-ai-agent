@@ -35,7 +35,7 @@ Integrity enforced by the database, not only by code:
   meeting_id)`. If a participant is deleted only that column is cleared
   (`ON DELETE SET NULL (assignee_participant_id)`, PostgreSQL 15+), so no
   dangling reference can exist and a task can never point at another meeting's
-  person. Nothing sets this column yet; the task editor (Gate C) will.
+  person. It is set by the owner's task editor (Gate C, see task-editing.md).
 
 `meetings.participants` remains and mirrors the current display names so older
 readers keep working. It is rewritten in the same transaction as every change.
@@ -90,7 +90,7 @@ Rules:
   drafts to participants, and resolving "no email" recipients through this table,
   is Gate D.
 * **Search and indexing**: participants are not indexed, so no reindex is needed.
-  Analytics do not read participants (speaker counts come from the transcript).
+  Speaker counts in analytics still come from the transcript; the overview's open-task rows join the participant's current name (Gate C).
 * **Task assignee editor** and showing the participant on a task is Gate C.
 * A new transcript revision does not affect participants (they belong to the
   meeting, not a revision).
@@ -101,10 +101,11 @@ Rules:
   ignoring case, first spelling wins, blank or over-long entries skipped), then
   adds the task column and constraint. It is additive; old code that ignores the
   table still works.
-* **The Task 06 launcher now pins head 0020** (`scripts/task06.py`,
-  `scripts/task06_stack.py`). An isolated database at 0019 must be migrated with
+* **The Task 06 launcher pins the current head** (`scripts/task06.py`,
+  `scripts/task06_stack.py`; 0021 after Gate C, which includes this migration). An
+  isolated database at an older revision must be migrated with
   `task06.py migrate` (which already refuses to run while jobs or sessions are
-  active). `diagnose` still accepts 0018 and 0019. Nothing was migrated on any
+  active). `diagnose` still accepts 0018 to 0020. Nothing was migrated on any
   existing database.
 * Rollback: `alembic downgrade 0019_google_delivery` drops the column and table.
   Owner edits made through this feature (renames, emails, confirmations, merges,

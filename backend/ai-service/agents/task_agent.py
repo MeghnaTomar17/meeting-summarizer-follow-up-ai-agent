@@ -22,14 +22,16 @@ class TaskCandidate(BaseModel):
     description: str | None = Field(default=None, min_length=1, max_length=2000)
     assignee_name: str | None = Field(default=None, min_length=1, max_length=200)
     due_date: date | None = None
-    due_text: str | None = Field(default=None, min_length=1, max_length=120)
+    due_text: str | None = Field(default=None)
 
-    @field_validator("due_text")
+    @field_validator("due_text", mode="before")
     @classmethod
-    def reject_blank_due_text(cls, value: str | None) -> str | None:
-        if value is not None and not value.strip():
-            raise ValueError("Deadline text must not be blank.")
-        return value
+    def tolerate_loose_due_text(cls, value: object) -> object:
+        """A blank, non-text or over-long quote means "no usable quote", never a failed task list."""
+        if not isinstance(value, str):
+            return None
+        value = value.strip()
+        return value if 0 < len(value) <= 120 else None
 
     @field_validator("title")
     @classmethod

@@ -28,7 +28,7 @@ from shared.database.models.transcript import Transcript
 from shared.database.models.processing_job import ProcessingJobRecord
 from shared.database.models.job_outbox_event import JobOutboxEvent
 from shared.exceptions.common import ConflictError, ForbiddenError, NotFoundError
-from shared.utils.participants import name_key
+from shared.utils.participants import name_key, normalize_participant_names
 from shared.exceptions.common import ValidationError as AppValidationError
 from shared.schemas.meeting import MeetingCollectionItem, MeetingCreateRequest, MeetingPublic, MeetingUpdate
 from shared.schemas.meeting import MeetingStatus as SchemaMeetingStatus
@@ -545,7 +545,11 @@ class MeetingService:
             # Participants are managed through their own owner-scoped endpoints so
             # identity, confirmation and task references stay consistent. A list
             # that equals the current one is accepted as a no-op.
-            current = {name_key(str(name)) for name in meeting.participants or []}
+            try:
+                legacy = normalize_participant_names([str(name) for name in meeting.participants or []])
+            except ValueError:
+                legacy = [str(name) for name in meeting.participants or []]
+            current = {name_key(name) for name in legacy}
             if {name_key(name) for name in changes.pop("participants")} != current:
                 raise AppValidationError(
                     "Change participants through the participant endpoints."

@@ -58,7 +58,7 @@ export function OverviewPreviewDrawer({ category, aggregateTotal, onDismiss }: {
             {item.assignee_email && <p>Owner-confirmed assignee · {item.assignee_email}</p>}
             {item.assignee_participant_name ? <p>Assigned to · {item.assignee_participant_name}</p>
               : item.suggested_assignee_name && <p>Suggested assignee · {item.suggested_assignee_name}</p>}
-            {item.due_at && <p>Due · {formatDeadline(item.due_at)}</p>}
+            {item.due_at && <p>Due · {formatDeadline(item.due_at, item.meeting_timezone)}</p>}
           </>}
           {category === "completed_tasks" && <>{item.assignee_email && <p>Assignee · {item.assignee_email}</p>}{item.completed_at && <p>Completed · {date(item.completed_at)}</p>}</>}
           {category === "decisions" && <>{item.context && <p>{item.context}</p>}{item.participants.length > 0 && <p>Participants · {item.participants.join(", ")}</p>}{item.scheduled_at && <p>Meeting · {date(item.scheduled_at)}</p>}</>}

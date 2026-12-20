@@ -23,10 +23,18 @@ Documented policy (see docs/engineering/deadline-resolution.md):
   ``is_date_only`` recognises that convention, so presentation can avoid showing
   an inferred end-of-day as if it had been stated.
 * Without a reference only explicit full dates are accepted. Nothing is ever
-  fabricated. A stated deadline that cannot be turned into an instant (no meeting
-  timezone, an unknown timezone, or a local time skipped by a clock change) is
-  not guessed: ``DeadlineRepresentationError`` is raised so the caller fails
-  the operation visibly, exactly as before this module existed.
+  fabricated. A deadline that *was* resolved to a date but cannot become an instant
+  (no meeting timezone, an unknown timezone, or a local time skipped by a clock
+  change) is not guessed: ``DeadlineRepresentationError`` is raised so the caller
+  fails the operation visibly. Text that resolves to nothing (unparseable,
+  ambiguous, ungrounded) simply yields no deadline and never raises.
+* Ambiguity is preferred to a wrong date: a numeric ``12/23``, a day number that
+  cannot be tied to a month ("Monday the 28th"), a range or choice ("22-24",
+  "22 or 23"), and an explicit year more than ``EXPLICIT_YEAR_WINDOW`` years from
+  the meeting (a misread "2000") all yield no date.
+* A time is kept only when unambiguous: "5 PM", "17:30", "09:30", "noon", "1930
+  hours". A bare "5:00", "12 AM", or any phrase naming a zone ("5 PM EST") keeps
+  the date but is stored date-only, because the instant cannot be known.
 """
 
 from __future__ import annotations
@@ -75,8 +83,31 @@ _TIME_12H = re.compile(
     re.IGNORECASE,
 )
 _TIME_24H = re.compile(r"\b(?P<hour>[01]?\d|2[0-3]):(?P<minute>[0-5]\d)\b")
+# "1930 hours": a military time, never a year.
+_MILITARY = re.compile(r"\b(?P<hour>[01]\d|2[0-3])(?P<minute>[0-5]\d)\s*(?:hours?|hrs?|h)\b", re.IGNORECASE)
+# A stated zone ("EST", "IST", "UTC", "+05:30") cannot be reconciled with the meeting zone here.
+_ZONE_WORD = re.compile(
+    r"\b(?:UTC|GMT|[ECMP][SD]T|IST|BST|CET|CEST|JST|AEST|AEDT|NZST|SGT|HKT|PKT|WIB)\b|(?<=\d)\s?[+-]\d{2}:?\d{2}\b"
+)
+# Dates the parser does not understand must make the phrase ambiguous, not be ignored.
+_NUMERIC_DATE = re.compile(r"\b\d{1,2}\s*[/.]\s*\d{1,2}(?:\s*[/.]\s*\d{2,4})?\b")
+_ORDINAL = re.compile(r"\b\d{1,2}(?:st|nd|rd|th)\b", re.IGNORECASE)
+# An explicit year this far from the meeting date is far more likely a misread number.
+EXPLICIT_YEAR_WINDOW = 5
 _NOON = re.compile(r"\bnoon\b", re.IGNORECASE)
 _NON_ALNUM = re.compile(r"[^0-9a-z:]+")
+# "22-24 Dec", "Dec 22 to 24", "Dec 22 or 23": the deadline is a range or a choice, not a date.
+_RANGE_AFTER = re.compile(
+    r"\s*(?:-|–|—|to\b|through\b|thru\b|or\b|and\b)\s*\d{1,2}(?:st|nd|rd|th)?\b(?!\s*(?::|[ap]\.?m\b))",
+    re.IGNORECASE,
+)
+_RANGE_BEFORE = re.compile(
+    r"\d{1,2}(?:st|nd|rd|th)?\s*(?:-|–|—|to|through|thru|or|and)\s*$", re.IGNORECASE
+)
+
+
+def _is_range(text: str, start: int, end: int) -> bool:
+    return bool(_RANGE_AFTER.match(text, end)) or bool(_RANGE_BEFORE.search(text[:start]))
 
 
 class DeadlineRepresentationError(ValueError):
@@ -138,18 +169,30 @@ def _next_yearless(month: int, day: int, reference: date) -> date | None:
 
 
 def _parse_time(text: str) -> time | None:
+    """An unambiguous clock time in the meeting's own zone, else ``None`` (date-only)."""
+    if _ZONE_WORD.search(text):
+        return None  # a stated zone might differ from the meeting's: never guess the instant
     found: set[time] = set()
     covered: list[tuple[int, int]] = []
     for match in _TIME_12H.finditer(text):
         hour = int(match["hour"])
         if not 1 <= hour <= 12:
             continue
+        if hour == 12 and match["ampm"].lower() == "a":
+            continue  # "12 AM" can mean the start or the end of that day
         hour = hour % 12 + (12 if match["ampm"].lower() == "p" else 0)
         found.add(time(hour, int(match["minute"] or 0)))
         covered.append(match.span())
+    for match in _MILITARY.finditer(text):
+        found.add(time(int(match["hour"]), int(match["minute"])))
+        covered.append(match.span())
     for match in _TIME_24H.finditer(text):
-        if not any(start <= match.start() < end for start, end in covered):
-            found.add(time(int(match["hour"]), int(match["minute"])))
+        if any(start <= match.start() < end for start, end in covered):
+            continue
+        raw_hour = match["hour"]
+        # "5:00" alone is ambiguous (morning or evening); only 13-23 or "05:00" are unambiguous.
+        if int(raw_hour) >= 13 or (len(raw_hour) == 2 and raw_hour.startswith("0")):
+            found.add(time(int(raw_hour), int(match["minute"])))
     if _NOON.search(text):
         found.add(time(12, 0))
     # Several different clock times are ambiguous: keep the date, drop the time.
@@ -165,6 +208,11 @@ def parse_deadline_text(
     def add(position: int, value: date | None) -> None:
         candidates.append((position, value))
 
+    if _NUMERIC_DATE.search(text):
+        return None  # "12/23", "23.12": month/day order is unknowable here
+    # A military time ("1930 hours") must not be read as a year.
+    year_text = _MILITARY.sub(lambda found: " " * len(found.group()), text)  # same offsets
+
     spans: list[tuple[int, int]] = []
 
     def overlaps(span: tuple[int, int]) -> bool:
@@ -174,13 +222,21 @@ def parse_deadline_text(
         spans.append(match.span())
         add(match.start(), _safe_date(int(match["year"]), int(match["mon"]), int(match["day"])))
     for pattern in (_MONTH_DAY, _DAY_MONTH):
-        for match in pattern.finditer(text):
+        for match in pattern.finditer(year_text):
             if overlaps(match.span()):
                 continue
             spans.append(match.span())
             month, day = _MONTHS[match["mon"].lower()], int(match["day"])
-            if match["year"]:
-                add(match.start(), _safe_date(int(match["year"]), month, day))
+            if _is_range(text, match.start(), match.end()):
+                add(match.start(), None)
+            elif match["year"]:
+                year = int(match["year"])
+                implausible = (
+                    abs(year - reference_date.year) > EXPLICIT_YEAR_WINDOW
+                    if reference_date is not None
+                    else not 1990 <= year <= 2100
+                )
+                add(match.start(), None if implausible else _safe_date(year, month, day))
             else:
                 add(
                     match.start(),
@@ -202,6 +258,9 @@ def parse_deadline_text(
             add(match.start(), reference_date + timedelta(days=ahead))
 
     if len(candidates) != 1 or candidates[0][1] is None:
+        return None
+    # A day number we could not attach to a month ("Monday the 28th") makes it ambiguous.
+    if any(not overlaps(m.span()) for m in _ORDINAL.finditer(year_text)):
         return None
     return candidates[0][1], _parse_time(text)
 
@@ -245,20 +304,24 @@ def resolve_task_deadline(
     text is rejected. The model's own date is only a fallback when it quoted
     nothing, and then only inside a plausible window after the meeting.
     """
-    if timezone_name is None:
-        if due_text is not None or model_due_date is not None:
-            raise DeadlineRepresentationError(
-                "Task due date requires the meeting's configured timezone."
-            )
-        return None
     if due_text is not None:
         if source_text is not None and not is_grounded(due_text, source_text):
             return None
         parsed = parse_deadline_text(due_text, reference_date=reference_date)
         if parsed is None:
-            return None
+            return None  # nothing resolvable was stated, so there is nothing to represent
+        if timezone_name is None:
+            raise DeadlineRepresentationError(
+                "Task due date requires the meeting's configured timezone."
+            )
         return deadline_instant(parsed[0], parsed[1], timezone_name)
-    if model_due_date is None or reference_date is None:
+    if model_due_date is None:
+        return None
+    if timezone_name is None:
+        raise DeadlineRepresentationError(
+            "Task due date requires the meeting's configured timezone."
+        )
+    if reference_date is None:
         return None
     if not 0 <= (model_due_date - reference_date).days <= MAX_UNQUOTED_LOOKAHEAD_DAYS:
         return None

@@ -122,3 +122,15 @@ editable.
 Not verified: the live Docker stack, a browser walkthrough, and keyboard/screen
 reader behavior beyond what the component tests assert (labelled controls,
 `role="alert"`, focus-safe cancel).
+
+## Hardening after the independent audit
+
+* Authorization now happens before the meeting row is locked (task and participant
+  edits), so a non-owner can never hold the owner's lock.
+* A participant-list echo in `PATCH /meetings/{id}` is compared after the same
+  normalization as creation, so legacy blank or duplicate entries do not make an
+  identical list look different.
+* An editor saves against the version it was opened on; Mark done is disabled while
+  editing; a background reload keeps an open editor and refreshes other rows; focus
+  moves into the editor and returns to its trigger.
+* Editing a confirmed participant's email unticks the confirmation by default.

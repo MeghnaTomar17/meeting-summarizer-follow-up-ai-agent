@@ -210,12 +210,13 @@ class TaskAgentTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.tasks[0].due_text, "December 22, 5 PM")
         self.assertIsNone(result.tasks[1].due_text)
         output = self.task_module.TaskAgentOutput
-        for blank in ('""', '"   "'):
-            with self.assertRaises(ValidationError):
-                output.model_validate_json(
-                    '{"tasks":[{"title":"Ship","description":null,"assignee_name":null,'
-                    f'"due_date":null,"due_text":{blank}}}]}}'
-                )
+        # Junk quotes mean "no usable quote"; they must never fail the whole task list.
+        for junk in ('""', '"   "', "5", "[]", '"%s"' % ("x" * 500)):
+            parsed = output.model_validate_json(
+                '{"tasks":[{"title":"Ship","description":null,"assignee_name":null,'
+                f'"due_date":null,"due_text":{junk}}}]}}'
+            )
+            self.assertIsNone(parsed.tasks[0].due_text, junk[:12])
 
     def test_output_rejects_bad_titles_types_dates_and_extra_persistence_fields(
         self,

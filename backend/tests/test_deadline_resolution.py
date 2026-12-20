@@ -121,7 +121,6 @@ class ExplicitDatesAndTimes(unittest.TestCase):
             "Dec 23 noon": time(12, 0),
             "Dec 23 9 AM": time(9, 0),
             "December 23, 17:00": time(17, 0),
-            "December 23, 12 AM": time(0, 0),
             "Dec 23 6 p.m.": time(18, 0),
         }
         for text, expected in cases.items():
@@ -129,6 +128,32 @@ class ExplicitDatesAndTimes(unittest.TestCase):
                 self.assertEqual(
                     parse_deadline_text(text, reference_date=REF)[1], expected
                 )
+
+    def test_wrong_dates_and_times_are_refused_rather_than_guessed(self) -> None:
+        wrong_date = (
+            "Dec 23 2000",            # a misread time, not the year 2000
+            "Monday the 28th",        # the day number would be silently dropped
+            "Friday 12/23",
+            "Friday the 25th",
+            "Dec 22 to 24",
+        )
+        for text in wrong_date:
+            with self.subTest(text=text):
+                self.assertIsNone(parse_deadline_text(text, reference_date=REF))
+        self.assertEqual(parse_deadline_text("Dec 23 1930 hours", reference_date=REF),
+                         (date(2026, 12, 23), time(19, 30)))
+        date_only = ("December 23 1800", "Dec 23 5:00", "Dec 23 12 AM", "Dec 22 5 PM EST", "Dec 22 5 PM IST", "Dec 22 5 PM +05:30")
+        for text in date_only:
+            with self.subTest(text=text):
+                self.assertIsNone(parse_deadline_text(text, reference_date=REF)[1])
+        self.assertEqual(parse_deadline_text("Dec 22 09:30", reference_date=REF)[1], time(9, 30))
+        self.assertEqual(parse_deadline_text("Dec 22 17:00", reference_date=REF)[1], time(17, 0))
+
+    def test_a_far_explicit_year_is_ambiguous_but_a_near_one_is_kept(self) -> None:
+        self.assertEqual(parse_deadline_text("December 27, 2023", reference_date=REF)[0], date(2023, 12, 27))
+        self.assertIsNone(parse_deadline_text("December 27, 2000", reference_date=REF))
+        self.assertEqual(parse_deadline_text("December 27, 2000", reference_date=None)[0], date(2000, 12, 27))
+        self.assertIsNone(parse_deadline_text("December 27, 1930", reference_date=None))
 
     def test_conflicting_times_keep_the_date_but_drop_the_time(self) -> None:
         parsed = parse_deadline_text("December 22, 5 PM or 6 PM", reference_date=REF)
@@ -182,11 +207,26 @@ class RelativeAndAmbiguousPhrases(unittest.TestCase):
             "12/23",
             "the 23rd",
             "December 22 to December 24",
+            "Dec 22-24",              # a range is not a single deadline
+            "22-24 December",
+            "December 22 to 24",
+            "Dec 22 or 23",
+            "December 22 and 23",
             "soon",
             "5 PM",  # a time without any date
         ):
             with self.subTest(text=text):
                 self.assertIsNone(parse_deadline_text(text, reference_date=REF))
+
+    def test_times_and_ordinary_text_after_a_date_are_not_mistaken_for_a_range(self) -> None:
+        for text, expected in (
+            ("December 22, 5 PM to 6 PM", (date(2026, 12, 22), None)),   # conflicting times: date only
+            ("Dec 22 17:00 to 18:00", (date(2026, 12, 22), None)),
+            ("December 22 at 5 pm", (date(2026, 12, 22), time(17, 0))),
+            ("by Dec 22 - end of day", (date(2026, 12, 22), None)),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(parse_deadline_text(text, reference_date=REF), expected)
 
     def test_invalid_calendar_dates_are_rejected(self) -> None:
         self.assertIsNone(parse_deadline_text("February 30, 2027", reference_date=REF))
@@ -203,11 +243,16 @@ class MissingReferenceOrTimezone(unittest.TestCase):
             explicit.due_at, datetime(2026, 12, 23, 18, 29, 59, 999999, tzinfo=timezone.utc)
         )
 
-    def test_a_stated_deadline_without_a_timezone_cannot_be_represented(self) -> None:
+    def test_a_resolved_deadline_without_a_timezone_cannot_be_represented(self) -> None:
         with self.assertRaises(DeadlineRepresentationError):
             resolve("December 23, 2026", tz=None)
         with self.assertRaises(DeadlineRepresentationError):
             resolve(None, tz=None, model=date(2026, 12, 23))
+
+    def test_text_that_resolves_to_nothing_never_raises_even_without_a_timezone(self) -> None:
+        for text in ("soon", "next Friday", "sometime in Q1", "the 23rd", "Dec 22-24"):
+            with self.subTest(text=text):
+                self.assertIsNone(resolve(text, tz=None))
 
     def test_no_stated_deadline_stays_null_with_or_without_a_timezone(self) -> None:
         self.assertIsNone(resolve(None))

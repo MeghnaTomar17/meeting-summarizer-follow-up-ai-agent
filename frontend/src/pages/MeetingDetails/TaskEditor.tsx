@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "../../components/ui/Button";
 import { meetingApi, type ParticipantRecord, type TaskEditInput, type TaskRecord } from "../../services/meetingApi";
 import { ApiError } from "../../utils/apiClient";
@@ -14,9 +14,14 @@ function describe(error: unknown): { message: string; stale: boolean } {
 // Edits an existing task. Assignees come only from this meeting's participants, a deadline is
 // interpreted in the meeting's timezone, and every save is checked against the version the form was
 // opened on, so a stale form can never overwrite a newer change.
-export function TaskEditor({ task, zone, onSaved, onCancel, onReload }: {
+export function TaskEditor({ task: opened, zone, onSaved, onCancel, onReload }: {
   task: TaskRecord; zone?: string | null; onSaved: (updated: TaskRecord) => void; onCancel: () => void; onReload: () => void;
 }) {
+  // The form edits the task exactly as it was when opened (and saves against that version), so a
+  // change made elsewhere meanwhile is reported as a conflict instead of being overwritten.
+  const [task] = useState(opened);
+  const titleInput = useRef<HTMLInputElement>(null);
+  useEffect(() => titleInput.current?.focus(), []);
   const initialDue = zone ? deadlineParts(task.due_at, zone) : null;
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description ?? "");
@@ -64,7 +69,7 @@ export function TaskEditor({ task, zone, onSaved, onCancel, onReload }: {
   }
 
   return <form className="participant-form task-editor" onSubmit={submit} aria-label={`Edit task ${task.title}`} noValidate>
-    <label>Title<input value={title} maxLength={300} onChange={(event) => setTitle(event.target.value)} aria-invalid={!!validation && !title.trim()} /></label>
+    <label>Title<input ref={titleInput} value={title} maxLength={300} onChange={(event) => setTitle(event.target.value)} aria-invalid={!!validation && !title.trim()} /></label>
     <label>Description (optional)<textarea rows={3} value={description} maxLength={2000} onChange={(event) => setDescription(event.target.value)} /></label>
     <label>Assignee
       <select value={assignee} disabled={participants === null} onChange={(event) => setAssignee(event.target.value)}>

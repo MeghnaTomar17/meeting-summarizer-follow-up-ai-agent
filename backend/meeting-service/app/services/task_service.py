@@ -116,6 +116,10 @@ class TaskService:
             raise NotFoundError("Task not found.")
         # Authorize, then serialize edits of this meeting (participant changes
         # take the same lock) and re-read the task under its own row lock.
+        # Authorize first without a lock, so a non-owner can never hold the owner's lock.
+        await self._meeting_service.require_owned_meeting(
+            str(task.meeting_id), authenticated_user_id
+        )
         meeting = await self._meeting_service.require_owned_meeting(
             str(task.meeting_id), authenticated_user_id, for_update=True
         )

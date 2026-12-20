@@ -240,6 +240,10 @@ class FollowUpAgentTestCase(unittest.IsolatedAsyncioTestCase):
                     '{"followups":[{"subject":"Subject","body_html":"<p>Body</p>","recipients":%s}]}' % recipients
                 )
                 self.assertEqual(len(parsed.followups), 1)
+        junk = output.model_validate_json(
+            '{"followups":[{"subject":"S","body_html":"B","recipients":[{"name":5,"email":["x"]},{"name":"Ravi","email":7}]}]}'
+        ).followups[0].recipients
+        self.assertEqual([(r.name, r.email) for r in junk], [(None, None), ("Ravi", None)])
         strings = output.model_validate_json(
             '{"followups":[{"subject":"S","body_html":"B","recipients":["Ravi","ravi@example.com"]}]}'
         ).followups[0].recipients

@@ -57,6 +57,7 @@ class OverviewRecord(BaseModel):
     assignee_email: str | None = None
     suggested_assignee_name: str | None = None
     assignee_participant_name: str | None = None
+    meeting_timezone: str | None = None
     due_at: datetime | None = None
     completed_at: datetime | None = None
     context: str | None = None

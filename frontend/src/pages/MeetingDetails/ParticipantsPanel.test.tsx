@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { ParticipantsPanel } from "./ParticipantsPanel";
 import { meetingApi, type ParticipantRecord } from "../../services/meetingApi";
 import { ApiError } from "../../utils/apiClient";
@@ -66,12 +67,37 @@ describe("ParticipantsPanel", () => {
     renderPanel();
     fireEvent.click(screen.getByRole("button", { name: "Edit Aarav" }));
     const form = within(screen.getByRole("form", { name: "Edit Aarav" }));
+    const box = form.getByLabelText("I confirm this person and email are correct");
+    expect(box).toBeChecked();  // confirmed for the current address
     fireEvent.change(form.getByLabelText("Email (optional)"), { target: { value: "aarav@new.example" } });
-    fireEvent.click(form.getByLabelText("I confirm this person and email are correct"));
+    // Changing the address withdraws the confirmation by default; it is never carried over silently.
+    expect(box).not.toBeChecked();
+    expect(form.getByText(/Tick the box to confirm the new address/)).toBeInTheDocument();
     fireEvent.click(form.getByRole("button", { name: "Save" }));
     expect(await screen.findByText("Aarav saved.")).toBeInTheDocument();
     expect(meetingApi.updateParticipant).toHaveBeenCalledWith("m1", "p2", { expected_version: 1, email: "aarav@new.example", confirmed: false });
     expect(within(row("Aarav")).getByText("Unconfirmed")).toBeInTheDocument();
+  });
+
+  it("confirms a changed address only when the owner ticks the box again", async () => {
+    vi.mocked(meetingApi.updateParticipant).mockResolvedValue({ ...aarav, email: "aarav@new.example", version: 2 });
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Aarav" }));
+    const form = within(screen.getByRole("form", { name: "Edit Aarav" }));
+    fireEvent.change(form.getByLabelText("Email (optional)"), { target: { value: "aarav@new.example" } });
+    fireEvent.click(form.getByLabelText("I confirm this person and email are correct"));
+    fireEvent.click(form.getByRole("button", { name: "Save" }));
+    await screen.findByText("Aarav saved.");
+    expect(meetingApi.updateParticipant).toHaveBeenCalledWith("m1", "p2", { expected_version: 1, email: "aarav@new.example", confirmed: true });
+  });
+
+  it("moves focus into the editor and back to its trigger", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Priya" }));
+    const form = within(screen.getByRole("form", { name: "Edit Priya" }));
+    await waitFor(() => expect(form.getByLabelText("Name")).toHaveFocus());
+    fireEvent.click(form.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Edit Priya" })).toHaveFocus());
   });
 
   it("refuses an empty edit locally and can be cancelled", () => {
@@ -163,5 +189,22 @@ describe("ParticipantsPanel", () => {
   it("offers no merge when there is only one participant", () => {
     renderPanel([priya]);
     expect(screen.queryByRole("button", { name: /Merge Priya/ })).toBeNull();
+  });
+
+  it("adds a participant from the keyboard and closes the remove dialog with Escape", async () => {
+    vi.mocked(meetingApi.addParticipant).mockResolvedValue(person({ id: "p9", display_name: "Neha Verma", original_name: "Neha Verma", source: "owner_added" }));
+    vi.mocked(meetingApi.participantImpact).mockResolvedValue({ participant_id: "p1", assigned_tasks: 0 });
+    const user = userEvent.setup({ delay: null });
+    renderPanel();
+    await user.click(screen.getByLabelText("Name"));
+    await user.type(screen.getByLabelText("Name"), "Neha Verma{Enter}");
+    expect(await screen.findByText("Neha Verma added.")).toBeInTheDocument();
+    expect(meetingApi.addParticipant).toHaveBeenCalledWith("m1", { display_name: "Neha Verma" });
+    await user.click(screen.getByRole("button", { name: "Remove Priya" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(meetingApi.removeParticipant).not.toHaveBeenCalled();
   });
 });

@@ -331,6 +331,38 @@ class TaskEditingPostgresTestCase(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ConflictError):  # a form opened at version 2 is now stale
             await self._update(second, TaskUpdate(assignee_participant_id=people["Priya"].id, expected_version=2))
 
+    async def test_overdue_counts_follow_the_date_only_and_timed_conventions(self) -> None:
+        """A date-only deadline is overdue only after its local day ends; a timed one after its time."""
+        from datetime import timedelta
+        from app.repositories.analytics_repository import AnalyticsRepository
+        from shared.schemas.task import TaskDue, TaskUpdate
+
+        meeting_id = await self._meeting(["Ananya"])  # Asia/Kolkata
+        date_only, timed = await self._ai_task(meeting_id, title="date only"), await self._ai_task(meeting_id, title="timed")
+        await self._update(date_only, TaskUpdate(due=TaskDue(day=date(2026, 12, 22)), expected_version=1))
+        await self._update(timed, TaskUpdate(due=TaskDue(day=date(2026, 12, 22), at=time(17, 0)), expected_version=1))
+
+        async def overdue(as_of):
+            async with self.session_factory() as session:
+                overview = await AnalyticsRepository(session).get_overview(
+                    self.owner, week_start=as_of - timedelta(days=7), week_end=as_of, as_of=as_of)
+            return overview["overdue_tasks"]
+
+        utc = lambda *a: datetime(*a, tzinfo=timezone.utc)  # noqa: E731
+        self.assertEqual(await overdue(utc(2026, 12, 22, 11, 29)), 0)    # 16:59 IST: neither
+        self.assertEqual(await overdue(utc(2026, 12, 22, 11, 31)), 1)    # 17:01 IST: the timed one
+        self.assertEqual(await overdue(utc(2026, 12, 22, 18, 29)), 1)    # 23:59 IST: date-only still on time
+        self.assertEqual(await overdue(utc(2026, 12, 22, 18, 31)), 2)    # 00:01 IST next day: both
+        # The API shows exactly what the analytics compare against.
+        shown = {t.title: t.due_at for t in (await self._list_tasks(meeting_id))}
+        self.assertEqual(shown["date only"], utc(2026, 12, 22, 18, 29, 59, 999999))
+        self.assertEqual(shown["timed"], utc(2026, 12, 22, 11, 30))
+
+    async def _list_tasks(self, meeting_id):
+        async with self.session_factory() as session:
+            tasks, _, _ = self._services(session)
+            return await tasks.list_tasks(meeting_id, self.owner)
+
     async def test_overview_records_show_the_owner_assigned_participant(self) -> None:
         from app.repositories.analytics_repository import AnalyticsRepository
         from shared.schemas.task import TaskUpdate
@@ -343,7 +375,8 @@ class TaskEditingPostgresTestCase(unittest.IsolatedAsyncioTestCase):
             rows, _ = await AnalyticsRepository(session).get_overview_records(
                 self.owner, category="open_tasks", offset=0, limit=50)
         row = next(r for r in rows if str(r[0]) == task_id)
-        self.assertEqual(row[-1], "Dev")  # assignee_participant_name
+        self.assertEqual(row[-2], "Dev")  # assignee_participant_name
+        self.assertEqual(row[-1], "Asia/Kolkata")  # meeting_timezone, so the UI can show the right day
         self.assertEqual(row[11], "Ananya")  # AI suggestion still reported separately
 
 

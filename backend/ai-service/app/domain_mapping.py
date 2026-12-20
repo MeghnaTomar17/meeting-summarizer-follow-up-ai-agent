@@ -144,7 +144,7 @@ def map_followup_output(
     value = _validated_output(FollowUpAgentOutput, output)
     trusted_id = _trusted_meeting_id(meeting_id)
     followups: list[FollowupBase] = []
-    totals = {"invalid_email": 0, "ungrounded_email": 0, "dropped_empty": 0, "duplicates": 0}
+    totals = {"invalid_email": 0, "ungrounded_email": 0, "unassociated_email": 0, "dropped_empty": 0, "duplicates": 0}
     for item in value.followups:
         cleaned = sanitize_suggested_recipients(
             [(recipient.name, recipient.email) for recipient in item.recipients],
@@ -170,8 +170,9 @@ def map_followup_output(
         )
     if any(totals.values()):
         logging.getLogger(__name__).info(
-            "followup_recipients_sanitized invalid_email=%d ungrounded_email=%d dropped_empty=%d duplicates=%d",
-            totals["invalid_email"], totals["ungrounded_email"],
+            "followup_recipients_sanitized invalid_email=%d ungrounded_email=%d unassociated_email=%d "
+            "dropped_empty=%d duplicates=%d",
+            totals["invalid_email"], totals["ungrounded_email"], totals["unassociated_email"],
             totals["dropped_empty"], totals["duplicates"],
         )
     return followups

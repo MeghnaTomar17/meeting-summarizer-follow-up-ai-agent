@@ -62,11 +62,21 @@ class GroundingTests(unittest.TestCase):
                 self.assertEqual(result.recipients, [("Priya", None)])
         self.assertEqual(sanitize(("Priya", "not an email")).invalid_email, 1)
 
+    def test_a_real_address_is_not_attached_to_a_different_person(self) -> None:
+        source = ("Priya's email is priya.m@example.com. " + "Filler text about other matters. " * 12 +
+                  "Later Ravi joined the call.")
+        result = sanitize(("Ravi", "priya.m@example.com"), ("Priya", "priya.m@example.com"), source=source)
+        # Ravi is nowhere near that address, so it stays a name-only suggestion; Priya keeps it.
+        self.assertEqual(result.recipients, [("Ravi", None), ("Priya", "priya.m@example.com")])
+        self.assertEqual(result.unassociated_email, 1)
+        # An address with no name is still fine, and a name inside the address counts as association.
+        self.assertEqual(sanitize((None, "rohan.gupta@example.com")).recipients, [(None, "rohan.gupta@example.com")])
+
     def test_a_substring_of_a_longer_address_is_not_grounding(self) -> None:
         source = "write to xrohan@example.com or rohan@example.com.au"
-        self.assertEqual(sanitize(("R", "rohan@example.com"), source=source).recipients, [("R", None)])
-        self.assertEqual(sanitize(("R", "rohan@example.com.au"), source=source).recipients,
-                         [("R", "rohan@example.com.au")])
+        self.assertEqual(sanitize(("Rohan", "rohan@example.com"), source=source).recipients, [("Rohan", None)])
+        self.assertEqual(sanitize(("Rohan", "rohan@example.com.au"), source=source).recipients,
+                         [("Rohan", "rohan@example.com.au")])
 
     def test_without_a_transcript_only_syntax_is_checked(self) -> None:
         self.assertEqual(sanitize(("A", "a@example.com"), source=None).recipients, [("A", "a@example.com")])

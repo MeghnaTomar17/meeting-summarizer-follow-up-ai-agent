@@ -122,7 +122,8 @@ export default function MeetingDetailsPage() {
 
   useEffect(() => {
     let active = true;
-    setSections((current) => ({ ...current, [activeTab]: { loading: true } }));
+    // Keep what is already shown while reloading, so an open editor is not thrown away.
+    setSections((current) => ({ ...current, [activeTab]: { data: current[activeTab]?.data, loading: true } }));
     void loaders[activeTab](meetingId).then((data) => {
       if (!active) return;
       const empty = Array.isArray(data) ? data.length === 0 : false;
@@ -264,14 +265,14 @@ export default function MeetingDetailsPage() {
         {section?.loading && <p role="status">Loading {activeTab.toLowerCase()}…</p>}
         {section?.error && <StatePanel kind="error" title={`${activeTab} couldn’t load`} description={section.error} action={<Button variant="primary" onClick={() => setSectionAttempt((number) => number + 1)} type="button">Try again</Button>} />}
         {section?.empty && activeTab !== "Participants" && <StatePanel kind="empty" title={activeTab === "Tasks" && (processing?.operation_statuses?.tasks === "completed" || processing?.status === "completed") ? "No action items identified" : `No ${activeTab.toLowerCase()} available.`} description={activeTab === "Summary" ? "A summary will appear here when processing has produced one." : `There is no ${activeTab.toLowerCase()} content for this meeting yet.`} />}
-        {section?.data && <SectionContent tab={activeTab} data={section.data} zone={meeting.timezone_name} meetingId={meeting.id} onReload={() => setSectionAttempt((number) => number + 1)} />}
+        {section?.data && <SectionContent tab={activeTab} data={section.data} zone={meeting.timezone_name} meetingId={meeting.id} reloadToken={sectionAttempt} onReload={() => setSectionAttempt((number) => number + 1)} />}
       </section>
     </>}
   </section>;
 }
 
-function SectionContent({ tab, data, zone, meetingId, onReload }: { tab: Tab; data: SectionData; zone?: string | null; meetingId: string; onReload: () => void }) {
-  if (tab === "Participants") return <ParticipantsPanel meetingId={meetingId} initial={data as ParticipantRecord[]} onReload={onReload} />;
+function SectionContent({ tab, data, zone, meetingId, onReload, reloadToken }: { tab: Tab; data: SectionData; zone?: string | null; meetingId: string; onReload: () => void; reloadToken: number }) {
+  if (tab === "Participants") return <ParticipantsPanel key={reloadToken} meetingId={meetingId} initial={data as ParticipantRecord[]} onReload={onReload} />;
   if (tab === "Transcript") {
     const transcript = data as TranscriptRecord;
     return transcript.segments.length ? <div className="transcript-reading-region" role="region" aria-label="Transcript segments" tabIndex={0}><ol className="transcript-reading-list">{transcript.segments.map((segment) => {
@@ -288,7 +289,7 @@ function SectionContent({ tab, data, zone, meetingId, onReload }: { tab: Tab; da
     return <article className="summary-reading"><p>{summary.content}</p>{summary.key_topics.length > 0 && <div className="topic-list" aria-label="Key topics">{summary.key_topics.map((topic) => <span className="topic-chip" key={topic}>{topic}</span>)}</div>}<p className="source-provenance">Saved meeting summary{summary.model_name ? ` · ${summary.model_name}` : ""}{summary.version ? ` · Version ${summary.version}` : ""}</p></article>;
   }
   if (tab === "Tasks") return <ul className="detail-list task-list">{(data as TaskRecord[]).map((item) =>
-    <TaskRow key={item.id} initial={item} zone={zone} onReload={onReload} />)}</ul>;
+    <TaskRow key={`${item.id}:${reloadToken}`} initial={item} zone={zone} onReload={onReload} />)}</ul>;
   if (tab === "Decisions") return <ul className="detail-list decision-list">{(data as DecisionRecord[]).map((item) => <li key={item.id}><span className="record-marker" aria-hidden="true" /><div><strong>{item.statement}</strong>{item.context && <p>{item.context}</p>}{item.participants.length > 0 && <small>Participants: {item.participants.join(", ")}</small>}</div></li>)}</ul>;
   if (tab === "Insights") {
     const insights = data as InsightRecord[];
@@ -299,12 +300,14 @@ function SectionContent({ tab, data, zone, meetingId, onReload }: { tab: Tab; da
       </section>);
   }
   return <ul className="detail-list follow-up-list">{(data as FollowupRecord[]).map(item =>
-    <Draft key={item.id} initial={item} />)}</ul>;
+    <Draft key={`${item.id}:${reloadToken}`} initial={item} />)}</ul>;
 }
 
 function Draft({ initial }: { initial: FollowupRecord }) {
   const [item, setItem] = useState(initial);
   const [review, setReview] = useState(false);
+  // Pick up a background reload unless the owner is mid-review (an open review keeps its own state).
+  useEffect(() => { if (!review) setItem(initial); }, [initial]);
   const [connection, setConnection] = useState<"checking" | "connected" | "disconnected" | "unknown">("checking");
   useEffect(() => {
     if (!review) return;
@@ -391,6 +394,13 @@ function TaskRow({ initial, zone, onReload }: { initial: TaskRecord; zone?: stri
   const [task, setTask] = useState(initial);
   const [editing, setEditing] = useState(false);
   const [saved, setSaved] = useState(false);
+  const row = useRef<HTMLLIElement>(null);
+  // Pick up a reload while nothing is being edited; an open editor keeps its own snapshot.
+  useEffect(() => { if (!editing) setTask(initial); }, [initial]);
+  function closeEditor() {
+    setEditing(false);
+    requestAnimationFrame(() => row.current?.querySelector<HTMLElement>("[data-task-edit]")?.focus());
+  }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const done = task.status === "done";
@@ -406,7 +416,7 @@ function TaskRow({ initial, zone, onReload }: { initial: TaskRecord; zone?: stri
       setBusy(false);
     }
   }
-  return <li>
+  return <li ref={row}>
     <div className="record-title-line"><strong>{task.title}</strong><StatusBadge status={task.status} /></div>
     {task.description && <p>{task.description}</p>}
     <div className="task-meta">{task.assignee_participant_name ? <span className="task-assignee">Assigned to {task.assignee_participant_name}{task.owner_edited_fields?.includes("assignee") ? " (set by you)" : ""}</span>
@@ -415,10 +425,10 @@ function TaskRow({ initial, zone, onReload }: { initial: TaskRecord; zone?: stri
       : <span className="task-assignee-suggested">Unassigned</span>}
       {task.due_at && <span>Due <time dateTime={task.due_at}>{formatDeadline(task.due_at, zone)}</time></span>}
       {task.owner_edited_fields?.some((field) => field !== "assignee") && <span>Edited by you</span>}
-      {!editing && <Button type="button" disabled={busy} aria-label={`Edit task ${task.title}`} onClick={() => { setSaved(false); setEditing(true); }}>Edit</Button>}
-      {task.status !== "cancelled" && <Button type="button" disabled={busy} onClick={() => void toggle()}>{busy ? "Saving…" : done ? "Reopen" : "Mark done"}</Button>}
+      {!editing && <Button type="button" disabled={busy} aria-label={`Edit task ${task.title}`} data-task-edit onClick={() => { setSaved(false); setEditing(true); }}>Edit</Button>}
+      {task.status !== "cancelled" && <Button type="button" disabled={busy || editing} onClick={() => void toggle()}>{busy ? "Saving…" : done ? "Reopen" : "Mark done"}</Button>}
     </div>
-    {editing && <TaskEditor task={task} zone={zone} onReload={onReload} onCancel={() => setEditing(false)} onSaved={(updated) => { setTask(updated); setEditing(false); setSaved(true); }} />}
+    {editing && <TaskEditor task={task} zone={zone} onReload={onReload} onCancel={closeEditor} onSaved={(updated) => { setTask(updated); closeEditor(); setSaved(true); }} />}
     {saved && <p role="status">Task saved.</p>}
     {error && <p role="alert">Couldn’t confirm the change. Reopen the Tasks tab to check its status.</p>}
   </li>;

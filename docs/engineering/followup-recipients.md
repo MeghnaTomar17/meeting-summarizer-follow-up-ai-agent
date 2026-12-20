@@ -25,8 +25,10 @@ timeouts or queue semantics changed (a retry was removed, none added).
   strings (`"Ravi"` becomes a name, `"a@b.com"` becomes an address), stray junk,
   and caps at 20 instead of failing. Subject/body rules are unchanged.
 * `shared/utils/recipients.py` cleans suggestions when drafts are mapped:
-  * an email survives only if it is **valid and appears word for word in the
-    transcript** (case-insensitive, not a fragment of a longer address);
+  * an email survives only if it is **valid, appears word for word in the
+    transcript** (case-insensitive, not a fragment of a longer address) **and, when
+    the recipient has a name, that name occurs within 200 characters of the address**
+    (so a real address is not attached to the wrong person);
   * anything else becomes a name-only suggestion; a name is never converted to
     an address; blank/placeholder/UUID names and empty recipients are dropped;
     duplicates collapse; length capped;
