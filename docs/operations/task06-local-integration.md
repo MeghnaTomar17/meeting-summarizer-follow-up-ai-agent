@@ -1,5 +1,5 @@
 **Historical procedure for Tasks 06–09.** The Task 10 launcher now requires
-Google credentials and revision 0019. Use [Task 10 acceptance](task10-acceptance.md)
+Google credentials and a newer revision (the head is now 0021). Use [Task 10 acceptance](task10-acceptance.md)
 for the current checkout. Password signup is no longer available.
 
 # MannerAI local acceptance · Task 09 on the Tasks 06–08 stack

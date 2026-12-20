@@ -14,7 +14,7 @@ automated results from things that need the model machine. Nothing was pushed or
 | IMP-04 latency/tokens | Prompt reduced structurally; no model or budget change | offline estimates only | p50/p95 before/after (guide §8) |
 | IMP-05 speaker identity | Speaker kept per turn in prompts (engine and compound path) | `test_evidence_engine.py` | Whether the 3B model uses it better |
 | IMP-06 summary 404s | Expected absence confirmed; request now waits for durable status; real errors still distinct | `MeetingDetailsPage.test.tsx` (5 new tests) | Network-tab check on a live job |
-| IMP-07 memory | Investigation only: no residency change; sampling procedure written | `release-hardening-checklist.md`, guide §8 | All measurements |
+| IMP-07 memory | Admission, residency and release policy read from the code and documented with a decision rule; no change made (not justified without numbers) | `docs/operations/local-memory-and-residency.md`, guide §8 | All measurements; Ollama behavior after a cancelled request |
 | IMP-08 indexing authorization | Limit demonstrated in code; early-stop guard added; real fix proposed, needs owner choice | `index-authorization-window.md`, `test_index_authorization_window.py` | Live behavior on a long transcript; owner decision on the proposed fix |
 | IMP-09 assignee correction | Done: assign a participant of the meeting, clear, edit; AI suggestion kept as provenance | `task-editing.md`; PostgreSQL integration tests | Browser walkthrough |
 | IMP-10 deadline year | Root cause found and fixed; policy documented; audit found and fixed further wrong-date cases | `deadline-resolution.md`; `test_deadline_resolution.py` (30 tests) | `due_text` fidelity of the 3B model (guide §2) |

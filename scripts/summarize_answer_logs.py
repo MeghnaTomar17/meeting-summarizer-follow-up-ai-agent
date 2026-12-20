@@ -22,7 +22,7 @@ from pathlib import Path
 FIELDS = (
     "answer_input_tokens", "answer_preflight_ms", "answer_chat_ms", "answer_prompt_eval_ms",
     "answer_eval_ms", "answer_service_ms", "answer_gateway_ms", "candidates", "selected",
-    "omitted", "est_tokens",
+    "omitted", "est_tokens", "answer_selection_ms", "answer_retrieval_ms", "answer_slot_ms",
 )
 EVENTS = ("answer_model_abstention", "answer_application_abstention", "answer_task_fact",
           "answer_aggregate", "answer_scope_violation", "answer_invalid_citation",

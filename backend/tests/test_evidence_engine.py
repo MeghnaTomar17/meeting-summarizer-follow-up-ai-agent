@@ -522,3 +522,22 @@ class BudgetSettingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.Service, self.engine, self.Agent = _load()
+        self.fx = EvidenceFixture()
+
+    async def test_selection_logs_counts_and_timing_and_a_debug_trace_without_source_text(self) -> None:
+        import logging
+        provider = FakeProvider({"answer": "Priya.", "insufficient_evidence": False, "evidence_ids": [str(self.fx.excerpt.chunk_id)]})
+        with self.assertLogs("app.cross_meeting_answers", level=logging.DEBUG) as logs:
+            await self.Service(provider, evidence_budget_tokens=3000).answer(self.fx.request(QUESTION))
+        text = " ".join(logs.output)
+        self.assertRegex(text, r"answer_selection candidates=\d+ selected=\d+ omitted=\d+ est_tokens=\d+ top_score=[\d.]+ answer_selection_ms=\d+")
+        trace_line = next(line for line in logs.output if "answer_trace" in line)
+        for secret in ("idempotency", "WhatsApp", "Priya", "release blocker", "webhook"):
+            self.assertNotIn(secret, trace_line)
+        payload = json.loads(trace_line.split("answer_trace ", 1)[1])
+        self.assertTrue(all(set(entry) == {"id", "kind", "score", "tokens", "selected"} for entry in payload))

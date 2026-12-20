@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from time import monotonic
 from datetime import datetime, timezone
 from typing import Callable
 from uuid import UUID
@@ -214,9 +215,15 @@ class CrossMeetingEvidenceService:
             ),
             structured=structured_query,
         )
+        retrieving = monotonic()
         evidence = await self.retrieve(
             retrieval, user_id=user_id, request_id=request_id,
             restrict_semantic_to_structured_meetings=calendar_month,
+        )
+        _logger.info(
+            "answer_retrieval_ms=%d structured_tasks=%d chunks=%d",
+            (monotonic() - retrieving) * 1000, len(evidence.structured.tasks.items),
+            len(evidence.semantic.results),
         )
         try:
             response = await self._ai_client.answer(

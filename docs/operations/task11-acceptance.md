@@ -33,7 +33,7 @@ Expected milestones on the inspected empty database include
 
 ~~~text
 Verified empty task06_browser on 127.0.0.1:55436.
-Task 06 migration committed: 0019_google_delivery (head), Google identity, delivery fields and completion trigger verified.
+Task 06 migration committed: 0021_task_owner_edit_tracking (head), Google identity, delivery fields, participants and completion trigger verified.
 READY http://127.0.0.1:5173/login
 ~~~
 

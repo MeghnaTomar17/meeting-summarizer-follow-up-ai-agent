@@ -305,7 +305,8 @@ class OllamaRealGenerationHarnessTests(unittest.TestCase):
                 fail_with_private_detail()
             except RuntimeError as error:
                 saved = HARNESS.preserve_failed_report(args, error)
-            self.assertEqual(saved, report_path)
+            # Compare resolved paths: Windows can return the same folder as an 8.3 short name.
+            self.assertEqual(saved.resolve(), report_path.resolve())
             payload = json.loads(report_path.read_text(encoding="utf-8"))
             self.assertEqual(payload["status"], "failed")
             self.assertEqual(payload["context_generation_probes"][0]["status"], "passed")

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+from time import monotonic
 from datetime import datetime, timezone
 from typing import get_args
 from uuid import UUID
@@ -208,15 +210,20 @@ class CrossMeetingAnswerService:
                 model_evidence, allowed_ids = evidence, tuple(evidence_by_id)
                 if not (overdue_question or unresolved_question or recurrence_question) \
                         and request.task_filter == StructuredTaskFilter.ALL:
+                    selecting = monotonic()
                     focus = select_evidence(
                         request.question, evidence,
                         budget_tokens=self._evidence_budget_tokens, analysis=analysis,
                     )
                     logger.info(
-                        "answer_selection candidates=%d selected=%d omitted=%d est_tokens=%d top_score=%.2f",
+                        "answer_selection candidates=%d selected=%d omitted=%d est_tokens=%d top_score=%.2f "
+                        "answer_selection_ms=%d",
                         focus.candidates, focus.selected, focus.omitted,
-                        focus.estimated_tokens, focus.top_score,
+                        focus.estimated_tokens, focus.top_score, (monotonic() - selecting) * 1000,
                     )
+                    if logger.isEnabledFor(logging.DEBUG):
+                        # Redacted diagnostic trace: ids, kinds, scores and sizes only, never text.
+                        logger.debug("answer_trace %s", json.dumps(focus.trace, separators=(",", ":")))
                     if not focus.relevant:
                         logger.info("answer_application_abstention")
                         return CrossMeetingQuestionResponse(

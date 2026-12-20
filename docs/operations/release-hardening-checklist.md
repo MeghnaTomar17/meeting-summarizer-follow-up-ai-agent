@@ -52,9 +52,11 @@ service objectives; define production values separately.
 
 Observed on the owner's machine (not reproduced here): generation model about 3.1 GiB and
 embedding model about 1.2 GiB resident, low-memory warnings, 0.33 GiB available at one
-sample. No OOM is claimed. Existing controls: one generation slot, concurrency 1,
-`MANNERAI_SHORT_RESIDENCY=1` sets a 30 s `keep_alive` when memory is tight, and the launcher's
-RAM sampler and startup thresholds. This change reduces prompt size sharply (fewer tokens
+sample. No OOM is claimed. Existing controls: one generation slot (file lock), concurrency 1,
+`MANNERAI_SHORT_RESIDENCY=1` (30 s generation `keep_alive`, set by the launcher),
+`MANNERAI_RELEASE_EMBEDDINGS=1` (embedding unloaded after each embed, set by the launcher), and
+the launcher's RAM sampler and startup thresholds. Details and the decision rule are in
+`local-memory-and-residency.md`. This change reduces prompt size sharply (fewer tokens
 to evaluate, smaller KV cache) but adds no model process and changes no residency policy.
 The live guide has a sampling procedure and a decision rule; adjust residency only if the
 numbers justify it.

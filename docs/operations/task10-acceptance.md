@@ -67,12 +67,14 @@ if ($LASTEXITCODE -ne 0) { throw 'Isolated migration stopped. Do not start the a
 
 Expect the first three lines on initial configuration and migration, followed
 by readiness checks and the final READY line. A subsequent run may report
-that 0019 is already installed.
+that 0021 is already installed. A database at 0018, 0019 or 0020 is upgraded
+by `migrate` (the stabilization work added 0020 participants and 0021 task edit
+tracking); it refuses while jobs or sessions are active.
 
 ```text
 Google Web client and Gmail key protected for this Windows account.
 Verified task06_browser on 127.0.0.1:55436 at revision 0018.
-Task 06 migration committed: 0019_google_delivery (head), Google identity, delivery fields and completion trigger verified.
+Task 06 migration committed: 0021_task_owner_edit_tracking (head), Google identity, delivery fields, participants and completion trigger verified.
 READY http://127.0.0.1:5173/login | Leave open. Ctrl+C after jobs finish.
 ```
 

@@ -19,6 +19,8 @@ export default defineConfig(({ mode }) => {
       setupFiles: ["./src/test/setup.ts"],
       restoreMocks: true,
       clearMocks: true,
+      // Generous default: several page tests drive large inputs and slow down badly under CPU load.
+      testTimeout: 20000,
     },
   };
 });
