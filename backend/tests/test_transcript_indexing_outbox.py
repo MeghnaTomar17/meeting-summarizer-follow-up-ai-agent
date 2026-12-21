@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from jose import jwt
+import jwt
 from pydantic import ValidationError
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -195,7 +195,7 @@ class TranscriptIndexingOutboxTests(unittest.TestCase):
                 verify_transcript_indexing_authorization(
                     token, changed, public_key=self.public_key
                 )
-        claims = jwt.get_unverified_claims(token)
+        claims = jwt.decode(token, options={"verify_signature": False})
         self.assertEqual(claims["sub"], str(OWNER_ID))
         self.assertEqual(claims["service_sub"], "meeting-service")
         self.assertEqual(claims["event_id"], str(EVENT_ID))

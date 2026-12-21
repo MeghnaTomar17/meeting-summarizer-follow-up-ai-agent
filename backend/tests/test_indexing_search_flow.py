@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 import httpx
-from jose import jwt
+import jwt
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 SEARCH_ROOT = BACKEND_ROOT / "search-service"

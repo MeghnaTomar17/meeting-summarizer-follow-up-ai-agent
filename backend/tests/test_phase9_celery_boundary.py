@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives import serialization
-from jose import jwt
+import jwt
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 AI_ROOT = BACKEND_ROOT / "ai-service"

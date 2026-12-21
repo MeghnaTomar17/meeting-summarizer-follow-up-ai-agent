@@ -15,7 +15,7 @@ from unittest.mock import patch
 from fastapi.security import HTTPAuthorizationCredentials
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from jose import jwt
+import jwt
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 MEETING_ROOT = BACKEND_ROOT / "meeting-service"
@@ -87,7 +87,8 @@ class InternalPrincipalTestCase(unittest.TestCase):
         expired = jwt.encode(
             {
                 "sub": str(user_id), "type": "internal_principal", "iss": "gateway-service",
-                "aud": "meeting-service", "exp": datetime.now(timezone.utc) - timedelta(seconds=1),
+                "aud": "meeting-service", "iat": datetime.now(timezone.utc) - timedelta(minutes=1),
+                "exp": datetime.now(timezone.utc) - timedelta(seconds=1),
             }, self.private_key, algorithm=_ALGORITHM,
         )
         with self.assertRaises(self.UnauthorizedError):
@@ -98,7 +99,8 @@ class InternalPrincipalTestCase(unittest.TestCase):
         invalid_subject = jwt.encode(
             {
                 "sub": "not-a-uuid", "type": "internal_principal", "iss": "gateway-service",
-                "aud": "meeting-service", "exp": datetime.now(timezone.utc) + timedelta(minutes=1),
+                "aud": "meeting-service", "iat": datetime.now(timezone.utc),
+                "exp": datetime.now(timezone.utc) + timedelta(minutes=1),
             }, self.private_key, algorithm=_ALGORITHM,
         )
         wrong_issuer = self.create_internal_principal(
@@ -112,7 +114,8 @@ class InternalPrincipalTestCase(unittest.TestCase):
         wrong_type = jwt.encode(
             {
                 "sub": str(user_id), "type": "access", "iss": "gateway-service",
-                "aud": "meeting-service", "exp": datetime.now(timezone.utc) + timedelta(minutes=1),
+                "aud": "meeting-service", "iat": datetime.now(timezone.utc),
+                "exp": datetime.now(timezone.utc) + timedelta(minutes=1),
             }, self.private_key, algorithm=_ALGORITHM,
         )
 
@@ -143,6 +146,36 @@ class InternalPrincipalTestCase(unittest.TestCase):
         for token in ("not-a-token", forged, external_access_token):
             with self.subTest(token=token[:12]), self.assertRaises(self.UnauthorizedError):
                 self._resolve(self._credentials(token))
+
+    def test_der_public_key_hmac_confusion_rejected_at_service_boundary(self) -> None:
+        public = serialization.load_pem_public_key(self.public_key.encode())
+        for encoding, fmt in (
+            (serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo),
+            (serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH),
+        ):
+            with self.subTest(encoding=encoding), self.assertRaises(jwt.InvalidKeyError):
+                jwt.algorithms.HMACAlgorithm(jwt.algorithms.HMACAlgorithm.SHA256).prepare_key(
+                    public.public_bytes(encoding, fmt)
+                )
+        now = datetime.now(timezone.utc)
+        token = jwt.encode({
+            "sub": str(uuid.uuid4()), "type": "internal_principal", "iss": "gateway-service",
+            "aud": "meeting-service", "iat": now, "exp": now + timedelta(minutes=1),
+        }, "test-only-symmetric-secret-of-32-bytes", algorithm="HS256")
+        with self.assertRaises(self.UnauthorizedError):
+            self._resolve(self._credentials(token))
+        # Even a misconfigured caller cannot opt into symmetric internal verification.
+        self.settings.internal_principal_algorithm = "HS256"
+        with self.assertRaises(self.UnauthorizedError):
+            self._resolve(self._credentials(token))
+
+    def test_principal_missing_expiration_is_rejected(self) -> None:
+        token = jwt.encode({
+            "sub": str(uuid.uuid4()), "type": "internal_principal", "iss": "gateway-service",
+            "aud": "meeting-service", "iat": datetime.now(timezone.utc),
+        }, self.private_key, algorithm="RS256")
+        with self.assertRaises(self.UnauthorizedError):
+            self._resolve(self._credentials(token))
 
     def test_meeting_settings_expose_only_the_public_verification_key(self) -> None:
         settings_module = importlib.import_module("app.config.settings")

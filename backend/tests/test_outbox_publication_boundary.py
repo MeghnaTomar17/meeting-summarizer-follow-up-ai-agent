@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from fastapi.routing import iter_route_contexts
+
 import asyncio
 import importlib
 import sys
@@ -14,7 +16,7 @@ from uuid import UUID
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from jose import jwt
+import jwt
 
 BACKEND = Path(__file__).resolve().parents[1]
 AI_ROOT = BACKEND / "ai-service"
@@ -206,7 +208,7 @@ class OutboxPublicationBoundaryTests(unittest.TestCase):
         )
 
     def test_service_principal_requires_exp_claim(self) -> None:
-        from jose.exceptions import JWTError
+        from jwt.exceptions import PyJWTError as JWTError
 
         now = datetime.now(timezone.utc)
         claims = {
@@ -220,7 +222,7 @@ class OutboxPublicationBoundaryTests(unittest.TestCase):
             self._verify_service_claims(claims)
 
     def test_service_principal_requires_iat_claim(self) -> None:
-        from jose.exceptions import JWTError
+        from jwt.exceptions import PyJWTError as JWTError
 
         now = datetime.now(timezone.utc)
         claims = {
@@ -234,7 +236,7 @@ class OutboxPublicationBoundaryTests(unittest.TestCase):
             self._verify_service_claims(claims)
 
     def test_service_principal_rejects_lifetime_over_60_seconds(self) -> None:
-        from jose.exceptions import JWTError
+        from jwt.exceptions import PyJWTError as JWTError
 
         issued_at = int(datetime.now(timezone.utc).timestamp()) - 1
         claims = {
@@ -281,13 +283,13 @@ class OutboxPublicationBoundaryTests(unittest.TestCase):
 
         routes = {
             (method, route.path)
-            for route in app.routes
+            for route in iter_route_contexts(app.routes)
             for method in getattr(route, "methods", set())
         }
         self.assertIn(("POST", "/internal/jobs/outbox-events"), routes)
         publication_route = next(
             route
-            for route in app.routes
+            for route in iter_route_contexts(app.routes)
             if getattr(route, "path", None) == "/internal/jobs/outbox-events"
         )
         dependency_calls = {dependency.call for dependency in publication_route.dependant.dependencies}

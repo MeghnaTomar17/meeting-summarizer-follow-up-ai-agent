@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from fastapi.routing import iter_route_contexts
+
 import importlib
 import sys
 import unittest
@@ -89,7 +91,7 @@ class MeetingRouteTestCase(unittest.TestCase):
         )
 
     def test_meetings_router_is_mounted(self) -> None:
-        paths = [route.path for route in self.app.routes]
+        paths = [route.path for route in iter_route_contexts(self.app.routes)]
         self.assertIn("/meetings", paths)
         self.assertIn("/meetings/{meeting_id}", paths)
         self.assertIn("/meetings/{meeting_id}/status", paths)

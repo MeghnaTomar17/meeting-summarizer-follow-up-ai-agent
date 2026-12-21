@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
-from jose import jwt
-from jose.exceptions import JWTError
+import jwt
+from jwt.exceptions import PyJWTError as JWTError
 
 from shared.schemas.transcript_indexing_job import TranscriptIndexingJobEnvelope
 
@@ -88,7 +88,7 @@ def verify_transcript_indexing_authorization(
             algorithms=[_ALGORITHM],
             issuer=_ISSUER,
             audience=_AUDIENCE,
-            options={"require_exp": True, "require_iat": True, "require_sub": True},
+            options={"require": ["exp", "iat", "sub"]},
         )
         expected = {
             "sub", "service_sub", "type", "iss", "aud", "iat", "exp", "jti", "event_id",
@@ -128,7 +128,7 @@ def authorization_seconds_remaining(token: str) -> float | None:
     ``verify_transcript_indexing_authorization`` succeeded for the same token.
     """
     try:
-        expires = jwt.get_unverified_claims(token).get("exp")
+        expires = jwt.decode(token, options={"verify_signature": False}).get("exp")
     except Exception:
         return None
     if type(expires) is not int:
