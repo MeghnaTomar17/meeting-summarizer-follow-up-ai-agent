@@ -19,7 +19,7 @@ DOCKER = ["docker", "--context", "desktop-linux"]
 COMPOSE = DOCKER + ["compose", "-p", PROJECT, "-f", str(ROOT / "infrastructure/compose.task06.yml"),
                     "--profile", "disposable"]
 PORTS = {"gateway": 8000, "meeting": 8001, "ai": 8002, "search": 8003, "worker": 8004}
-EVIDENCE = ROOT / "docs/engineering/evidence/ollama-token-parity-llama3.2-3b-ollama-0.40.24.json"
+EVIDENCE = ROOT / "docs/engineering/evidence/ollama-token-parity-llama3.2-3b-ollama-0.40.25.json"
 
 
 def credentials():
@@ -87,7 +87,7 @@ def service_env(target, keys):
         env.update(VITE_GATEWAY_API_URL="/api/v1", VITE_DEV_GATEWAY_PROXY_TARGET="http://127.0.0.1:8000",
                    VITE_LOCAL_ANSWERS="1", VITE_TASK06_LONG_ANSWER="1")
         return env
-    if hashlib.sha256(EVIDENCE.read_bytes()).hexdigest() != "afd91a9831e5207dc716c0656cf0919780d95dbb04fc07b656ee87b80e221b5d":
+    if hashlib.sha256(EVIDENCE.read_bytes()).hexdigest() != "57e7bde3a0ebef7030edfbac181d7bbe64f0ec085a476e785312b500f7699681":
         raise SystemExit("Reviewed evidence checksum mismatch")
     env.update(
         PYTHONPATH=str(ROOT / "backend"), APP_ENV="development", DATABASE_ECHO="false",

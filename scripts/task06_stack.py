@@ -147,12 +147,12 @@ def vectors():
 
 
 def models(env):
-    require(get(11434, "/api/version").json()["version"] == "0.40.24", "Ollama version mismatch")
+    require(get(11434, "/api/version").json()["version"] == "0.40.25", "Ollama version mismatch")
     tags = {m["name"]: m["digest"].removeprefix("sha256:") for m in get(11434, "/api/tags").json()["models"]}
     require(tags.get("llama3.2:3b") == "a80c4f17acd55265feec403c7aef86be0c25983ab279d83f3bcd3abbcb5b8b72"
             and "sha256:" + tags.get("qwen3-embedding:0.6b", "") == TRANSCRIPT_INDEX_MODEL_DIGEST
             and env["QDRANT_COLLECTION_NAME"] == TRANSCRIPT_INDEX_COLLECTION, "Model or collection identity mismatch")
-    print("Ollama 0.40.24: both digests and parity file checksum match, context 10240 configured")
+    print("Ollama 0.40.25: both digests and parity file checksum match, context 10240 configured")
 
 
 def health(target):

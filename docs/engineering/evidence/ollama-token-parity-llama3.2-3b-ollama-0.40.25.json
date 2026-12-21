@@ -1,0 +1,93 @@
+{
+  "identity": {
+    "architecture_context_tokens": 131072,
+    "model": "llama3.2:3b",
+    "model_digest": "a80c4f17acd55265feec403c7aef86be0c25983ab279d83f3bcd3abbcb5b8b72",
+    "ollama_version": "0.40.25",
+    "tokenizer_fingerprint": "sha256:80fdaa56f068d7a6021e6aadb06479e53979ce0d5edc0c2a1b7cebfb4d528ed0"
+  },
+  "samples": [
+    {
+      "counted_tokens": 181,
+      "runtime_prompt_eval_count": 181,
+      "scope": "summary:1"
+    },
+    {
+      "counted_tokens": 359,
+      "runtime_prompt_eval_count": 359,
+      "scope": "task:1"
+    },
+    {
+      "counted_tokens": 317,
+      "runtime_prompt_eval_count": 317,
+      "scope": "decision:1"
+    },
+    {
+      "counted_tokens": 452,
+      "runtime_prompt_eval_count": 452,
+      "scope": "follow_up:1"
+    },
+    {
+      "counted_tokens": 439,
+      "runtime_prompt_eval_count": 439,
+      "scope": "insight:1"
+    },
+    {
+      "counted_tokens": 1699,
+      "runtime_prompt_eval_count": 1699,
+      "scope": "summary:40"
+    },
+    {
+      "counted_tokens": 1877,
+      "runtime_prompt_eval_count": 1877,
+      "scope": "task:40"
+    },
+    {
+      "counted_tokens": 1835,
+      "runtime_prompt_eval_count": 1835,
+      "scope": "decision:40"
+    },
+    {
+      "counted_tokens": 1970,
+      "runtime_prompt_eval_count": 1970,
+      "scope": "follow_up:40"
+    },
+    {
+      "counted_tokens": 1957,
+      "runtime_prompt_eval_count": 1957,
+      "scope": "insight:40"
+    },
+    {
+      "counted_tokens": 6369,
+      "runtime_prompt_eval_count": 6369,
+      "scope": "summary:160"
+    },
+    {
+      "counted_tokens": 6547,
+      "runtime_prompt_eval_count": 6547,
+      "scope": "task:160"
+    },
+    {
+      "counted_tokens": 6505,
+      "runtime_prompt_eval_count": 6505,
+      "scope": "decision:160"
+    },
+    {
+      "counted_tokens": 6640,
+      "runtime_prompt_eval_count": 6640,
+      "scope": "follow_up:160"
+    },
+    {
+      "counted_tokens": 6627,
+      "runtime_prompt_eval_count": 6627,
+      "scope": "insight:160"
+    },
+    {
+      "counted_tokens": 522,
+      "runtime_prompt_eval_count": 522,
+      "scope": "cross_meeting_answer"
+    }
+  ],
+  "schema_version": 1,
+  "verified_at": "2026-12-21T09:11:02.021659+00:00"
+}
