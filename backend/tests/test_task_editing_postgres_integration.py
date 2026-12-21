@@ -188,7 +188,8 @@ class TaskEditingPostgresTestCase(unittest.IsolatedAsyncioTestCase):
             service = CrossMeetingService(CrossMeetingRepository(session))
             listed = await service.query(CrossMeetingDataQuery(page_size=100, unassigned_only=True, meeting_id=uuid.UUID(meeting_id)), owner_id=self.owner)
             self.assertEqual([t.title for t in listed.tasks.items], ["Suggested only"])
-            self.assertEqual((listed.tasks.items[0].assignee_name, listed.tasks.items[0].assignee_source), (None, None))
+            # An explicit owner rejection is authoritative, not an unknown assignee.
+            self.assertEqual((listed.tasks.items[0].assignee_name, listed.tasks.items[0].assignee_source), (None, "owner"))
             by_name = await service.query(CrossMeetingDataQuery(page_size=100, assignee="Ananya", meeting_id=uuid.UUID(meeting_id)), owner_id=self.owner)
             self.assertEqual(by_name.tasks.pagination.total, 0)
 
