@@ -1,6 +1,16 @@
 # Use only with a fresh, isolated Compose project on a disposable Linux runner.
 # Never apply this overlay directly to the existing 1.12 storage.
 services:
+  postgres:
+    image: converra-postgres:security-candidate
+    build:
+      context: .
+      dockerfile: infrastructure/docker/postgres-security.Dockerfile
+  redis:
+    image: converra-redis:security-candidate
+    build:
+      context: .
+      dockerfile: infrastructure/docker/redis-security.Dockerfile
   qdrant:
     image: converra-qdrant:security-candidate
     build:

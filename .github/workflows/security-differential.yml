@@ -60,8 +60,12 @@ jobs:
         if: matrix.suite == 'postgres'
         run: |
           docker network create --internal regression-net
-          pg='postgres:16.16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa'
-          if [[ "${{ matrix.release }}" == baseline ]]; then pg=postgres:16.2-alpine; fi
+          if [[ "${{ matrix.release }}" == baseline ]]; then
+            pg=postgres:16.2-alpine
+          else
+            docker build -t converra-postgres:security-candidate -f infrastructure/docker/postgres-security.Dockerfile .
+            pg=converra-postgres:security-candidate
+          fi
           docker run -d --network regression-net --name disposable-pg -e POSTGRES_DB=converra_disposable_test -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci-disposable-only "$pg"
           trap 'docker stop disposable-pg' EXIT
           for i in {1..60}; do docker exec disposable-pg pg_isready -h 127.0.0.1 -U ci && break; sleep 1; done
@@ -126,7 +130,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [postgres-bookworm, postgres-alpine, postgres-trixie, redis-bookworm, redis-alpine, nginx-patched, nginx-slim, qdrant-patched]
+        variant: [postgres-alpine, redis-bookworm, redis-alpine, nginx-slim, qdrant-patched]
     steps:
       - uses: actions/checkout@v4
         with:

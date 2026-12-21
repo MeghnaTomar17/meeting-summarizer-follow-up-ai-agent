@@ -15,8 +15,7 @@ echo "Evidence directory $out"
 dc=(docker compose -p converra-security-ci --env-file infrastructure/production/.env.example
     -f docker-compose.production.yml -f infrastructure/production/security-candidates.yml)
 "${dc[@]}" config --quiet
-"${dc[@]}" pull postgres redis
-"${dc[@]}" build --pull --no-cache gateway-service meeting-service ai-service search-service worker-service nginx ollama qdrant
+"${dc[@]}" build --pull --no-cache gateway-service meeting-service ai-service search-service worker-service nginx postgres redis ollama qdrant
 "${dc[@]}" config --images | sort -u > "$out/images.txt"
 test "$(wc -l < "$out/images.txt")" -eq 10
 trivy image --download-db-only
@@ -29,6 +28,18 @@ while IFS= read -r image; do
     trivy image --image-src docker --scanners vuln --skip-db-update --severity HIGH,CRITICAL \
         --format json --output "$report" "$image"
     jq -e --arg id "$id" '.Metadata.ImageID == $id and (.Results | length > 0)' "$report" >/dev/null
+    # Exact-image process identity and installed command/package evidence.
+    # No application entrypoint, network, secrets or volumes are used.
+    if [[ "$image" == converra-* && "$image" != converra-ollama:* ]]; then
+        docker run --rm --network none --security-opt no-new-privileges --entrypoint /bin/sh "$image" -ec '
+            id
+            grep -E "^(CapEff|CapBnd|NoNewPrivs):" /proc/self/status
+            for cmd in mount nsenter systemd-homed krb5kdc kadmind infocmp dpkg-source sqlite3 node npm curl; do
+                command -v "$cmd" || true
+            done
+            if command -v dpkg-query >/dev/null; then dpkg-query -W; else apk info -vv; fi
+        ' > "$out/${id#sha256:}.runtime-inventory.txt"
+    fi
     counts="$(jq -r '[.Results[].Vulnerabilities[]?.Severity] | [(map(select(.=="HIGH"))|length), (map(select(.=="CRITICAL"))|length)] | @tsv' "$report")"
     printf '%s\t%s\t%s\n' "$image" "$id" "$counts" >> "$out/counts.tsv"
     if [[ "$counts" != $'0\t0' ]]; then hold=1; fi

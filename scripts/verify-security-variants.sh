@@ -9,12 +9,12 @@ mkdir -p "$out"
 export TRIVY_DISABLE_TELEMETRY=true
 case "$variant" in
     postgres-bookworm) base=postgres:16.16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa ;;
-    postgres-alpine) base=postgres:16.16-alpine3.25 ;;
+    postgres-alpine) base= ;;
     postgres-trixie) base=postgres:16.16-trixie ;;
     redis-bookworm) base=redis:7.2-bookworm@sha256:6a8e28edea75d4d5e9c98447447cc6c69f5ddb451f79177b10d76e877a6bdee5 ;;
-    redis-alpine) base=redis:7.2.17-alpine3.22 ;;
-    nginx-slim) base=nginx:1.30.9-alpine3.24-slim ;;
-    nginx-patched|qdrant-patched) base= ;;
+    redis-alpine) base= ;;
+    nginx-slim) base= ;;
+    qdrant-patched) base= ;;
     *) exit 2 ;;
 esac
 # Resolve official tags to immutable repository digests before execution.
@@ -24,25 +24,21 @@ if [[ -n "$base" ]]; then
     [[ "$image" =~ @sha256:[0-9a-f]{64}$ ]]
     printf '%s\n' "$image" > "$out/upstream-image.txt"
 fi
-if [[ "$variant" == nginx-slim || "$variant" == nginx-patched ]]; then
-    # Reuse the exact application bundle from the production Dockerfile.
-    docker build -t converra-frontend:local -f infrastructure/docker/frontend.Dockerfile .
-    if [[ "$variant" == nginx-patched ]]; then
+case "$variant" in
+    postgres-alpine|redis-alpine)
+        service="${variant%-alpine}"
+        image="converra-$service:security-candidate"
+        docker build -t "$image" -f "infrastructure/docker/$service-security.Dockerfile" .
+        ;;
+    nginx-slim)
         image=converra-frontend:local
-    else
-    docker build -t converra-front-slim:ci -f - . <<EOF
-FROM converra-frontend:local AS bundle
-FROM $image
-RUN apk upgrade --no-cache && apk add --no-cache curl
-COPY --from=bundle /usr/share/nginx/html /usr/share/nginx/html
-COPY infrastructure/nginx/production.conf /etc/nginx/conf.d/default.conf
-EOF
-    image=converra-front-slim:ci
-    fi
-elif [[ "$variant" == qdrant-patched ]]; then
-    docker build --pull -t converra-qdrant:security-candidate -f infrastructure/docker/qdrant-security.Dockerfile .
-    image=converra-qdrant:security-candidate
-fi
+        docker build -t "$image" -f infrastructure/docker/frontend.Dockerfile .
+        ;;
+    qdrant-patched)
+        image=converra-qdrant:security-candidate
+        docker build -t "$image" -f infrastructure/docker/qdrant-security.Dockerfile .
+        ;;
+esac
 id="$(docker image inspect --format '{{.Id}}' "$image")"
 printf '%s\t%s\n' "$image" "$id" > "$out/image.txt"
 trivy image --download-db-only
@@ -93,6 +89,13 @@ case "$variant" in
     redis-*)
         cid="$(docker run -d --network variant-isolated --security-opt no-new-privileges --name disposable-redis "$image" redis-server --appendonly yes --requirepass ci-disposable-only --maxmemory-policy noeviction)"
         for i in {1..60}; do docker exec -e REDISCLI_AUTH=ci-disposable-only "$cid" redis-cli ping | grep -qx PONG && break; sleep 1; done
+        docker exec -e REDISCLI_AUTH=ci-disposable-only "$cid" redis-cli ping | grep -qx PONG
+        unauth="$(docker exec "$cid" redis-cli ping 2>&1 || true)"
+        grep -q NOAUTH <<<"$unauth"
+        wrongauth="$(docker exec -e REDISCLI_AUTH=incorrect "$cid" redis-cli ping 2>&1 || true)"
+        grep -Eq 'WRONGPASS|NOAUTH' <<<"$wrongauth"
+        docker exec -e REDISCLI_AUTH=ci-disposable-only "$cid" redis-cli CONFIG GET appendonly | grep -qx yes
+        docker exec -e REDISCLI_AUTH=ci-disposable-only "$cid" redis-cli CONFIG GET maxmemory-policy | grep -qx noeviction
         docker exec "$cid" redis-server --version | tee "$out/version.txt"
         grep -Eq "v=7\.2\.17([[:space:]]|$)" "$out/version.txt"
         docker top "$cid" > "$out/processes.txt"
@@ -100,12 +103,16 @@ case "$variant" in
         docker exec "$cid" sh -ec 'ldd "$(command -v redis-server)"' > "$out/redis-linked.txt" 2>&1
         "${test_runner[@]}" -e CELERY_BROKER_URL=redis://127.0.0.1:1/1 -e RUN_REDIS_CELERY_INTEGRATION=1 -e REDIS_CELERY_INTEGRATION_URL=redis://:ci-disposable-only@disposable-redis:6379/9 -e REDIS_CELERY_INTEGRATION_EXPECTED_HOST=disposable-redis -e REDIS_CELERY_INTEGRATION_EXPECTED_PORT=6379 -e REDIS_CELERY_INTEGRATION_EXPECTED_DATABASE=9 variant-python python -m pytest -q backend/tests/test_phase9_3_redis_celery.py --junitxml=/evidence/redis.xml
         docker exec -e REDISCLI_AUTH=ci-disposable-only "$cid" redis-cli set ci-persistence-check synthetic
+        sleep 2 # Default appendfsync everysec; allow the write to become durable.
         docker restart "$cid" >/dev/null
         for i in {1..60}; do docker exec -e REDISCLI_AUTH=ci-disposable-only "$cid" redis-cli ping | grep -qx PONG && break; sleep 1; done
         docker exec -e REDISCLI_AUTH=ci-disposable-only "$cid" redis-cli get ci-persistence-check | grep -qx synthetic
         ;;
     qdrant-patched)
         cid="$(docker run -d --network variant-isolated --security-opt no-new-privileges --name disposable-qdrant "$image")"
+        docker top "$cid" > "$out/processes.txt"
+        docker exec "$cid" sh -ec 'id; dpkg-query -W; for cmd in node npm sqlite3 krb5kdc kadmind systemd-homed; do command -v "$cmd" || true; done' > "$out/packages.txt"
+        docker exec "$cid" sh -ec 'ldd /qdrant/qdrant' > "$out/qdrant-linked.txt" 2>&1 || printf '\nLinkage unavailable; review binary separately.\n' >> "$out/qdrant-linked.txt"
         "${test_runner[@]}" -i variant-python python - <<'PY'
 import time
 import urllib.request
@@ -135,7 +142,7 @@ else:
 PY
         "${test_runner[@]}" -e QDRANT_URL=http://127.0.0.1:1 -e QDRANT_COLLECTION_NAME=meeting_chunks_qwen3_v1 -e QDRANT_INTEGRATION_URL=http://disposable-qdrant:6333 -e QDRANT_INTEGRATION_EXPECTED_HOST=disposable-qdrant -e QDRANT_INTEGRATION_EXPECTED_PORT=6333 -e RUN_QDRANT_INTEGRATION=1 -e RUN_QDRANT_QWEN3_COLLECTION_INTEGRATION=1 variant-python python -m pytest -q backend/tests/test_qdrant_integration.py backend/tests/test_qdrant_qwen3_collection_integration.py --junitxml=/evidence/qdrant.xml
         ;;
-    nginx-slim|nginx-patched)
+    nginx-slim)
         tls="$(mktemp -d)"
         openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=converra.meghnatomar.live -addext subjectAltName=DNS:converra.meghnatomar.live -keyout "$tls/privkey.pem" -out "$tls/fullchain.pem" 2>/dev/null
         mkdir "$tls/mock"
