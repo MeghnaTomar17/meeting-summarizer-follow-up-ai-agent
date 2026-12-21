@@ -4,7 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v trivy >/dev/null
 command -v jq >/dev/null
-out="$(mktemp -d)"
+export TRIVY_DISABLE_TELEMETRY=true
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    out="$RUNNER_TEMP/security-reports"
+    mkdir "$out"
+else
+    out="$(mktemp -d)"
+fi
 echo "Evidence directory $out"
 dc=(docker compose -p converra-security-ci --env-file infrastructure/production/.env.example
     -f docker-compose.production.yml -f infrastructure/production/security-candidates.yml)

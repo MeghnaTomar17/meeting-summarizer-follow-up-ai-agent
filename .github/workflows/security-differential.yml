@@ -1,0 +1,101 @@
+name: Security differential verification
+on:
+  push:
+    branches: [security/production-remediation]
+permissions:
+  contents: read
+env:
+  TRIVY_DISABLE_TELEMETRY: "true"
+  DO_NOT_TRACK: "1"
+  OTEL_SDK_DISABLED: "true"
+  HF_HUB_DISABLE_TELEMETRY: "1"
+  POWERSHELL_TELEMETRY_OPTOUT: "1"
+jobs:
+  regression:
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [baseline, candidate]
+        suite: [backend, postgres, frontend]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.release == 'baseline' && '6d738e87cd1eee5b1d2717d7c8c9003e1102db4b' || github.sha }}
+          persist-credentials: false
+      - name: Record revision
+        run: git rev-parse HEAD > revision.txt
+      - name: Install dependencies in disposable image
+        if: matrix.suite != 'frontend'
+        run: |
+          docker build -t regression-python -f - . <<'EOF'
+          FROM python:3.12.16-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+          COPY requirements.txt /tmp/requirements.txt
+          RUN pip install --disable-pip-version-check -r /tmp/requirements.txt pytest==8.3.4 && pip check
+          EOF
+          docker run --network none --rm regression-python pip freeze > dependencies.txt
+      - name: Complete offline backend
+        if: matrix.suite == 'backend'
+        run: |
+          docker run --rm --network none -v "$PWD:/repo" -w /repo -e OTEL_SDK_DISABLED -e HF_HUB_DISABLE_TELEMETRY -e DO_NOT_TRACK regression-python python -m pytest backend/tests -q --junitxml=results.xml
+      - name: Guarded PostgreSQL integrations
+        if: matrix.suite == 'postgres'
+        run: |
+          docker network create --internal regression-net
+          pg='postgres:16.16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa'
+          if [[ "${{ matrix.release }}" == baseline ]]; then pg=postgres:16.2-alpine; fi
+          docker run -d --network regression-net --name disposable-pg -e POSTGRES_DB=converra_disposable_test -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci-disposable-only "$pg"
+          trap 'docker stop disposable-pg' EXIT
+          for i in {1..60}; do docker exec disposable-pg pg_isready -h 127.0.0.1 -U ci && break; sleep 1; done
+          docker exec disposable-pg pg_isready -h 127.0.0.1 -U ci
+          export POSTGRES_INTEGRATION_TEST_DATABASE_URL=postgresql+asyncpg://ci:ci-disposable-only@disposable-pg:5432/converra_disposable_test
+          export DATABASE_URL=postgresql+asyncpg://unused:unused@disposable-pg:5432/unused_application
+          mapfile -t tests < <(git grep -l RUN_POSTGRES_INTEGRATION -- backend/tests/test_*.py)
+          test "${#tests[@]}" -ge 9
+          docker run --rm --network regression-net -v "$PWD:/repo" -w /repo -e DATABASE_URL="$POSTGRES_INTEGRATION_TEST_DATABASE_URL" regression-python python -m alembic upgrade head
+          docker run --rm --network regression-net -v "$PWD:/repo" -w /repo -e DATABASE_URL -e POSTGRES_INTEGRATION_TEST_DATABASE_URL -e POSTGRES_TEST_EXPECTED_HOST=disposable-pg -e POSTGRES_TEST_EXPECTED_PORT=5432 -e POSTGRES_TEST_EXPECTED_DATABASE=converra_disposable_test -e RUN_POSTGRES_INTEGRATION=1 -e OTEL_SDK_DISABLED -e HF_HUB_DISABLE_TELEMETRY regression-python python -m pytest -q "${tests[@]}" --junitxml=results.xml
+      - name: Frontend tests, typecheck and build
+        if: matrix.suite == 'frontend'
+        run: |
+          node='node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e'
+          if [[ "${{ matrix.release }}" == baseline ]]; then node=node:22.16.0-alpine; fi
+          docker run --rm -v "$PWD/frontend:/app" -w /app "$node" npm ci --no-audit --no-fund
+          docker run --rm --network none -v "$PWD:/repo" -w /repo/frontend -e VITE_GATEWAY_API_URL=/api/v1 -e VITE_ANSWERS_ENABLED=1 -e VITE_TASK06_LONG_ANSWER=1 "$node" sh -ec 'npm run test -- --reporter=junit --outputFile=/repo/results.xml && npm run typecheck && npm run build'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.release }}-${{ matrix.suite }}
+          path: |
+            revision.txt
+            results.xml
+            dependencies.txt
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and install Trivy
+        run: |
+          cd "$RUNNER_TEMP"
+          base=https://github.com/aquasecurity/trivy/releases/download/v0.77.0
+          file=trivy_0.77.0_Linux-64bit.tar.gz
+          curl -fsSLO "$base/$file"
+          curl -fsSLO "$base/trivy_0.77.0_checksums.txt"
+          grep -F "  $file" trivy_0.77.0_checksums.txt | sha256sum --check -
+          tar xzf "$file" trivy
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Build production images and scan ten candidates
+        run: |
+          bash -n scripts/verify-security-images.sh
+          docker compose --env-file infrastructure/production/.env.example -f docker-compose.production.yml config --quiet
+          bash scripts/verify-security-images.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: candidate-scans
+          path: |
+            ${{ runner.temp }}/security-reports/
+            docs/engineering/evidence/converra-security-inventory.csv
