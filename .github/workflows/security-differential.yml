@@ -26,6 +26,23 @@ jobs:
           persist-credentials: false
       - name: Record revision
         run: git rev-parse HEAD > revision.txt
+      # The unmodified baseline run 50874984372 exposed a stale test fixture.
+      # Compare the exact baseline application with the same corrected fixture;
+      # record the test-only patch separately from the application revision.
+      - uses: actions/checkout@v4
+        if: matrix.release == 'baseline' && matrix.suite == 'postgres'
+        with:
+          ref: ${{ github.sha }}
+          path: _shared-fixture
+          sparse-checkout: backend/tests/test_participant_identity_postgres_integration.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Apply shared PostgreSQL test fixture to baseline only
+        if: matrix.release == 'baseline' && matrix.suite == 'postgres'
+        run: |
+          fixture=backend/tests/test_participant_identity_postgres_integration.py
+          cp "_shared-fixture/$fixture" "$fixture"
+          git diff -- "$fixture" > shared-fixture.patch
       - name: Install dependencies in disposable image
         if: matrix.suite != 'frontend'
         run: |
@@ -51,10 +68,11 @@ jobs:
           docker exec disposable-pg pg_isready -h 127.0.0.1 -U ci
           export POSTGRES_INTEGRATION_TEST_DATABASE_URL=postgresql+asyncpg://ci:ci-disposable-only@disposable-pg:5432/converra_disposable_test
           export DATABASE_URL=postgresql+asyncpg://unused:unused@disposable-pg:5432/unused_application
+          export ANALYTICS_SAMPLE_FIXTURE_ID="$(cat /proc/sys/kernel/random/uuid)"
           mapfile -t tests < <(git grep -l RUN_POSTGRES_INTEGRATION -- backend/tests/test_*.py)
           test "${#tests[@]}" -ge 9
           docker run --rm --network regression-net -v "$PWD:/repo" -w /repo -e DATABASE_URL="$POSTGRES_INTEGRATION_TEST_DATABASE_URL" regression-python python -m alembic upgrade head
-          docker run --rm --network regression-net -v "$PWD:/repo" -w /repo -e DATABASE_URL -e POSTGRES_INTEGRATION_TEST_DATABASE_URL -e POSTGRES_TEST_EXPECTED_HOST=disposable-pg -e POSTGRES_TEST_EXPECTED_PORT=5432 -e POSTGRES_TEST_EXPECTED_DATABASE=converra_disposable_test -e RUN_POSTGRES_INTEGRATION=1 -e OTEL_SDK_DISABLED -e HF_HUB_DISABLE_TELEMETRY regression-python python -m pytest -q "${tests[@]}" --junitxml=results.xml
+          docker run --rm --network regression-net -v "$PWD:/repo" -w /repo -e DATABASE_URL -e POSTGRES_INTEGRATION_TEST_DATABASE_URL -e POSTGRES_TEST_EXPECTED_HOST=disposable-pg -e POSTGRES_TEST_EXPECTED_PORT=5432 -e POSTGRES_TEST_EXPECTED_DATABASE=converra_disposable_test -e RUN_POSTGRES_INTEGRATION=1 -e ANALYTICS_SAMPLE_FIXTURE_ID -e OTEL_SDK_DISABLED -e HF_HUB_DISABLE_TELEMETRY regression-python python -m pytest -q "${tests[@]}" --junitxml=results.xml
       - name: Frontend tests, typecheck and build
         if: matrix.suite == 'frontend'
         run: |
@@ -70,6 +88,7 @@ jobs:
             revision.txt
             results.xml
             dependencies.txt
+            shared-fixture.patch
   images:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
