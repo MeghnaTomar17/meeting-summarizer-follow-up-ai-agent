@@ -106,10 +106,33 @@ case "$variant" in
         ;;
     qdrant-patched)
         cid="$(docker run -d --network variant-isolated --security-opt no-new-privileges --name disposable-qdrant "$image")"
-        "${test_runner[@]}" variant-python python -c 'import urllib.request,time; exec("for i in range(60):\n try:\n  assert urllib.request.urlopen("http://disposable-qdrant:6333/readyz",timeout=2).status == 200\n  break\n except Exception:\n  time.sleep(1)\nelse:\n raise SystemExit("Qdrant not ready")")'
+        "${test_runner[@]}" -i variant-python python - <<'PY'
+import time
+import urllib.request
+
+for _ in range(60):
+    try:
+        if urllib.request.urlopen("http://disposable-qdrant:6333/readyz", timeout=2).status == 200:
+            break
+    except OSError:
+        pass
+    time.sleep(1)
+else:
+    raise SystemExit("Qdrant not ready")
+PY
         # The private dashboard is not needed by Converra. Confirm the vendor-
         # documented static-content override actually prevents serving it.
-        "${test_runner[@]}" variant-python python -c 'import urllib.request,urllib.error; exec("try:\n urllib.request.urlopen(\"http://disposable-qdrant:6333/dashboard/\",timeout=5)\nexcept urllib.error.HTTPError as e:\n assert e.code == 404, e.code\nelse:\n raise SystemExit(\"Qdrant dashboard remains accessible\")")'
+        "${test_runner[@]}" -i variant-python python - <<'PY'
+import urllib.error
+import urllib.request
+
+try:
+    urllib.request.urlopen("http://disposable-qdrant:6333/dashboard/", timeout=5)
+except urllib.error.HTTPError as exc:
+    assert exc.code == 404, exc.code
+else:
+    raise SystemExit("Qdrant dashboard remains accessible")
+PY
         "${test_runner[@]}" -e QDRANT_URL=http://127.0.0.1:1 -e QDRANT_COLLECTION_NAME=meeting_chunks_qwen3_v1 -e QDRANT_INTEGRATION_URL=http://disposable-qdrant:6333 -e QDRANT_INTEGRATION_EXPECTED_HOST=disposable-qdrant -e QDRANT_INTEGRATION_EXPECTED_PORT=6333 -e RUN_QDRANT_INTEGRATION=1 -e RUN_QDRANT_QWEN3_COLLECTION_INTEGRATION=1 variant-python python -m pytest -q backend/tests/test_qdrant_integration.py backend/tests/test_qdrant_qwen3_collection_integration.py --junitxml=/evidence/qdrant.xml
         ;;
     nginx-slim|nginx-patched)
