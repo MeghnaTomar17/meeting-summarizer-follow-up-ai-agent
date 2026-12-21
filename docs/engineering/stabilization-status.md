@@ -1,5 +1,6 @@
 # Stabilization status (Gates A to H)
 
+Audit findings and their resolution: `audit-resolution.md`.
 Source of scope: `CONVERRA_FINAL_STABILIZATION_PLAN.md` (the 16 items, IMP-01 to IMP-16).
 This file records what changed, the evidence, and what is **not** verified. It separates
 automated results from things that need the model machine. Nothing was pushed or deployed.
@@ -18,7 +19,7 @@ automated results from things that need the model machine. Nothing was pushed or
 | IMP-08 indexing authorization | Limit demonstrated in code; early-stop guard added (elapsed-time aware, unverified vectors removed, distinct worker failure label); real fix proposed, needs owner choice | `index-authorization-window.md`, `test_index_authorization_window.py` | Live behavior on a long transcript; owner decision on the proposed fix |
 | IMP-09 assignee correction | Done: assign a participant of the meeting, clear, edit; AI suggestion kept as provenance | `task-editing.md`; PostgreSQL integration tests | Browser walkthrough |
 | IMP-10 deadline year | Root cause found and fixed; policy documented; audit found and fixed further wrong-date cases | `deadline-resolution.md`; `test_deadline_resolution.py` (30 tests) | `due_text` fidelity of the 3B model (guide §2) |
-| IMP-11 task editing/protection | Done: versioned edits, provenance, AI persistence proven insert-only | PostgreSQL integration (disposable embedded PostgreSQL 16.2 with timezone data) | Participants (9) and task editing (10) passed after the audit-1 fixes; cross-meeting (12, including daylight-saving change, unknown-zone fallback, status and assignee filters, owner edit reflected in the next query) passed after the audit-2 fixes. |
+| IMP-11 task editing/protection | Done: versioned edits, provenance, AI persistence proven insert-only | PostgreSQL integration (disposable embedded PostgreSQL 16.2 with timezone data) | 32 passed on the final tree: participants, task editing (including explicit unassignment and removal provenance) and cross-meeting (daylight saving, unknown-zone fallback, status/assignee filters, owner edit reflected in the next query). |
 | IMP-12 hybrid structured+semantic | Exact filters for due date (meeting timezone), unassigned, status and assignee, applied only when the whole question is explained by them; strict task-fact answers; partial-coverage wording; redacted per-unit trace and budget summary (a persisted answer-log store is not built) | `test_cross_meeting_postgres_integration.py`, `test_evidence_engine.py` | Other aggregates ("pending approval", ranges, project qualifiers) still rely on retrieval |
 | IMP-13 participant editing | Done: new table, add/edit/confirm/merge/remove, UI | `participant-management.md`; PostgreSQL integration | |
 | IMP-14 reference integrity | Done: same-meeting composite FK, SET NULL on the participant column only, version bumps on re-pointing | migration checks on real PostgreSQL 16 | Follow-up drafts hold no participant id (by design, documented) |
@@ -71,10 +72,10 @@ automated results from things that need the model machine. Nothing was pushed or
 
 | Suite | Result |
 |---|---|
-| Backend `backend/tests` (full) | 1253 passed, 69 skipped (opt-in live/PostgreSQL/Redis suites), 0 failed. Run alone; the Celery heartbeat test is timing-sensitive under load. |
+| Backend `backend/tests` (full) | 1263 passed, 70 skipped (opt-in live/PostgreSQL/Redis suites), 0 failed, after the audit-resolution fixes. Run alone; the Celery heartbeat test is timing-sensitive under load. |
 | PostgreSQL integration (disposable PostgreSQL 16.2 with timezone data) | 25 passed: 9 participants, 10 task editing (including overdue counts against the date-only and timed conventions and AI-persistence safety), 6 cross-meeting filters and scope. Run after the audit fixes; later commits did not touch the Meeting Service. |
 | Migration 0001 to 0021 | Upgrade, backfill, every constraint, downgrade and re-upgrade verified on real PostgreSQL. |
-| Frontend | 191 passed in 21 files; type-check and production build pass. Upload page tests are timing-sensitive under CPU load (do not run suites concurrently). |
+| Frontend | 196 passed in 21 files; type-check and production build pass. Upload page tests are timing-sensitive under CPU load (do not run suites concurrently). |
 | Independent audits | Two separate reviewers. Audit 1 (plan sections 4 to 7: dates, ownership/lock order, timezone, recipients, stale editors) and audit 2 (Gates E to G: typed-filter over-reach, task-fact wording, empty-result handling, scope notices, indexing guard accounting, trace fields, accessibility) found defects that were fixed and tested; doc claims were corrected. A selection-loop defect (second ranking pass skipped) was found while testing the trace and fixed. |
 
 Not run anywhere: Docker stack, Ollama, a browser, Gmail, and the Celery/Redis opt-in
