@@ -60,7 +60,8 @@ python -m pytest -q $(git grep -l RUN_POSTGRES_INTEGRATION -- backend/tests) --j
 4. On the isolated runner only, use a fresh project and synthetic volumes. Test Qdrant using a loopback-only ephemeral container port and the repository guards.
 
 ~~~bash
-qimage=$(docker compose -p converra-security-ci --env-file infrastructure/production/.env.example -f docker-compose.production.yml -f infrastructure/production/security-candidates.yml config --images | grep '^qdrant/' | head -1)
+docker compose -p converra-security-ci --env-file infrastructure/production/.env.example -f docker-compose.production.yml -f infrastructure/production/security-candidates.yml build qdrant
+qimage=converra-qdrant:security-candidate
 qid=$(docker run -d -p 127.0.0.1:16333:6333 "$qimage")
 curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:16333/readyz
 export QDRANT_URL=http://127.0.0.1:6333 QDRANT_COLLECTION_NAME=meeting_chunks_qwen3_v1

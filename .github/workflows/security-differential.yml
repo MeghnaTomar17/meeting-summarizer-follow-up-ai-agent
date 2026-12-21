@@ -118,3 +118,35 @@ jobs:
           path: |
             ${{ runner.temp }}/security-reports/
             docs/engineering/evidence/converra-security-inventory.csv
+
+  security-variant-evaluation:
+    # Isolated comparison only; the ten-image release gate remains independent.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [postgres-bookworm, postgres-alpine, postgres-trixie, redis-bookworm, redis-alpine, nginx-patched, nginx-slim, qdrant-patched]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and install Trivy
+        run: |
+          cd "$RUNNER_TEMP"
+          base=https://github.com/aquasecurity/trivy/releases/download/v0.77.0
+          file=trivy_0.77.0_Linux-64bit.tar.gz
+          curl -fsSLO "$base/$file"
+          curl -fsSLO "$base/trivy_0.77.0_checksums.txt"
+          grep -F "  $file" trivy_0.77.0_checksums.txt | sha256sum --check -
+          tar xzf "$file" trivy
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Compare compatible image and run guarded verification
+        run: |
+          bash -n scripts/verify-security-variants.sh
+          bash scripts/verify-security-variants.sh "${{ matrix.variant }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: variant-${{ matrix.variant }}
+          path: ${{ runner.temp }}/variant-reports/

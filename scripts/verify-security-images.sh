@@ -15,8 +15,8 @@ echo "Evidence directory $out"
 dc=(docker compose -p converra-security-ci --env-file infrastructure/production/.env.example
     -f docker-compose.production.yml -f infrastructure/production/security-candidates.yml)
 "${dc[@]}" config --quiet
-"${dc[@]}" pull postgres redis qdrant
-"${dc[@]}" build --pull --no-cache gateway-service meeting-service ai-service search-service worker-service nginx ollama
+"${dc[@]}" pull postgres redis
+"${dc[@]}" build --pull --no-cache gateway-service meeting-service ai-service search-service worker-service nginx ollama qdrant
 "${dc[@]}" config --images | sort -u > "$out/images.txt"
 test "$(wc -l < "$out/images.txt")" -eq 10
 trivy image --download-db-only
