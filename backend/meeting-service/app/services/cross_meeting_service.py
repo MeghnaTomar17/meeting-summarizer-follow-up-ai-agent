@@ -102,6 +102,9 @@ class CrossMeetingService:
         if getattr(task, "assignee_id", None):
             # Assigned by the owner to a workspace member (a login); no display name is stored here.
             return {"assignee_name": "a workspace member", "assignee_source": "owner"}
+        if "assignee" in (getattr(task, "owner_edits", None) or {}):
+            # Preserve the distinction between unknown and explicitly cleared.
+            return {"assignee_name": None, "assignee_source": "owner"}
         if task.suggested_assignee_name:
             return {"assignee_name": task.suggested_assignee_name, "assignee_source": "ai_suggestion"}
         return {"assignee_name": None, "assignee_source": None}

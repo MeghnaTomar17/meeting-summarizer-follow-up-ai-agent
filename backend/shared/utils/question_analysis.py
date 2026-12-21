@@ -76,6 +76,13 @@ _FILTER_BLOCKERS = re.compile(
     r"next|last|previous|earlier|later|overdue|late|than|only|least|most)\b|n['’]t\b",
     re.I,
 )
+# The inferred filters are conjunctive, not a Boolean expression tree. Do not
+# erase alternative operators as grammar, even when both operands are recognized.
+_DISJUNCTION = re.compile(r"\b(?:or|either|nor)\b|\|\|", re.I)
+_CLOCK_QUALIFIER = re.compile(
+    r"\d{1,2}:\d{2}\b|\b(?:noon|midnight)\b|\b\d{1,2}\s*[ap]\.?m\b|"
+    r"\b\d{3,4}\s*(?:hours?|hrs?|h)\b", re.I,
+)
 
 # Words that carry the question's grammar or intent, not its topic.
 _STOPWORDS = frozenset("""
@@ -172,6 +179,12 @@ def _typed_filters(text: str, intents: set[str], task_focus: bool, names: tuple[
     the normal semantic path.
     """
     none = {"due_on": None, "unassigned_only": False, "statuses": (), "assignee": None}
+    if _DISJUNCTION.search(text):
+        return none
+    # A clock-qualified deadline cannot be represented by a calendar-day filter,
+    # including ambiguous times the deadline parser deliberately discards.
+    if _DUE_WORD.search(text) and _CLOCK_QUALIFIER.search(text):
+        return none
     aggregate_shape = task_focus and (LIST in intents or COUNT in intents)
     spans: list[tuple[int, int]] = []
 
@@ -179,6 +192,8 @@ def _typed_filters(text: str, intents: set[str], task_focus: bool, names: tuple[
     if today is not None and _DUE_WORD.search(text) and (task_focus or LIST in intents or COUNT in intents):
         parsed = parse_deadline_text(text, reference_date=today)
         if parsed is not None:
+            if parsed[1] is not None:
+                return none
             due_on = parsed[0]
             for pattern in (_dates._MONTH_DAY, _dates._DAY_MONTH, _dates._ISO):
                 spans.extend(match.span() for match in pattern.finditer(text))
@@ -223,6 +238,10 @@ def _typed_filters(text: str, intents: set[str], task_focus: bool, names: tuple[
             residual[index] = " "
     leftover = "".join(residual)
     if _FILTER_BLOCKERS.search(leftover):
+        return none
+    # A date span already accounts for its day and year. Any remaining number
+    # (e.g. "at 5" or "at 1700") is not explained by the date-only filter.
+    if due_on is not None and re.search(r"\d", leftover):
         return none
     for term in content_terms(leftover):
         if not (re.fullmatch(r"\d{1,4}(?:st|nd|rd|th)?", term) or term in _MONTH_STEMS):

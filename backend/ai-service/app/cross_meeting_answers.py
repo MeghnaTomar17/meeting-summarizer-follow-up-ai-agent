@@ -13,6 +13,9 @@ from uuid import UUID
 from agents.cross_meeting_agent import (
     CrossMeetingAnswerAgent, CrossMeetingAnswerOutput, compound_selection,
 )
+from app.answer_grounding import (
+    compound_task_turn, contextual_task_matches, event_start_passages, target_comparison_passages, terms,
+)
 from app.evidence_engine import estimate_tokens, rank_tasks, select_evidence
 from llm.errors import MalformedModelOutputError, ModelExecutionError
 from llm.provider import ModelProvider
@@ -110,6 +113,9 @@ class CrossMeetingAnswerService:
         fact = self._task_fact_answer(request, analysis, evidence_by_id)
         if fact is not None:
             return fact
+        direct = self._source_fact_answer(request, analysis, evidence_by_id)
+        if direct is not None:
+            return direct
         question_text = request.question.casefold()
         task_question = any(word in question_text for word in ("task", "action item", "deadline"))
         unresolved_question = task_question and any(
@@ -397,6 +403,90 @@ class CrossMeetingAnswerService:
     def _due_label(task) -> str:
         return "due " + format_deadline(task.due_at, task.meeting_timezone) if task.due_at else "no deadline recorded"
 
+    @staticmethod
+    def _abstain():
+        return CrossMeetingQuestionResponse(
+            answer="There is insufficient relevant evidence to answer this question.",
+            insufficient_evidence=True, citations=[],
+        )
+
+    def _source_fact_answer(self, request, analysis, evidence_by_id):
+        """Quote unique direct evidence for explicit event dates and target comparisons.
+
+        A date from a different subject is not a candidate. Ambiguous or absent
+        facts are reported missing rather than guessed by a free-text decoder.
+        """
+        if (request.task_filter != StructuredTaskFilter.ALL or request.due_on is not None
+                or request.unassigned_only or request.statuses or request.assignee):
+            return None
+        if re.search(r"\b(?:or|either|nor)\b|\|\|", request.question, re.I):
+            return None
+        if (analysis.owner_question and analysis.deadline_question
+                and not analysis.intents & {LIST, COUNT, COMPARE, UNASSIGNED}
+                and re.search(r"\band\s+(?:what\s+is\s+(?:the|its)\s+deadline|when\s+is\s+it\s+due)\s*\??$",
+                              request.question, re.I)):
+            # The combined fact must be supported by one source, not a generated
+            # person's name from one task and a date from a different task.
+            subject = set(analysis.terms)
+            matches = [task for task in request.evidence.structured.tasks.items
+                       if subject <= terms(task.title + " " + (task.description or ""))]
+            matches.extend(task for task, _ in contextual_task_matches(request.evidence, analysis))
+            if any(task.assignee_name or task.assignee_source == "owner" or task.due_at is not None
+                   for task in matches):
+                # A canonical match with current facts existed but was not
+                # unambiguous. History must not choose between those records.
+                return self._abstain()
+            turn = compound_task_turn(request.evidence, analysis)
+            if turn is None:
+                return self._abstain()
+            identifier, text, owner, deadline = turn
+            missing = [name for name, present in (("assignee", owner), ("deadline", deadline)) if not present]
+            answer = f'Transcript statement: "{text}" [1]'
+            if missing:
+                answer += " The " + " and ".join(missing) + " cannot be established from this evidence."
+            if len(answer) > _MAX_ANSWER_CHARS:
+                return self._abstain()
+            return CrossMeetingQuestionResponse(answer=answer, insufficient_evidence=False,
+                                                citations=[evidence_by_id[identifier]])
+        if re.search(r"\bemail\s+address\b", request.question, re.I):
+            # Never solicit a fabricated contact address from an evidence bundle
+            # with no literal address. This does not change recipient resolution.
+            if not re.search(r"\b[\w.+%-]+@[\w.-]+\.[A-Za-z]{2,}\b",
+                             request.evidence.model_dump_json()):
+                return self._abstain()
+        event = event_start_passages(request.question, request.evidence)
+        if event is not None:
+            candidates, count = event
+            if len(candidates) != 1:
+                return self._abstain()
+            passage = candidates[0]
+            answer = f'"{passage.text}" [1]'
+            if count is not None and not count.search(passage.text):
+                answer += " The requested participant count is not established by this evidence."
+            if len(answer) > _MAX_ANSWER_CHARS:
+                return self._abstain()
+            return CrossMeetingQuestionResponse(answer=answer, insufficient_evidence=False,
+                                                citations=[evidence_by_id[passage.source_id]])
+        comparison = target_comparison_passages(request.question, request.evidence)
+        if comparison is None:
+            return None
+        lines, citations = [], []
+        seen = set()
+        for topic, candidates in comparison:
+            if len(candidates) != 1 or candidates[0].text.casefold() in seen:
+                lines.append(f"{topic}: insufficient direct target evidence.")
+                continue
+            passage = candidates[0]
+            seen.add(passage.text.casefold())
+            citation = evidence_by_id[passage.source_id]
+            if citation not in citations:
+                citations.append(citation)
+            lines.append(f'{topic}: "{passage.text}" [{citations.index(citation) + 1}]')
+        answer = "\n".join(lines)
+        if not citations or len(answer) > _MAX_ANSWER_CHARS:
+            return self._abstain()
+        return CrossMeetingQuestionResponse(answer=answer, insufficient_evidence=False, citations=citations)
+
     def _aggregate_answer(self, request, analysis, evidence_by_id):
         """List/count tasks exhaustively from the authorized database page, never from top-k."""
         if (request.due_on is None and not request.unassigned_only
@@ -486,37 +576,53 @@ class CrossMeetingAnswerService:
     def _task_fact_answer(self, request, analysis, evidence_by_id):
         """Owner/deadline of one clearly matching task, straight from its canonical record.
 
-        Only for an explicit ownership or deadline question, when the task itself contains
-        every topic word and the facts asked for are actually recorded. Anything less
-        (a loose "when is", a verb like "approved", a missing owner) goes to the model so the
-        transcript can be consulted. The answer names the task it matched.
+        Explicit ownership/deadline questions require a full title match or an
+        exact contextual link. Missing facts are labelled; manual unassignment
+        is authoritative. Loose questions are left to the normal path.
         """
         if not (analysis.owner_question or analysis.deadline_question):
             return None
         if analysis.intents & {LIST, COUNT, COMPARE, UNASSIGNED}:
+            return None
+        if re.search(r"\b(?:or|either|nor)\b|\|\|", request.question, re.I):
             return None
         if not request.evidence.structured.tasks.items or not analysis.terms:
             return None
         ranked = rank_tasks(request.evidence, analysis)
         task, score, coverage = ranked[0]
         runner_up = ranked[1][1] if len(ranked) > 1 else 0.0
+        citation_ids = [str(task.id)]
         if coverage < _FACT_MIN_COVERAGE or score < _FACT_MIN_SCORE or score - runner_up < _FACT_MIN_MARGIN:
-            return None
-        parts = []
-        if analysis.owner_question:
-            if not task.assignee_name:
+            # A title may be a different description of the same problem. Only
+            # bridge through an explicitly connected adjacent source turn, not
+            # through a high retrieval score or a generic assignee/date cue.
+            contextual = contextual_task_matches(request.evidence, analysis)
+            if len(contextual) != 1:
                 return None
-            parts.append(self._assignee_label(task))
+            task, source_id = contextual[0]
+            citation_ids = [str(task.id), source_id]
+        parts = []
+        missing = []
+        if analysis.owner_question:
+            if not task.assignee_name and task.assignee_source != "owner":
+                missing.append("assignee")
+            else:
+                parts.append(self._assignee_label(task))
         if analysis.deadline_question:
             if task.due_at is None:
-                return None
-            parts.append(self._due_label(task))
+                missing.append("deadline")
+            else:
+                parts.append(self._due_label(task))
+        if not parts:
+            return None
+        if missing:
+            parts.append("the recorded " + " and ".join(missing) + " cannot be established")
         status = "" if task.status.value in {"open", "in_progress"} else f" (status: {task.status.value})"
         logger.info("answer_task_fact score=%.2f coverage=%.2f", score, coverage)
         return CrossMeetingQuestionResponse(
             answer=f"Closest matching task “{task.title}”: " + "; ".join(parts) + status + ".",
             insufficient_evidence=False,
-            citations=[evidence_by_id[str(task.id)]],
+            citations=[evidence_by_id[item] for item in citation_ids],
         )
 
 

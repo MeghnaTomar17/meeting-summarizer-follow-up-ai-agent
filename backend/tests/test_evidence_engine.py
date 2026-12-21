@@ -131,6 +131,29 @@ class QuestionAnalysisTests(unittest.TestCase):
         self.assertEqual((three.statuses, three.assignee), (("done",), "Priya"))
         self.assertEqual(analyze_question("How many tasks are currently open?", today=TODAY).statuses, ("open", "in_progress"))
 
+    def test_boolean_alternatives_do_not_become_conjunctive_filters(self) -> None:
+        for text in (
+            "Which tasks are due Dec 23 or completed?",
+            "List tasks due Dec 23 or unassigned",
+            "Show either open or completed tasks",
+            "How many open and/or completed tasks are due Dec 23?",
+        ):
+            with self.subTest(text=text):
+                analysis = analyze_question(text, today=TODAY)
+                self.assertEqual((analysis.due_on, analysis.unassigned_only, analysis.statuses, analysis.assignee),
+                                 (None, False, (), None))
+
+    def test_clock_qualified_deadlines_do_not_become_date_only_filters(self) -> None:
+        for clock in ("17:00", "09:30", "5:00", "5", "1700", "5 PM", "1930 hours", "noon", "midnight", "5 PM IST"):
+            with self.subTest(clock=clock):
+                analysis = analyze_question(f"List open tasks due Dec 23 at {clock}", today=TODAY)
+                self.assertEqual((analysis.due_on, analysis.unassigned_only, analysis.statuses, analysis.assignee),
+                                 (None, False, (), None))
+        for date_text in ("Dec 23", "December 23, 2026", "2026-12-23"):
+            with self.subTest(date_text=date_text):
+                analysis = analyze_question(f"List open tasks due {date_text}", today=TODAY)
+                self.assertEqual((analysis.due_on, analysis.statuses), (date(2026, 12, 23), ("open", "in_progress")))
+
     def test_owner_and_deadline_questions_are_strict(self) -> None:
         strict = analyze_question("Who owns idempotency protection and what is its deadline?", today=TODAY)
         self.assertTrue(strict.owner_question and strict.deadline_question)
@@ -414,19 +437,28 @@ class AnswerPathTests(unittest.IsolatedAsyncioTestCase):
         self.Service, self.engine, self.Agent = _load()
         self.fx = EvidenceFixture()
 
-    async def test_the_atlas_question_reaches_the_model_with_a_small_focused_prompt(self) -> None:
-        provider = FakeProvider({
-            "answer": "Priya was asked to implement idempotency protection and fix both integration tests by December 22, 5 PM.",
-            "insufficient_evidence": False,
-            "evidence_ids": [str(self.fx.excerpt.chunk_id)],
-        })
+    async def test_the_atlas_paraphrase_uses_the_linked_canonical_task(self) -> None:
+        # A provider returning the former wrong person must not be consulted
+        # once the transcript links the issue to a unique canonical task.
+        provider = FakeProvider({"answer": "Karan", "insufficient_evidence": False,
+                                 "evidence_ids": [str(self.fx.structured.tasks.items[1].id)]})
         response = await self.Service(provider, evidence_budget_tokens=3000).answer(self.fx.request(QUESTION))
         self.assertFalse(response.insufficient_evidence)
-        self.assertEqual([c.record_id for c in response.citations], [self.fx.excerpt.chunk_id])
+        self.assertIn("Priya Mehta", response.answer)
+        self.assertIn("22 Dec 2026, 17:00 IST", response.answer)
+        self.assertEqual([c.record_id for c in response.citations], [self.fx.target_task, self.fx.excerpt.chunk_id])
+        self.assertEqual(provider.requests, [])
+
+    async def test_a_non_fact_atlas_question_reaches_the_model_with_a_small_focused_prompt(self) -> None:
+        question = "What problem did duplicate payment webhook events cause?"
+        provider = FakeProvider({"answer": "The same event was processed twice.", "insufficient_evidence": False,
+                                 "evidence_ids": [str(self.fx.excerpt.chunk_id)]})
+        response = await self.Service(provider, evidence_budget_tokens=3000).answer(self.fx.request(question))
+        self.assertFalse(response.insufficient_evidence)
         prompt = provider.requests[0].input_text
         self.assertIn("Priya, please implement idempotency protection", prompt)
         self.assertIn("Aarav: ", prompt)
-        baseline = self.Agent.build_question_request(QUESTION, self.fx.bundle, now=NOW.isoformat()).input_text
+        baseline = self.Agent.build_question_request(question, self.fx.bundle, now=NOW.isoformat()).input_text
         self.assertLess(len(prompt), 0.4 * len(baseline))
 
     async def test_the_model_cannot_cite_evidence_the_engine_left_out(self) -> None:
@@ -435,7 +467,7 @@ class AnswerPathTests(unittest.IsolatedAsyncioTestCase):
         provider = FakeProvider({"answer": "Reminders were excluded.", "insufficient_evidence": False,
                                  "evidence_ids": [str(omitted.chunk_id)]})
         with self.assertRaises(MalformedModelOutputError):
-            await self.Service(provider, evidence_budget_tokens=3000).answer(self.fx.request(QUESTION))
+            await self.Service(provider, evidence_budget_tokens=3000).answer(self.fx.request("What problem did duplicate payment webhook events cause?"))
 
     async def test_a_clearly_matching_task_answers_owner_and_deadline_without_the_model(self) -> None:
         provider = FakeProvider()
@@ -456,7 +488,7 @@ class AnswerPathTests(unittest.IsolatedAsyncioTestCase):
             self.fx.request("Who owns idempotency protection?", bundle=bundle))
         self.assertIn("AI-suggested, unconfirmed", response.answer)
 
-    async def test_a_task_missing_the_asked_fact_goes_to_the_model_so_the_transcript_is_consulted(self) -> None:
+    async def test_a_task_missing_both_facts_uses_a_direct_transcript_turn(self) -> None:
         task = self.fx.structured.tasks.items[0].model_copy(update={"assignee_name": None, "assignee_source": None, "due_at": None})
         tasks = self.fx.structured.tasks.model_copy(update={"items": [task]})
         bundle = self.fx.bundle.model_copy(update={"structured": self.fx.structured.model_copy(update={"tasks": tasks})})
@@ -464,7 +496,9 @@ class AnswerPathTests(unittest.IsolatedAsyncioTestCase):
                                  "evidence_ids": [str(self.fx.excerpt.chunk_id)]})
         response = await self.Service(provider, evidence_budget_tokens=3000).answer(
             self.fx.request("Who owns idempotency protection and what is its deadline?", bundle=bundle))
-        self.assertEqual(len(provider.requests), 1)  # never "no assignee recorded" when the transcript may say
+        self.assertEqual(provider.requests, [])
+        self.assertIn("Transcript statement", response.answer)
+        self.assertIn("December 22, 5 PM", response.answer)
         self.assertNotIn("no assignee recorded", response.answer)
 
     async def test_loose_questions_never_get_a_confident_single_task_answer(self) -> None:
@@ -515,7 +549,7 @@ class AnswerPathTests(unittest.IsolatedAsyncioTestCase):
         for budget in (700, 1200, 2500):
             with self.subTest(budget=budget):
                 provider = FakeProvider({"answer": "Not stated.", "insufficient_evidence": True, "evidence_ids": []})
-                await self.Service(provider, evidence_budget_tokens=budget).answer(self.fx.request(QUESTION))
+                await self.Service(provider, evidence_budget_tokens=budget).answer(self.fx.request("What problem did duplicate payment webhook events cause?"))
                 sent = provider.requests[0].input_text
                 self.assertLessEqual(self.engine.estimate_tokens(sent), budget)
 
@@ -706,6 +740,164 @@ class AnswerPathTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(provider.requests, [])
 
 
+class ReleaseAnswerGroundingTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.Service, self.engine, self.Agent = _load()
+        self.fx = EvidenceFixture(tasks_extra=3)
+
+    def _actual_fixtures(self, scope=None):
+        from shared.schemas.pagination import build_paginated_response
+        from shared.schemas.semantic_search import SemanticSearchResponse, SemanticSearchResult
+        from shared.schemas.transcript import NormalizedTranscript
+        search_root = str(BACKEND / "search-service")
+        if search_root not in sys.path:
+            sys.path.append(search_root)
+        from chunking.contracts import TranscriptIndexScope
+        from chunking.transcript_chunker import TranscriptChunker
+        root = BACKEND.parent / "docs/operations/synthetic"
+        specs = (
+            (self.fx.atlas, "atlas-release-review.json", "Project Atlas - Release Readiness Review"),
+            (self.fx.onboarding, "onboarding-automation.json", "Customer Onboarding Automation Sprint Planning"),
+            (self.fx.infra, "infrastructure-cost-review.json", "Cloud Infrastructure Cost Optimization Review"),
+        )
+        chunks, meetings = [], []
+        for meeting, filename, title in specs:
+            if scope is not None and scope != meeting:
+                continue
+            transcript = NormalizedTranscript(meeting_id=meeting, transcript_id=uuid.uuid4(),
+                **json.loads((root / filename).read_text(encoding="utf-8")))
+            index_scope = TranscriptIndexScope(meeting_id=meeting, transcript_id=transcript.transcript_id,
+                                               owner_id=uuid.uuid4(), organization_id=uuid.uuid4())
+            for chunk in TranscriptChunker().chunk(transcript, scope=index_scope):
+                chunks.append(SemanticSearchResult.model_validate({**chunk.model_dump(exclude={
+                    "schema_version", "owner_id", "organization_id"}), "score": 0.65}))
+            meetings.append(next(m for m in self.fx.structured.meetings.items if m.id == meeting).model_copy(update={"title": title}))
+        def page(items):
+            return build_paginated_response(items, page=1, page_size=100, total=len(items))
+        structured = self.fx.structured.model_copy(update={
+            "meetings": page(meetings),
+            **{kind: page([item for item in getattr(self.fx.structured, kind).items
+                           if scope is None or item.meeting_id == scope]) for kind in ("tasks", "decisions", "insights")},
+        })
+        return self.fx.bundle.model_copy(update={"structured": structured, "semantic": SemanticSearchResponse(results=chunks)})
+
+    async def test_webhook_global_and_scoped_are_complete_even_if_provider_would_abstain_or_misassign(self):
+        for scope in (None, self.fx.atlas):
+            bundle = self._actual_fixtures(scope)
+            task = bundle.structured.tasks.items[0].model_copy(update={"assignee_source": "ai_suggestion"})
+            bundle = bundle.model_copy(update={"structured": bundle.structured.model_copy(update={
+                "tasks": bundle.structured.tasks.model_copy(update={"items": [task, *bundle.structured.tasks.items[1:]]})})})
+            for raw in ({"answer": "Insufficient evidence", "insufficient_evidence": True, "evidence_ids": []},
+                        {"answer": "Karan", "insufficient_evidence": False, "evidence_ids": [str(task.id)]},
+                        {"answer": "Priya", "insufficient_evidence": False, "evidence_ids": [str(task.id)]}):
+                provider = FakeProvider(raw)
+                result = await self.Service(provider).answer(self.fx.request(QUESTION, bundle=bundle, scope_meeting_id=scope))
+                self.assertFalse(result.insufficient_evidence)
+                self.assertIn("Priya Mehta", result.answer)
+                self.assertIn("AI-suggested, unconfirmed", result.answer)
+                self.assertIn("22 Dec 2026, 17:00 IST", result.answer)
+                self.assertEqual({c.meeting_id for c in result.citations}, {self.fx.atlas})
+                self.assertEqual(provider.requests, [])
+
+    async def test_manual_unassignment_and_missing_deadline_are_not_restored_from_history(self):
+        bundle = self._actual_fixtures(self.fx.atlas)
+        task = bundle.structured.tasks.items[0].model_copy(update={"assignee_name": None, "assignee_source": "owner", "due_at": None})
+        bundle = bundle.model_copy(update={"structured": bundle.structured.model_copy(update={
+            "tasks": bundle.structured.tasks.model_copy(update={"items": [task]})})})
+        provider = FakeProvider()
+        result = await self.Service(provider).answer(self.fx.request(QUESTION, bundle=bundle, scope_meeting_id=self.fx.atlas))
+        self.assertIn("no assignee recorded", result.answer)
+        self.assertIn("deadline cannot be established", result.answer)
+        self.assertNotIn("Priya", result.answer)
+        self.assertEqual(provider.requests, [])
+
+    async def test_conflicting_contextual_tasks_do_not_select_wrong_person(self):
+        bundle = self._actual_fixtures(self.fx.atlas)
+        task = bundle.structured.tasks.items[0]
+        conflicting = task.model_copy(update={"id": uuid.uuid4(), "assignee_name": "Karan"})
+        bundle = bundle.model_copy(update={"structured": bundle.structured.model_copy(update={
+            "tasks": bundle.structured.tasks.model_copy(update={"items": [task, conflicting]})})})
+        provider = FakeProvider({"answer": "Karan", "insufficient_evidence": False, "evidence_ids": [str(conflicting.id)]})
+        result = await self.Service(provider).answer(self.fx.request(QUESTION, bundle=bundle, scope_meeting_id=self.fx.atlas))
+        self.assertTrue(result.insufficient_evidence)
+        self.assertEqual(result.citations, [])
+        # A lexical question is equally ambiguous; the historical assignment
+        # must not override the conflicting canonical records either.
+        result = await self.Service(provider).answer(self.fx.request(
+            "Who owns idempotency protection and what is its deadline?", bundle=bundle, scope_meeting_id=self.fx.atlas))
+        self.assertTrue(result.insufficient_evidence)
+        self.assertEqual(result.citations, [])
+
+    async def test_comparison_quotes_only_the_two_direct_numeric_targets(self):
+        bundle = self._actual_fixtures()
+        provider = FakeProvider({"answer": "supported", "insufficient_evidence": False,
+                                 "evidence_ids": [str(c.chunk_id) for c in bundle.semantic.results]})
+        result = await self.Service(provider).answer(self.fx.request(
+            "Compare the improvement targets for customer onboarding and cloud infrastructure costs.", bundle=bundle))
+        self.assertFalse(result.insufficient_evidence)
+        self.assertIn("48 hours to 12 hours", result.answer)
+        self.assertIn("20 percent cost reduction", result.answer)
+        self.assertEqual({c.meeting_id for c in result.citations}, {self.fx.onboarding, self.fx.infra})
+        self.assertEqual(provider.requests, [])
+
+    async def test_wrong_topic_date_abstains_in_scope_but_actual_pilot_date_and_count_are_returned(self):
+        atlas = self._actual_fixtures(self.fx.atlas)
+        provider = FakeProvider({"answer": "2026-12-24", "insufficient_evidence": False,
+                                 "evidence_ids": [str(atlas.semantic.results[0].chunk_id)]})
+        result = await self.Service(provider).answer(self.fx.request(
+            "When will the customer onboarding pilot begin?", bundle=atlas, scope_meeting_id=self.fx.atlas))
+        self.assertTrue(result.insufficient_evidence)
+        self.assertEqual(result.citations, [])
+        result = await self.Service(provider).answer(self.fx.request(
+            "When will the customer onboarding pilot begin, and how many customers will participate?",
+            bundle=self._actual_fixtures()))
+        self.assertFalse(result.insufficient_evidence)
+        self.assertIn("December 29", result.answer)
+        self.assertIn("maximum of 20 customers", result.answer)
+        self.assertEqual({c.meeting_id for c in result.citations}, {self.fx.onboarding})
+        self.assertEqual(provider.requests, [])
+
+    async def test_a_date_in_another_sentence_or_event_does_not_answer_the_pilot(self):
+        bundle = self._actual_fixtures(self.fx.onboarding)
+        chunk = bundle.semantic.results[0].model_copy(update={
+            "text": "The pilot starts after approvals. The dashboard starts on December 24."
+        })
+        bundle = bundle.model_copy(update={"semantic": bundle.semantic.model_copy(update={"results": [chunk]})})
+        result = await self.Service(FakeProvider()).answer(self.fx.request(
+            "When will the customer onboarding pilot begin?", bundle=bundle, scope_meeting_id=self.fx.onboarding))
+        self.assertTrue(result.insufficient_evidence)
+        self.assertEqual(result.citations, [])
+
+    async def test_comparison_with_only_one_improvement_target_marks_other_subject_missing(self):
+        bundle = self._actual_fixtures()
+        chunks = [c for c in bundle.semantic.results if c.meeting_id != self.fx.infra]
+        bundle = bundle.model_copy(update={"semantic": bundle.semantic.model_copy(update={"results": chunks})})
+        result = await self.Service(FakeProvider()).answer(self.fx.request(
+            "Compare the improvement targets for customer onboarding and cloud infrastructure costs.", bundle=bundle))
+        self.assertFalse(result.insufficient_evidence)
+        self.assertIn("48 hours to 12 hours", result.answer)
+        self.assertIn("cloud infrastructure costs: insufficient direct target evidence", result.answer)
+        self.assertEqual({c.meeting_id for c in result.citations}, {self.fx.onboarding})
+
+    async def test_a_single_cost_target_retains_the_existing_generation_path(self):
+        bundle = self._actual_fixtures()
+        chunk = next(c for c in bundle.semantic.results if "20 percent cost reduction" in c.text)
+        provider = FakeProvider({"answer": "20%", "insufficient_evidence": False,
+                                 "evidence_ids": [str(chunk.chunk_id)]})
+        result = await self.Service(provider).answer(self.fx.request(
+            "What is the target reduction in cloud infrastructure costs?", bundle=bundle))
+        self.assertEqual(result.answer, "20%")
+        self.assertEqual({c.meeting_id for c in result.citations}, {self.fx.infra})
+        self.assertIn("20 percent cost reduction", provider.requests[0].input_text)
+
+    async def test_no_literal_email_abstains_without_model(self):
+        provider = FakeProvider({"answer": "priya@example.test", "insufficient_evidence": False,
+                                 "evidence_ids": [str(self.fx.target_task)]})
+        result = await self.Service(provider).answer(self.fx.request("What is Priya Mehta's email address?", bundle=self._actual_fixtures()))
+        self.assertTrue(result.insufficient_evidence)
+        self.assertEqual(provider.requests, [])
+
+
 class BudgetSettingTests(unittest.TestCase):
     def test_the_evidence_budget_follows_the_real_context_window(self) -> None:
         for name in list(sys.modules):
@@ -736,7 +928,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         import logging
         provider = FakeProvider({"answer": "Priya.", "insufficient_evidence": False, "evidence_ids": [str(self.fx.excerpt.chunk_id)]})
         with self.assertLogs("app.cross_meeting_answers", level=logging.DEBUG) as logs:
-            await self.Service(provider, evidence_budget_tokens=3000).answer(self.fx.request(QUESTION))
+            await self.Service(provider, evidence_budget_tokens=3000).answer(self.fx.request("What problem did duplicate payment webhook events cause?"))
         text = " ".join(logs.output)
         self.assertRegex(text, r"answer_selection candidates=\d+ selected=\d+ omitted=\d+ est_tokens=\d+ top_score=[\d.]+ answer_selection_ms=\d+")
         trace_line = next(line for line in logs.output if "answer_trace" in line)

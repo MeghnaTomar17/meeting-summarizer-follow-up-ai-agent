@@ -6,7 +6,7 @@ import json
 import re
 from dataclasses import dataclass
 from typing import Annotated, Literal
-from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator
+from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator, model_validator
 
 from app.contracts import ModelRequest
 from shared.utils.deadlines import format_deadline
@@ -31,6 +31,18 @@ class CrossMeetingAnswerOutput(BaseModel):
         if not value:
             raise ValueError("Answer must not be blank.")
         return value
+
+    @model_validator(mode="after")
+    def reject_status_only_success(self):
+        # These are decoder/status placeholders, not factual answers. Do not
+        # reject actual qualified status sentences (e.g. "Approval is pending").
+        # Explicit abstentions are normalized by the answer service itself.
+        if not self.insufficient_evidence and re.fullmatch(
+            r"(?:supported|unsupported|answer|missing|unknown|insufficient(?:[_ ]evidence)?|"
+            r"not enough evidence|no evidence|n/?a|none|null|placeholder|true|false)[\s.!:]*", self.answer, re.I,
+        ):
+            raise ValueError("Answer must contain factual content, not a status placeholder.")
+        return self
 
     @field_validator("evidence_ids")
     @classmethod
@@ -59,6 +71,8 @@ Prefer direct transcript statements over conflicting extracted labels, with one 
 a task's assignee_name when assignee_source is "owner", and its due_local, are facts the
 owner has corrected or confirmed. They override conflicting transcript wording or an AI
 suggestion; state the canonical fact and, when it matters, note the difference briefly.
+An owner assignee_source with no assignee_name means explicitly unassigned; never
+restore a historical assignee in an answer about that task.
 An assignee_source of "ai_suggestion" is unverified: say so.
 For unresolved tasks, only open and in_progress qualify. A task is overdue only if
 due_at is strictly before the supplied current time and status is neither done nor

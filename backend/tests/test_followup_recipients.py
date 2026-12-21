@@ -105,6 +105,37 @@ class GroundingTests(unittest.TestCase):
                          [(None, "ops-desk@example.com")])
         self.assertEqual(sanitize((None, "invented@example.com"), source="mail ops-desk@example.com").recipients, [])
 
+    def test_shared_surnames_cannot_establish_a_different_persons_email(self) -> None:
+        for address in ("rohan.gupta@example.com", "ops-desk@example.com"):
+            with self.subTest(address=address):
+                source = f"Rahul Gupta joined. Rohan Gupta's address: {address}."
+                result = sanitize(("Rahul Gupta", address), ("Rohan Gupta", address), source=source)
+                self.assertEqual(result.recipients, [("Rahul Gupta", None), ("Rohan Gupta", address)])
+                self.assertEqual(result.unassociated_email, 1)
+
+    def test_partial_local_part_matches_do_not_establish_identity(self) -> None:
+        for name, address in (("Ann", "joann@example.com"), ("Gupta", "rohan.gupta@example.com"),
+                              ("Rohan Sharma", "rohan.gupta@example.com")):
+            with self.subTest(name=name, address=address):
+                self.assertEqual(sanitize((name, address), source=f"Please copy {address}.").recipients,
+                                 [(name, None)])
+
+    def test_a_partial_name_in_an_explicit_introduction_is_not_a_complete_identity(self) -> None:
+        address = "ops-desk@example.com"
+        for name, source in (
+            ("Gupta", f"Rohan Gupta's address: {address}. Rahul Gupta joined."),
+            ("Rohan", f"{address} (Rohan Gupta). Rohan Sharma joined."),
+        ):
+            with self.subTest(name=name, source=source):
+                self.assertEqual(sanitize((name, address), source=source).recipients, [(name, None)])
+
+    def test_conflicting_named_claims_to_one_address_are_both_unresolved(self) -> None:
+        address = "ops-desk@example.com"
+        source = f"Priya Mehta's address: {address}. Rahul Gupta's address: {address}."
+        result = sanitize(("Priya Mehta", address), ("Rahul Gupta", address), source=source)
+        self.assertEqual(result.recipients, [("Priya Mehta", None), ("Rahul Gupta", None)])
+        self.assertEqual(result.unassociated_email, 2)
+
     def test_a_substring_of_a_longer_address_is_not_grounding(self) -> None:
         source = "write to xrohan@example.com or rohan@example.com.au"
         self.assertEqual(sanitize(("Rohan", "rohan@example.com"), source=source).recipients, [("Rohan", None)])
@@ -174,6 +205,16 @@ class MappingTests(unittest.TestCase):
         self.assertIn("ungrounded_email=1", text)
         self.assertNotIn("secret-priya", text)
         self.assertNotIn("Priya", text)
+
+    def test_ambiguous_named_pair_keeps_the_draft_but_never_confirms_the_address(self) -> None:
+        output = self._output([{"name": "Rahul Gupta", "email": "rohan.gupta@example.com"}])
+        draft = self.mapping.map_followup_output(
+            output, meeting_id=MEETING_ID,
+            source_text="Rohan Gupta's address: rohan.gupta@example.com. Rahul Gupta will prepare the report.",
+        )[0]
+        self.assertEqual((draft.subject, draft.body_html), ("Notes", "<p>Notes</p>"))
+        self.assertEqual(draft.recipients, [])
+        self.assertEqual([(item.name, item.email) for item in draft.suggested_recipients], [("Rahul Gupta", None)])
 
     def test_the_prompt_asks_for_null_not_guesses(self) -> None:
         text = self.agent.FOLLOWUP_AGENT_INSTRUCTIONS.lower()

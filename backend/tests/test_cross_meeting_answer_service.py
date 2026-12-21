@@ -99,6 +99,23 @@ class CrossMeetingAnswerServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task_citation.due_at, self.now)
         self.assertEqual(task_citation.status.value, "in_progress")
 
+    async def test_status_only_or_placeholder_content_cannot_be_a_supported_answer(self):
+        from llm.errors import MalformedModelOutputError
+        for text in ("supported", "Supported.", "unsupported", "placeholder", "null", " "):
+            with self.subTest(text=text):
+                provider = FakeProvider({"answer": text, "insufficient_evidence": False,
+                                         "evidence_ids": [str(self.chunk_b)]})
+                with self.assertRaises(MalformedModelOutputError):
+                    await self.Service(provider).answer(self._request("What is the vendor dependency?"))
+        provider = FakeProvider({"answer": "The vendor dependency remains pending.", "insufficient_evidence": False,
+                                 "evidence_ids": [str(self.insight_id)]})
+        result = await self.Service(provider).answer(self._request("What is the vendor dependency?"))
+        self.assertFalse(result.insufficient_evidence)
+        provider = FakeProvider({"answer": "Insufficient evidence", "insufficient_evidence": True, "evidence_ids": []})
+        result = await self.Service(provider).answer(self._request("What is the vendor dependency?"))
+        self.assertTrue(result.insufficient_evidence)
+        self.assertEqual(result.citations, [])
+
     async def test_unresolved_and_overdue_semantics_are_instructions_and_retrieval_filter_is_typed(self):
         from shared.schemas.cross_meeting import CrossMeetingQuestionRequest
         query = CrossMeetingQuestionRequest(question="Which action items remain unresolved?", structured={"task_filter": "unresolved"})

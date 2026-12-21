@@ -106,6 +106,12 @@ class CrossMeetingServiceTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             CrossMeetingDataQuery(owner_id=str(uuid.uuid4()))
 
+    def test_manual_unassignment_is_not_unknown_or_a_historical_suggestion(self):
+        Service = _load_service()
+        task = SimpleNamespace(assignee_participant_id=None, assignee_id=None,
+                               suggested_assignee_name="Historical person", owner_edits={"assignee": {}})
+        self.assertEqual(Service._assignee(task, {}), {"assignee_name": None, "assignee_source": "owner"})
+
 
 if __name__ == "__main__":
     unittest.main()

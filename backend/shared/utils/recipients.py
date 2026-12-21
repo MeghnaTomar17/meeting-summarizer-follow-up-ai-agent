@@ -58,7 +58,7 @@ _MAX_LINK_CHARS = 48
 
 
 def _name_tokens(name: str) -> list[str]:
-    return [token for token in re.findall(r"[a-z0-9]{2,}", name.lower().replace("’", "'"))]
+    return re.findall(r"[a-z0-9]+", name.lower())
 
 
 def _associated(name: str, email: str, source_text: str) -> bool:
@@ -67,34 +67,46 @@ def _associated(name: str, email: str, source_text: str) -> bool:
     Proximity alone is not identity: "Priya: my email is priya@x.com. Rahul will prepare the
     report" must not let Rahul inherit Priya's address. A pair is accepted only when
 
-    * the address's local part contains a distinct part of the name (priya@ for Priya Mehta), or
+    * the address's local part matches the full supplied name, or starts with an exact
+      single supplied first-name component (not a substring or surname suffix), or
     * the name directly introduces the address, separated only by link words and punctuation
       ("Priya: my email is ...", "Priya's address: ...", "Priya (priya@...)"), within one sentence.
 
     Otherwise the address is dropped and only the name is kept for the owner to resolve.
     """
     tokens = _name_tokens(name)
-    if not tokens:
-        return False
-    local = re.sub(r"[^a-z0-9]", "", email.split("@", 1)[0])
-    if any(len(token) >= 3 and token in local for token in tokens):
-        return True
+    local_tokens = _name_tokens(email.split("@", 1)[0].split("+", 1)[0])
+    if name.isascii() and tokens:
+        if len(tokens) == 1:
+            if len(tokens[0]) >= 3 and local_tokens[:1] == tokens:
+                return True
+        elif local_tokens == tokens or local_tokens == ["".join(tokens)]:
+            return True
     lowered = source_text.lower().replace("’", "'")
+    # Match the whole supplied name in direct introductions too. Testing each
+    # token separately would still let a shared surname establish a wrong pair.
+    normalized_name = name.lower().replace("’", "'")
+    name_pattern = rf"(?<!\w){re.escape(normalized_name)}(?!\w)"
     pattern = rf"(?<![\w.+-]){re.escape(email)}(?![\w-]|\.\w)"
     for found in re.finditer(pattern, lowered):
-        before = lowered[max(0, found.start() - 80): found.start()]
-        for token in tokens:
-            for mention in re.finditer(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", before):
-                between = before[mention.end():]
-                if len(between) > _MAX_LINK_CHARS or re.search(r"[.!?\n]", between):
-                    continue
-                words = re.findall(r"[a-z0-9'-]+", between)
-                if all(word.strip("'-") in _LINK_WORDS for word in words):
-                    return True
-        after = lowered[found.end(): found.end() + 24]
-        for token in tokens:
-            if re.match(rf"^[\s(\[,\-–:]{{1,4}}{re.escape(token)}(?![a-z0-9])", after):
+        start = max(0, found.start() - len(name) - _MAX_LINK_CHARS)
+        before = lowered[start: found.start()]
+        for mention in re.finditer(name_pattern, before):
+            # A suffix of a longer introduction ("Gupta" in "Rohan Gupta's
+            # address") is not the complete person named by that introduction.
+            position = start + mention.start()
+            preceding = re.search(r"([\w'-]+)[ \t]+$", lowered[max(0, position - 80):position])
+            if preceding and preceding.group(1) not in _LINK_WORDS | {"for", "to", "ask", "from"}:
+                continue
+            between = before[mention.end():]
+            if len(between) > _MAX_LINK_CHARS or re.search(r"[.!?\n]", between):
+                continue
+            words = re.findall(r"[a-z0-9'-]+", between)
+            if all(word.strip("'-") in _LINK_WORDS for word in words):
                 return True
+        after = lowered[found.end():]
+        if re.match(rf"^[\s(\[,\-–:]{{1,4}}{name_pattern}(?=\s*(?:$|[)\].,;:!?]))", after):
+            return True
     return False
 
 
@@ -116,6 +128,8 @@ def sanitize_suggested_recipients(
     requested and only syntax is checked (unit-test and legacy callers).
     """
     result = RecipientSanitization()
+    candidates: list[tuple[str | None, str | None]] = []
+    named_claims: dict[str, set[str]] = {}
     seen: set[tuple[str, str]] = set()
     emails_seen: set[str] = set()
     for raw_name, raw_email in raw:
@@ -133,6 +147,16 @@ def sanitize_suggested_recipients(
                 elif source_text is not None and name is not None and not _associated(name, email, source_text):
                     result.unassociated_email += 1
                     email = None
+        candidates.append((name, email))
+        if source_text is not None and name is not None and email is not None:
+            named_claims.setdefault(email, set()).add(name.casefold())
+
+    for name, email in candidates:
+        # If multiple distinct named suggestions independently match one address,
+        # don't let input order decide whom the shared address belongs to.
+        if name is not None and email is not None and len(named_claims.get(email, ())) > 1:
+            result.unassociated_email += 1
+            email = None
         if name is None and email is None:
             result.dropped_empty += 1
             continue

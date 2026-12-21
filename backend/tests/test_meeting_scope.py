@@ -224,6 +224,22 @@ class MeetingScopeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((query.due_on, query.unassigned_only, query.page_size), (None, False, 20))
 
 
+    async def test_disjunction_and_clock_questions_keep_the_normal_retrieval_path(self) -> None:
+        self.ai_client.answer.return_value = self._answer([self.meeting])
+        for question in ("Which tasks are due Dec 23 or completed?", "List open tasks due Dec 23 at 17:00"):
+            with self.subTest(question=question):
+                await self.service.answer(self._request(question, meeting_id=self.meeting), user_id=self.owner, request_id=None)
+                query = self.meeting_client.query_cross_meeting_data.await_args.args[0]
+                generation = self.ai_client.answer.await_args.args[0]
+                self.assertEqual((query.due_on, query.unassigned_only, query.statuses, query.assignee, query.page_size),
+                                 (None, False, None, None, 20))
+                self.assertEqual((generation.due_on, generation.unassigned_only, generation.statuses, generation.assignee),
+                                 (None, False, None, None))
+                self.assertEqual(query.meeting_id, self.meeting)
+                self.assertEqual(generation.scope_meeting_id, self.meeting)
+                self.assertEqual(self.search_client.search.await_args.args[0].meeting_ids, [self.meeting])
+
+
 class RequestContractTests(unittest.TestCase):
     def test_the_scope_is_a_validated_uuid_and_unknown_fields_are_refused(self) -> None:
         from pydantic import ValidationError

@@ -79,6 +79,7 @@ class CrossMeetingTaskRecord(BaseModel):
     # Who the task is for, and whether the owner chose that person or it is only the
     # AI's unverified suggestion. Both come from the canonical task record.
     assignee_name: str | None = None
+    # owner + no name denotes an explicit manual unassignment, not missing AI evidence.
     assignee_source: Literal["owner", "ai_suggestion"] | None = None
     meeting_timezone: str | None = None
 
