@@ -273,7 +273,7 @@ class MeetingParticipantsPostgresTestCase(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(NotFoundError):
             await self._call("impact", mine, their_p.id)
         with self.assertRaises(NotFoundError):
-            await self._call("remove_participant", mine, their_p.id, confirm_unassign=True)
+            await self._call("remove_participant", mine, their_p.id, confirm_unassign=True, expected_version=1)
         with self.assertRaises(NotFoundError):
             await self._call("update_participant", mine, "not-a-uuid",
                              ParticipantUpdate(expected_version=1, display_name="X"))
@@ -289,19 +289,19 @@ class MeetingParticipantsPostgresTestCase(unittest.IsolatedAsyncioTestCase):
         impact = await self._call("impact", meeting_id, items["Priya"].id)
         self.assertEqual(impact.assigned_tasks, 1)
         with self.assertRaises(ConflictError):
-            await self._call("remove_participant", meeting_id, items["Priya"].id, confirm_unassign=False)
+            await self._call("remove_participant", meeting_id, items["Priya"].id, confirm_unassign=False, expected_version=1)
         self.assertEqual((await self._task_assignee(task_id))[0], uuid.UUID(items["Priya"].id))
 
-        removal = await self._call("remove_participant", meeting_id, items["Priya"].id, confirm_unassign=True)
+        removal = await self._call("remove_participant", meeting_id, items["Priya"].id, confirm_unassign=True, expected_version=1)
         self.assertEqual(removal.unassigned_tasks, 1)
         assignee, suggested = await self._task_assignee(task_id)
         self.assertIsNone(assignee)
-        self.assertEqual(suggested, "Priya")  # AI suggestion provenance retained
+        self.assertIsNone(suggested)  # the confirmed removal is authoritative; the suggestion lives on in owner_edits
         self.assertEqual([i.display_name for i in await self._list(meeting_id)], ["Aarav"])
         self.assertEqual(await self._meeting_names(meeting_id), ["Aarav"])
         # An unreferenced participant needs no acknowledgement.
         (aarav,) = await self._list(meeting_id)
-        done = await self._call("remove_participant", meeting_id, aarav.id, confirm_unassign=False)
+        done = await self._call("remove_participant", meeting_id, aarav.id, confirm_unassign=False, expected_version=1)
         self.assertEqual(done.unassigned_tasks, 0)
 
     async def test_merge_moves_task_references_keeps_provenance_and_guards_emails(self) -> None:

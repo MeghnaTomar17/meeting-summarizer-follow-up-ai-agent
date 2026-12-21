@@ -47,23 +47,54 @@ def clean_name(value: object) -> str | None:
     return None  # an identifier is never a transcript-level name
 
 
-_ASSOCIATION_WINDOW = 200
+# Words that may sit between a person's name and their address without changing whose it is
+# ("Priya: my email is priya@..."). Anything else in between ("Rahul, please send it to ...")
+# means the name merely occurs near the address.
+_LINK_WORDS = frozenset({
+    "email", "e-mail", "mail", "address", "id", "is", "at", "my", "reach", "me", "contact",
+    "on", "use", "can", "be", "reached", "s", "mine", "work", "personal", "official", "the", "this",
+})
+_MAX_LINK_CHARS = 48
+
+
+def _name_tokens(name: str) -> list[str]:
+    return [token for token in re.findall(r"[a-z0-9]{2,}", name.lower().replace("’", "'"))]
 
 
 def _associated(name: str, email: str, source_text: str) -> bool:
-    """Whether the name occurs near one of the address's occurrences in the transcript.
+    """Whether the transcript itself ties this name to this address.
 
-    Keeps the model from pairing a real transcript address with the wrong person.
+    Proximity alone is not identity: "Priya: my email is priya@x.com. Rahul will prepare the
+    report" must not let Rahul inherit Priya's address. A pair is accepted only when
+
+    * the address's local part contains a distinct part of the name (priya@ for Priya Mehta), or
+    * the name directly introduces the address, separated only by link words and punctuation
+      ("Priya: my email is ...", "Priya's address: ...", "Priya (priya@...)"), within one sentence.
+
+    Otherwise the address is dropped and only the name is kept for the owner to resolve.
     """
-    tokens = [token for token in re.findall(r"[A-Za-z0-9'’\-]{2,}", name.lower())]
+    tokens = _name_tokens(name)
     if not tokens:
         return False
-    lowered = source_text.lower()
+    local = re.sub(r"[^a-z0-9]", "", email.split("@", 1)[0])
+    if any(len(token) >= 3 and token in local for token in tokens):
+        return True
+    lowered = source_text.lower().replace("’", "'")
     pattern = rf"(?<![\w.+-]){re.escape(email)}(?![\w-]|\.\w)"
     for found in re.finditer(pattern, lowered):
-        window = lowered[max(0, found.start() - _ASSOCIATION_WINDOW): found.end() + _ASSOCIATION_WINDOW]
-        if any(token in window for token in tokens):
-            return True
+        before = lowered[max(0, found.start() - 80): found.start()]
+        for token in tokens:
+            for mention in re.finditer(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", before):
+                between = before[mention.end():]
+                if len(between) > _MAX_LINK_CHARS or re.search(r"[.!?\n]", between):
+                    continue
+                words = re.findall(r"[a-z0-9'-]+", between)
+                if all(word.strip("'-") in _LINK_WORDS for word in words):
+                    return True
+        after = lowered[found.end(): found.end() + 24]
+        for token in tokens:
+            if re.match(rf"^[\s(\[,\-–:]{{1,4}}{re.escape(token)}(?![a-z0-9])", after):
+                return True
     return False
 
 

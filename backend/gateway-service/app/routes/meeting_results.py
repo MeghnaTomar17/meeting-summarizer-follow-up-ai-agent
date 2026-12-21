@@ -153,5 +153,5 @@ async def merge_participant(meeting_id: str, participant_id: str, payload: Parti
 
 
 @router.delete("/participants/{participant_id}", response_model=ParticipantRemoval)
-async def remove_participant(meeting_id: str, participant_id: str, request: Request, confirm_unassign: bool = Query(default=False), user: User = Depends(get_current_user), client: MeetingServiceClient = Depends(get_meeting_client)) -> ParticipantRemoval:
-    return await client.remove_participant(meeting_id, participant_id, confirm_unassign=confirm_unassign, **_identity(request, user))
+async def remove_participant(meeting_id: str, participant_id: str, request: Request, expected_version: int = Query(ge=1), confirm_unassign: bool = Query(default=False), user: User = Depends(get_current_user), client: MeetingServiceClient = Depends(get_meeting_client)) -> ParticipantRemoval:
+    return await client.remove_participant(meeting_id, participant_id, confirm_unassign=confirm_unassign, expected_version=expected_version, **_identity(request, user))

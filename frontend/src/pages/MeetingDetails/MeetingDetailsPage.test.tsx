@@ -311,6 +311,22 @@ describe("MeetingDetailsPage", () => {
       expect(await screen.findByText("Existing summary.")).toBeInTheDocument();
     });
 
+    it("a status poll never hides or reloads a summary that is already shown (audit G1: not reproducible)", async () => {
+      vi.useFakeTimers();
+      const running = status({ status: "running", operation_statuses: { summary: "completed", follow_ups: "running" } }) as never;
+      vi.mocked(meetingApi.getProcessingStatus).mockResolvedValue(running);
+      vi.mocked(meetingApi.getSummary).mockResolvedValue({ id: "s1", meeting_id: "meeting-1", content: "Stays visible.", key_topics: [], model_provider: null, model_name: null, version: 1, created_at: "2026-12-20T10:00:00Z" });
+      renderPage();
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(screen.getByText("Stays visible.")).toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(vi.mocked(meetingApi.getProcessingStatus).mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(screen.getByText("Stays visible.")).toBeInTheDocument();
+      expect(screen.queryByText(/The summary is being generated/)).toBeNull();
+      expect(meetingApi.getSummary).toHaveBeenCalledTimes(1);
+      vi.useRealTimers();
+    });
+
     it("keeps real not-found, server and authorization errors distinct once processing is finished", async () => {
       vi.mocked(meetingApi.getProcessingStatus).mockResolvedValue(status({ status: "completed", operation_statuses: { summary: "failed" } }) as never);
       vi.mocked(meetingApi.getSummary).mockRejectedValueOnce(new ApiError("not found", 404));

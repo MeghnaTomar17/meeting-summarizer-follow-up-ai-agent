@@ -63,6 +63,18 @@ describe("TaskEditor", () => {
     expect(meetingApi.updateTask).toHaveBeenCalledWith("m1", "t1", { expected_version: 3, assignee_participant_id: null });
   });
 
+  it("lets the owner reject an AI suggestion with an explicit unassignment", async () => {
+    vi.mocked(meetingApi.updateTask).mockResolvedValue({ ...task, version: 4, suggested_assignee_name: null });
+    setup({ assignee_participant_id: null, suggested_assignee_name: "Ananya" });
+    await waitFor(() => expect(screen.getByLabelText("Assignee")).toBeEnabled());
+    save();
+    expect(screen.getByRole("alert")).toHaveTextContent("No changes to save.");  // nothing decided yet
+    fireEvent.click(screen.getByLabelText(/Leave unassigned/));
+    save();
+    await waitFor(() => expect(meetingApi.updateTask).toHaveBeenCalled());
+    expect(meetingApi.updateTask).toHaveBeenCalledWith("m1", "t1", { expected_version: 3, assignee_participant_id: null });
+  });
+
   it("prefills the deadline in the meeting zone, keeps date-only date-only and sends nothing unchanged", () => {
     setup();
     expect(screen.getByLabelText("Date")).toHaveValue("2026-12-27");
@@ -151,10 +163,10 @@ describe("TaskEditor", () => {
     const user = userEvent.setup({ delay: null });
     const { onSaved } = setup();
     await waitFor(() => expect(screen.getByLabelText("Assignee")).toBeEnabled());
-    const order = ["Title", "Description (optional)", "Assignee", "Date", "Time (optional)"];
+    const order = ["Title", "Description (optional)", "Assignee", /Leave unassigned/, "Date", "Time (optional)"];
     await user.click(screen.getByLabelText("Title"));
     for (const [index, label] of order.entries()) {
-      expect(screen.getByLabelText(label)).toHaveFocus();
+      expect(screen.getByLabelText(label as string)).toHaveFocus();
       if (index < order.length - 1) await user.tab();
     }
     await user.tab();

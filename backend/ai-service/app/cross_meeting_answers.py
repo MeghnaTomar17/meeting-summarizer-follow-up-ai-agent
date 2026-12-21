@@ -13,7 +13,7 @@ from uuid import UUID
 from agents.cross_meeting_agent import (
     CrossMeetingAnswerAgent, CrossMeetingAnswerOutput, compound_selection,
 )
-from app.evidence_engine import rank_tasks, select_evidence
+from app.evidence_engine import estimate_tokens, rank_tasks, select_evidence
 from llm.errors import MalformedModelOutputError, ModelExecutionError
 from llm.provider import ModelProvider
 from llm.structured_output import generate_structured_output
@@ -209,13 +209,33 @@ class CrossMeetingAnswerService:
                 )
             else:
                 model_evidence, allowed_ids = evidence, tuple(evidence_by_id)
-                if not (overdue_question or unresolved_question or recurrence_question) \
-                        and request.task_filter == StructuredTaskFilter.ALL:
-                    selecting = monotonic()
-                    focus = select_evidence(
-                        request.question, evidence,
-                        budget_tokens=self._evidence_budget_tokens, analysis=analysis,
+                special = (overdue_question or unresolved_question or recurrence_question
+                           or request.task_filter != StructuredTaskFilter.ALL)
+                if special:
+                    # These questions are about specific tasks, so those are never ranked away; but the
+                    # model must still never be handed an unbounded bundle.
+                    full = CrossMeetingAnswerAgent.build_question_request(
+                        request.question, evidence, now=trusted_now.isoformat(),
+                        task_filter=request.task_filter.value,
                     )
+                    if estimate_tokens(full.input_text) > self._evidence_budget_tokens:
+                        pinned = frozenset(
+                            str(task.id) for task in tasks
+                            if (overdue_question and task in eligible_overdue)
+                            or (unresolved_question and task.status.value in {"open", "in_progress"})
+                        )
+                        focus = self._select_fitting(
+                            request, evidence, analysis, trusted_now, pinned=pinned,
+                        )
+                        logger.info(
+                            "answer_selection special=1 candidates=%d selected=%d omitted=%d est_tokens=%d",
+                            focus.candidates, focus.selected, focus.omitted, focus.estimated_tokens,
+                        )
+                        model_evidence = focus.bundle
+                        allowed_ids = tuple(self._evidence_ids(focus.bundle))
+                if not special:
+                    selecting = monotonic()
+                    focus = self._select_fitting(request, evidence, analysis, trusted_now)
                     logger.info(
                         "answer_selection candidates=%d selected=%d omitted=%d est_tokens=%d top_score=%.2f "
                         "answer_selection_ms=%d",
@@ -437,6 +457,31 @@ class CrossMeetingAnswerService:
             answer += "\n" + " ".join(notes)
         logger.info("answer_aggregate tasks=%d shown=%d", total, len(lines))
         return CrossMeetingQuestionResponse(answer=answer, insufficient_evidence=False, citations=citations)
+
+    def _select_fitting(self, request, evidence, analysis, now, *, pinned=frozenset()):
+        """Select evidence whose *serialized prompt* fits the budget, not just its raw text.
+
+        The engine sizes units by their text; the real prompt also carries ids, field names and
+        task facts. So the result is measured as it will be sent and the selection is tightened
+        (a few bounded passes) until it fits. The provider's own exact preflight stays as the
+        final guard.
+        """
+        limit = self._evidence_budget_tokens
+        budget = limit
+        for _ in range(5):
+            focus = select_evidence(
+                request.question, evidence, budget_tokens=budget, analysis=analysis,
+                pinned_record_ids=pinned,
+            )
+            sent = CrossMeetingAnswerAgent.build_question_request(
+                request.question, focus.bundle, now=now.isoformat(),
+                task_filter=request.task_filter.value,
+            )
+            actual = estimate_tokens(sent.input_text)
+            if actual <= limit or budget <= 200:
+                break
+            budget = max(200, int(budget * limit / actual * 0.95))
+        return focus
 
     def _task_fact_answer(self, request, analysis, evidence_by_id):
         """Owner/deadline of one clearly matching task, straight from its canonical record.

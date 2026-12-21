@@ -401,8 +401,8 @@ class MeetingServiceClient:
     async def merge_participant(self, meeting_id: str, participant_id: str, payload: ParticipantMerge, *, user_id: UUID, request_id: str | None) -> ParticipantMergeResult:
         return ParticipantMergeResult.model_validate(await self._request("POST", f"/meetings/{meeting_id}/participants/{participant_id}/merge", payload.model_dump(mode="json"), user_id, request_id))
 
-    async def remove_participant(self, meeting_id: str, participant_id: str, *, confirm_unassign: bool, user_id: UUID, request_id: str | None) -> ParticipantRemoval:
-        suffix = "?confirm_unassign=true" if confirm_unassign else ""
+    async def remove_participant(self, meeting_id: str, participant_id: str, *, confirm_unassign: bool, expected_version: int, user_id: UUID, request_id: str | None) -> ParticipantRemoval:
+        suffix = f"?expected_version={int(expected_version)}" + ("&confirm_unassign=true" if confirm_unassign else "")
         return ParticipantRemoval.model_validate(await self._request("DELETE", f"/meetings/{meeting_id}/participants/{participant_id}{suffix}", None, user_id, request_id))
 
     async def create_decision(self, meeting_id: str, payload: DecisionBase, *, user_id: UUID, request_id: str | None) -> DecisionInDB:

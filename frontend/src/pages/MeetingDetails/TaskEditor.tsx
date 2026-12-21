@@ -26,6 +26,8 @@ export function TaskEditor({ task: opened, zone, onSaved, onCancel, onReload }: 
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description ?? "");
   const [assignee, setAssignee] = useState(task.assignee_participant_id ?? "");
+  // The AI's suggestion stays visible until the owner decides; rejecting it is an explicit "no assignee".
+  const [rejectSuggestion, setRejectSuggestion] = useState(false);
   const [day, setDay] = useState(initialDue?.day ?? "");
   const [time, setTime] = useState(initialDue?.time ?? "");
   const [participants, setParticipants] = useState<ParticipantRecord[] | null>(null);
@@ -55,6 +57,7 @@ export function TaskEditor({ task: opened, zone, onSaved, onCancel, onReload }: 
     if (trimmedTitle !== task.title) change.title = trimmedTitle;
     if (description.trim() !== (task.description ?? "")) change.description = description.trim() || null;
     if (assignee !== (task.assignee_participant_id ?? "")) change.assignee_participant_id = assignee || null;
+    else if (rejectSuggestion && !assignee && task.suggested_assignee_name) change.assignee_participant_id = null;
     if (!deadlineLocked && (day !== (initialDue?.day ?? "") || time !== (initialDue?.time ?? ""))) {
       change.due = day ? { day, ...(time ? { at: time } : {}) } : null;
     }
@@ -80,6 +83,10 @@ export function TaskEditor({ task: opened, zone, onSaved, onCancel, onReload }: 
       </select>
     </label>
     {task.suggested_assignee_name && <p className="field-hint">The AI suggested “{task.suggested_assignee_name}” from the transcript (unverified). Choosing a participant is your confirmation.</p>}
+    {task.suggested_assignee_name && !task.assignee_participant_id && <label className="checkbox-row">
+      <input type="checkbox" checked={rejectSuggestion} disabled={!!assignee} onChange={(event) => setRejectSuggestion(event.target.checked)} />
+      Leave unassigned (reject the AI suggestion)
+    </label>}
     {participantsFailed && <p className="field-hint">Participants couldn’t be loaded, so the assignee can’t be changed right now.</p>}
     {participants?.length === 0 && <p className="field-hint">This meeting has no participants yet. Add them in the Participants tab to assign people.</p>}
     <fieldset className="deadline-fields" disabled={deadlineLocked}>

@@ -1,7 +1,11 @@
 import { ApiError } from "./apiClient";
 
-// Answer generation is a local, verified feature: it stays off unless explicitly enabled for a dev build.
-export const answersEnabled = (): boolean => import.meta.env.DEV && import.meta.env.VITE_LOCAL_ANSWERS === "1";
+// Answer generation is a local-model feature and is off by default. It is turned on only by an explicit,
+// build-time decision: `VITE_ANSWERS_ENABLED=1` in any build (the production switch, baked into the bundle),
+// or the older `VITE_LOCAL_ANSWERS=1` for a dev server. The flag only reveals the UI; the answer endpoints
+// still require sign-in and enforce owner and meeting scope on the server, so nothing here widens access.
+export const answersEnabled = (): boolean =>
+  import.meta.env.VITE_ANSWERS_ENABLED === "1" || (import.meta.env.DEV && import.meta.env.VITE_LOCAL_ANSWERS === "1");
 
 const reasons: Record<string, string> = {
   ANSWER_TOKEN_BUDGET_EXCEEDED: "The evidence exceeds the verified context. Narrow the question.",
@@ -33,4 +37,5 @@ export function isUsableAnswer(result: AnswerLike | null | undefined): boolean {
 
 // Gateway notices for a scoped meeting that cannot be searched yet (not a "not found").
 export const isProcessingNotice = (answer: string): boolean => answer.startsWith("This meeting is still being processed");
+export const isStaleNotice = (answer: string): boolean => answer.startsWith("A transcript changed while this answer was being prepared");
 export const isIndexingFailedNotice = (answer: string): boolean => answer.startsWith("This meeting's transcript could not be indexed");

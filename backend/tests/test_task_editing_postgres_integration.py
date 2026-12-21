@@ -159,8 +159,38 @@ class TaskEditingPostgresTestCase(unittest.IsolatedAsyncioTestCase):
 
         cleared = await self._update(task_id, TaskUpdate(assignee_participant_id=None, expected_version=2))
         self.assertIsNone(cleared.assignee_participant_id)
-        self.assertEqual(cleared.suggested_assignee_name, "Ananya")
+        # The owner's "no assignee" is authoritative: the old AI suggestion no longer shows anywhere.
+        self.assertIsNone(cleared.suggested_assignee_name)
         self.assertEqual(cleared.version, 3)
+        self.assertIn("assignee", cleared.owner_edited_fields)
+        async with self.session_factory() as session:
+            from shared.database.models.task import Task
+            row = await session.get(Task, uuid.UUID(task_id))
+            self.assertEqual(row.owner_edits["assignee"]["original_suggestion"], "Ananya")  # provenance kept
+
+    async def test_rejecting_an_ai_suggestion_with_no_participant_is_recorded_and_idempotent(self) -> None:
+        from shared.schemas.task import TaskUpdate
+
+        meeting_id = await self._meeting(["Ananya"])
+        task_id = await self._ai_task(meeting_id, title="Suggested only")  # suggestion "Ananya", no participant
+        self.assertEqual((await self._get(task_id)).suggested_assignee_name, "Ananya")
+        rejected = await self._update(task_id, TaskUpdate(assignee_participant_id=None, expected_version=1))
+        self.assertIsNone(rejected.suggested_assignee_name)
+        self.assertEqual(rejected.version, 2)
+        again = await self._update(task_id, TaskUpdate(assignee_participant_id=None, expected_version=2))
+        self.assertEqual(again.version, 2)  # nothing left to change
+
+        # Every downstream reader agrees: the task is unassigned, not "suggested Ananya".
+        from app.repositories.cross_meeting_repository import CrossMeetingRepository
+        from app.services.cross_meeting_service import CrossMeetingService
+        from shared.schemas.cross_meeting import CrossMeetingDataQuery
+        async with self.session_factory() as session:
+            service = CrossMeetingService(CrossMeetingRepository(session))
+            listed = await service.query(CrossMeetingDataQuery(page_size=100, unassigned_only=True, meeting_id=uuid.UUID(meeting_id)), owner_id=self.owner)
+            self.assertEqual([t.title for t in listed.tasks.items], ["Suggested only"])
+            self.assertEqual((listed.tasks.items[0].assignee_name, listed.tasks.items[0].assignee_source), (None, None))
+            by_name = await service.query(CrossMeetingDataQuery(page_size=100, assignee="Ananya", meeting_id=uuid.UUID(meeting_id)), owner_id=self.owner)
+            self.assertEqual(by_name.tasks.pagination.total, 0)
 
     async def test_only_participants_of_this_meeting_can_be_assigned_and_nothing_is_half_applied(self) -> None:
         from shared.exceptions.common import ValidationError
@@ -323,11 +353,15 @@ class TaskEditingPostgresTestCase(unittest.IsolatedAsyncioTestCase):
                 ParticipantMerge(into_participant_id=people["Priya"].id, expected_version=1,
                                  target_expected_version=1), self.owner)
             await participants.remove_participant(meeting_id, people["Rohan"].id, self.owner,
-                                                  confirm_unassign=True)
+                                                  confirm_unassign=True, expected_version=1)
         moved, unassigned = await self._get(first), await self._get(second)
         self.assertEqual((moved.assignee_participant_name, moved.version), ("Priya", 3))
         self.assertEqual((unassigned.assignee_participant_id, unassigned.version), (None, 3))
-        self.assertEqual(unassigned.suggested_assignee_name, "Ananya")
+        self.assertIsNone(unassigned.suggested_assignee_name)  # the confirmed removal is authoritative too
+        async with self.session_factory() as session:
+            from shared.database.models.task import Task
+            row = await session.get(Task, uuid.UUID(second))
+            self.assertEqual(row.owner_edits["assignee"]["original_suggestion"], "Ananya")
         with self.assertRaises(ConflictError):  # a form opened at version 2 is now stale
             await self._update(second, TaskUpdate(assignee_participant_id=people["Priya"].id, expected_version=2))
 

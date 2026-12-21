@@ -152,7 +152,7 @@ describe("ParticipantsPanel", () => {
     expect(dialog).toHaveTextContent("original AI suggestion stays visible");
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove participant" }));
     await waitFor(() => expect(screen.queryByText("Priya", { selector: "strong" })).toBeNull());
-    expect(meetingApi.removeParticipant).toHaveBeenCalledWith("m1", "p1", true);
+    expect(meetingApi.removeParticipant).toHaveBeenCalledWith("m1", "p1", true, 1);
     expect(screen.getByText("Priya removed.")).toBeInTheDocument();
   });
 
@@ -168,7 +168,7 @@ describe("ParticipantsPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove Aarav" }));
     dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove participant" }));
-    await waitFor(() => expect(meetingApi.removeParticipant).toHaveBeenCalledWith("m1", "p2", false));
+    await waitFor(() => expect(meetingApi.removeParticipant).toHaveBeenCalledWith("m1", "p2", false, 1));
   });
 
   it("merges only after an explicit choice and passes both versions", async () => {

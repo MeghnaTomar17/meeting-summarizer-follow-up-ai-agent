@@ -32,6 +32,9 @@ _logger = logging.getLogger(__name__)
 MEETING_PROCESSING_MESSAGE = (
     "This meeting is still being processed. Ask again once processing and indexing have finished."
 )
+ANSWER_STALE_MESSAGE = (
+    "A transcript changed while this answer was being prepared, so it was discarded. Ask again."
+)
 MEETING_INDEXING_FAILED_MESSAGE = (
     "This meeting's transcript could not be indexed, so it cannot be searched yet. "
     "Retry its processing from the meeting page, then ask again."
@@ -255,6 +258,11 @@ class CrossMeetingEvidenceService:
                 # Defence in depth: a citation outside the scope is never returned.
                 _logger.error("cross_meeting_scope_violation_in_answer")
                 raise ServiceUnavailableError("The answer service is unavailable.")
+            if not await self._evidence_still_current(evidence, user_id=user_id, request_id=request_id):
+                # Generation can take minutes; a transcript replaced meanwhile makes the evidence stale.
+                return CrossMeetingQuestionResponse(
+                    answer=ANSWER_STALE_MESSAGE, insufficient_evidence=True, citations=[],
+                )
             return response
         except ServiceUnavailableError as error:
             _logger.warning("cross_meeting_answer_generation_failed")
@@ -262,6 +270,21 @@ class CrossMeetingEvidenceService:
         except Exception as error:
             _logger.error("cross_meeting_answer_generation_failed error_type=%s", type(error).__name__)
             raise ServiceUnavailableError("The answer service is unavailable.") from None
+
+    async def _evidence_still_current(self, evidence, *, user_id, request_id) -> bool:
+        """Re-check, after generation, that every transcript the answer was built from is still current."""
+        references = {
+            (item.meeting_id, item.transcript_id): TranscriptSourceReference(
+                meeting_id=item.meeting_id, transcript_id=item.transcript_id)
+            for item in evidence.semantic.results
+        }
+        if not references:
+            return True
+        validation = await self._meeting_client.validate_current_transcript_sources(
+            list(references.values()), user_id=user_id, request_id=request_id,
+        )
+        current = {(item.meeting_id, item.transcript_id) for item in validation.current}
+        return set(references) <= current
 
     @staticmethod
     def _as_mapping(value: object) -> object:

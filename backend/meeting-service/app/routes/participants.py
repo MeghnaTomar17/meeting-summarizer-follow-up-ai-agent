@@ -89,10 +89,12 @@ async def merge_participant(
 async def remove_participant(
     meeting_id: str,
     participant_id: str,
+    expected_version: int = Query(ge=1),
     confirm_unassign: bool = Query(default=False),
     user_id: UUID = Depends(get_authenticated_user_id),
     service: ParticipantService = Depends(get_participant_service),
 ) -> ParticipantRemoval:
     return await service.remove_participant(
-        meeting_id, participant_id, user_id, confirm_unassign=confirm_unassign
+        meeting_id, participant_id, user_id,
+        confirm_unassign=confirm_unassign, expected_version=expected_version,
     )

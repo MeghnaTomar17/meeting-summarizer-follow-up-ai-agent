@@ -222,8 +222,13 @@ def select_evidence(
     *,
     budget_tokens: int,
     analysis: QuestionAnalysis | None = None,
+    pinned_record_ids: frozenset[str] = frozenset(),
 ) -> EvidenceSelection:
-    """Pick the few units worth reading and return a reduced evidence bundle."""
+    """Pick the few units worth reading and return a reduced evidence bundle.
+
+    ``pinned_record_ids`` are records the question is *about* (for example the tasks that are
+    overdue): they are taken first, best score first, within the same budget.
+    """
     analysis = analysis or analyze_question(question)
     units = _units(evidence)
     if not units:
@@ -267,6 +272,9 @@ def select_evidence(
         return True
 
     kept_whole = bool(chosen)  # small set already taken in full: nothing left to rank
+    for unit in () if kept_whole else ranked:
+        if unit.record_id in pinned_record_ids and unit.line is None and try_add(unit):
+            reasons[unit.key] = "pinned"
     # Coverage first: the best qualifying unit of every meeting.
     covered: set[str] = set()
     for unit in () if kept_whole else ranked:

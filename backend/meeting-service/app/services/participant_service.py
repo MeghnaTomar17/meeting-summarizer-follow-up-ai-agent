@@ -196,9 +196,13 @@ class ParticipantService:
         user_id: UUID,
         *,
         confirm_unassign: bool,
+        expected_version: int,
     ) -> ParticipantRemoval:
         meeting = await self._lock_owned_meeting(meeting_id, user_id)
         participant = await self._require_participant(meeting.id, participant_id)
+        if participant.version != expected_version:
+            # The owner confirmed removing the participant as they looked when the dialog opened.
+            raise ConflictError(STALE_MESSAGE)
         assigned = await self._repository.count_assigned_tasks(meeting.id, participant.id)
         if assigned and not confirm_unassign:
             raise ConflictError(

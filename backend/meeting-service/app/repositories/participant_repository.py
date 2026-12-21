@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import Text, cast, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.database.models.meeting_participant import MeetingParticipant
@@ -120,11 +121,29 @@ class ParticipantRepository:
         self, meeting_id: UUID, from_id: UUID, to_id: UUID | None
     ) -> int:
         """Move (or clear, when ``to_id`` is None) task references in one statement."""
+        values: dict = {"assignee_participant_id": to_id, "version": Task.version + 1}
+        if to_id is None:
+            # The owner confirmed "unassign": that decision is authoritative, so the AI's old
+            # suggestion must not reappear as an assignee. It stays only in the edit provenance.
+            # (Expressions on the right-hand side see the row's values from before this update.)
+            base = func.coalesce(
+                Task.owner_edits["assignee"],
+                func.jsonb_build_object(
+                    "original", cast(str(from_id), Text),
+                    "at", cast(datetime.now(timezone.utc).isoformat(), Text),
+                ),
+            )
+            entry = base.op("||")(func.jsonb_build_object(
+                "original_suggestion",
+                func.coalesce(base.op("->")("original_suggestion"), func.to_jsonb(Task.suggested_assignee_name)),
+            ))
+            values["suggested_assignee_name"] = None
+            values["owner_edits"] = Task.owner_edits.op("||")(func.jsonb_build_object("assignee", entry))
+        # Bump the version too, so a task form opened before the change is
+        # rejected as stale instead of silently re-applying the old assignee.
         result = await self._session.execute(
             update(Task)
             .where(Task.meeting_id == meeting_id, Task.assignee_participant_id == from_id)
-            # Bump the version too, so a task form opened before the change is
-            # rejected as stale instead of silently re-applying the old assignee.
-            .values(assignee_participant_id=to_id, version=Task.version + 1)
+            .values(**values)
         )
         return int(result.rowcount or 0)

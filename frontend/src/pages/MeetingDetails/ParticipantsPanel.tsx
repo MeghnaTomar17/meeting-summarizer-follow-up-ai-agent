@@ -58,7 +58,7 @@ export function ParticipantsPanel({ meetingId, initial, onReload }: { meetingId:
   }
   const remove = () => run(async () => {
     if (!removal) return;
-    await meetingApi.removeParticipant(meetingId, removal.participant.id, removal.tasks > 0);
+    await meetingApi.removeParticipant(meetingId, removal.participant.id, removal.tasks > 0, removal.participant.version);
     setItems((current) => current.filter((item) => item.id !== removal.participant.id));
     setNotice(`${removal.participant.display_name} removed.`);
     setRemoval(null);

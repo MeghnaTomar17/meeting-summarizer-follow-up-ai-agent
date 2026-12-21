@@ -163,6 +163,38 @@ class MeetingScopeTests(unittest.IsolatedAsyncioTestCase):
         evidence = self.ai_client.answer.await_args.args[0].evidence
         self.assertEqual(evidence.semantic.results, [])
 
+    async def test_a_transcript_replaced_while_the_answer_was_generated_discards_the_answer(self) -> None:
+        calls = []
+
+        async def validate(references, **_):
+            calls.append(len(references))
+            # current when the evidence was collected, replaced by the time the model finished
+            return SimpleNamespace(current=references if len(calls) == 1 else [])
+
+        self.meeting_client.validate_current_transcript_sources.side_effect = validate
+        self.ai_client.answer.return_value = self._answer([self.meeting])
+        response = await self.service.answer(self._request(meeting_id=self.meeting), user_id=self.owner, request_id=None)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(response.insufficient_evidence)
+        self.assertEqual(response.citations, [])
+        self.assertIn("changed while this answer was being prepared", response.answer)
+
+    async def test_a_failing_freshness_recheck_fails_closed(self) -> None:
+        from shared.exceptions.common import ServiceUnavailableError
+
+        calls = []
+
+        async def validate(references, **_):
+            calls.append(1)
+            if len(calls) > 1:
+                raise RuntimeError("meeting service down")
+            return SimpleNamespace(current=references)
+
+        self.meeting_client.validate_current_transcript_sources.side_effect = validate
+        self.ai_client.answer.return_value = self._answer([self.meeting])
+        with self.assertRaises(ServiceUnavailableError):
+            await self.service.answer(self._request(meeting_id=self.meeting), user_id=self.owner, request_id=None)
+
     async def test_an_unscoped_question_is_unchanged_and_never_checks_a_meeting(self) -> None:
         self.ai_client.answer.return_value = self._answer([self.meeting])
         await self.service.answer(self._request(), user_id=self.owner, request_id=None)

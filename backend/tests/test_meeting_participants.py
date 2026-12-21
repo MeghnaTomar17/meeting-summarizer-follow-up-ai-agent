@@ -253,7 +253,7 @@ class ParticipantServiceRuleTests(unittest.TestCase):
             self.service.list_participants(str(self.meeting.id), stranger),
             self.service.add_participant(str(self.meeting.id), ParticipantCreate(display_name="X"), stranger),
             self.service.impact(str(self.meeting.id), added.id, stranger),
-            self.service.remove_participant(str(self.meeting.id), added.id, stranger, confirm_unassign=True),
+            self.service.remove_participant(str(self.meeting.id), added.id, stranger, confirm_unassign=True, expected_version=1),
         ):
             with self.assertRaises(self.errors.ForbiddenError):
                 self.run(call)
@@ -305,11 +305,22 @@ class ParticipantServiceRuleTests(unittest.TestCase):
         self.assertEqual(impact.assigned_tasks, 2)
         with self.assertRaises(self.errors.ConflictError):
             self.run(self.service.remove_participant(
-                str(self.meeting.id), participant.id, OWNER, confirm_unassign=False))
+                str(self.meeting.id), participant.id, OWNER, confirm_unassign=False, expected_version=1))
         self.assertEqual(len(self.repo.rows), 1)
         removed = self.run(self.service.remove_participant(
-            str(self.meeting.id), participant.id, OWNER, confirm_unassign=True))
+            str(self.meeting.id), participant.id, OWNER, confirm_unassign=True, expected_version=1))
         self.assertEqual(removed.unassigned_tasks, 2)
+
+    def test_removing_a_participant_changed_since_the_dialog_opened_is_refused(self) -> None:
+        participant = self._add("Priya")
+        self._update(participant, display_name="Priya Mehta")  # another session edits it: version 2
+        with self.assertRaises(self.errors.ConflictError):
+            self.run(self.service.remove_participant(
+                str(self.meeting.id), participant.id, OWNER, confirm_unassign=False, expected_version=1))
+        self.assertEqual(len(self.repo.rows), 1)
+        self.run(self.service.remove_participant(
+            str(self.meeting.id), participant.id, OWNER, confirm_unassign=False, expected_version=2))
+        self.assertEqual(len(self.repo.rows), 0)
         self.assertEqual(self.meeting.participants, [])
 
     def test_merge_is_explicit_moves_references_and_guards_emails(self) -> None:
@@ -382,9 +393,12 @@ class GatewayParticipantRouteTests(unittest.TestCase):
         pid = str(uuid.uuid4())
         self.stub.remove_participant.return_value = ParticipantRemoval(
             removed_participant_id=pid, unassigned_tasks=2)
-        self.assertEqual(self.client.delete(f"{self.base}/{pid}").status_code, 200)
+        self.assertEqual(self.client.delete(f"{self.base}/{pid}").status_code, 422)  # a version is required
+        self.assertEqual(self.client.delete(f"{self.base}/{pid}?expected_version=0").status_code, 422)
+        self.assertEqual(self.client.delete(f"{self.base}/{pid}?expected_version=1").status_code, 200)
         self.assertFalse(self.stub.remove_participant.await_args.kwargs["confirm_unassign"])
-        self.assertEqual(self.client.delete(f"{self.base}/{pid}?confirm_unassign=true").status_code, 200)
+        self.assertEqual(self.stub.remove_participant.await_args.kwargs["expected_version"], 1)
+        self.assertEqual(self.client.delete(f"{self.base}/{pid}?expected_version=3&confirm_unassign=true").status_code, 200)
         self.assertTrue(self.stub.remove_participant.await_args.kwargs["confirm_unassign"])
         # Identity always comes from the authenticated user, never the request.
         self.assertEqual(self.stub.remove_participant.await_args.kwargs["user_id"], self.user.id)

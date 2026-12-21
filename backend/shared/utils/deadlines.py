@@ -286,6 +286,17 @@ def deadline_instant(
     return ResolvedDeadline(due_at=due_at, date_only=local_time is None)
 
 
+def _stated_dates(source_text: str, reference_date: date) -> set[date]:
+    """Calendar dates the text itself writes out ("December 27", "27 Dec", "2026-12-27")."""
+    found: set[date] = set()
+    for pattern in (_MONTH_DAY, _DAY_MONTH, _ISO):
+        for match in pattern.finditer(source_text):
+            parsed = parse_deadline_text(match.group(0), reference_date=reference_date)
+            if parsed is not None:
+                found.add(parsed[0])
+    return found
+
+
 def resolve_task_deadline(
     *,
     due_text: str | None,
@@ -301,8 +312,9 @@ def resolve_task_deadline(
 
     ``due_text`` is the model's quotation of the stated deadline. When
     ``source_text`` is supplied the quotation must occur in it, so invented
-    text is rejected. The model's own date is only a fallback when it quoted
-    nothing, and then only inside a plausible window after the meeting.
+    text is rejected. The model's own date, when it quoted nothing, is accepted
+    only if the source text itself states that exact date (a plausible date is
+    not evidence); without source text it cannot be grounded and is dropped.
     """
     if due_text is not None:
         if source_text is not None and not is_grounded(due_text, source_text):
@@ -321,9 +333,11 @@ def resolve_task_deadline(
         raise DeadlineRepresentationError(
             "Task due date requires the meeting's configured timezone."
         )
-    if reference_date is None:
+    if reference_date is None or source_text is None:
         return None
     if not 0 <= (model_due_date - reference_date).days <= MAX_UNQUOTED_LOOKAHEAD_DAYS:
+        return None
+    if model_due_date not in _stated_dates(source_text, reference_date):
         return None
     return deadline_instant(model_due_date, None, timezone_name)
 

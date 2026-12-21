@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
@@ -157,7 +158,8 @@ class TaskService:
         )
 
         now = datetime.now(timezone.utc)
-        edits: dict[str, Any] = dict(task.owner_edits or {})
+        # Deep copy: a nested entry changed in place would make the assignment look unchanged to the ORM.
+        edits: dict[str, Any] = copy.deepcopy(task.owner_edits or {})
         changed = False
 
         def record(field_name: str, before: Any) -> None:
@@ -174,12 +176,20 @@ class TaskService:
         if new_user != task.assignee_id:
             changed = True
             task.assignee_id = new_user
+        unassigning = "assignee_participant_id" in changes and new_participant is None
         if new_participant != task.assignee_participant_id:
             record(
                 "assignee",
                 str(task.assignee_participant_id) if task.assignee_participant_id else None,
             )
             task.assignee_participant_id = new_participant
+        if unassigning and task.suggested_assignee_name:
+            # An explicit "no assignee" is the owner's decision and must stay authoritative: the AI's
+            # old suggestion would otherwise reappear in the UI, in analytics and in answers, and hide
+            # the task from "unassigned" questions. The suggestion is kept only as provenance here.
+            record("assignee", None)
+            edits["assignee"].setdefault("original_suggestion", task.suggested_assignee_name)
+            task.suggested_assignee_name = None
         if new_due != task.due_at:
             record("due_at", task.due_at.isoformat() if task.due_at else None)
             task.due_at = new_due

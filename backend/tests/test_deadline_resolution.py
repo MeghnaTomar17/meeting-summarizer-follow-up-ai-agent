@@ -271,12 +271,26 @@ class ModelSuppliedValuesAreNotTrusted(unittest.TestCase):
         self.assertIsNone(resolve("next Friday", model=date(2026, 12, 25)))
 
     def test_unquoted_model_date_must_fall_after_the_meeting(self) -> None:
-        self.assertIsNone(resolve(None, model=date(2023, 12, 27)))
-        self.assertIsNone(resolve(None, model=date(2026, 12, 19)))
-        self.assertIsNone(resolve(None, model=date(2028, 1, 1)))
-        accepted = resolve(None, model=date(2026, 12, 27))
+        source = "Please send it by December 27, and the old plan was dated December 19."
+        self.assertIsNone(resolve(None, model=date(2023, 12, 27), source=source))
+        self.assertIsNone(resolve(None, model=date(2026, 12, 19), source=source))
+        self.assertIsNone(resolve(None, model=date(2028, 1, 1), source=source))
+        accepted = resolve(None, model=date(2026, 12, 27), source=source)
         self.assertTrue(accepted.date_only)
-        self.assertIsNone(resolve(None, model=date(2026, 12, 27), ref=None))
+        self.assertIsNone(resolve(None, model=date(2026, 12, 27), ref=None, source=source))
+
+    def test_a_plausible_unquoted_model_date_is_not_evidence(self) -> None:
+        # The meeting is on 20 Dec 2026; the transcript never states 28 December for this task.
+        source = "Priya will send the plan by December 22 and Rohan owns the rollout."
+        self.assertIsNone(resolve(None, model=date(2026, 12, 28), source=source))
+        self.assertIsNone(resolve(None, model=date(2026, 12, 28)))            # no source: cannot be grounded
+        self.assertIsNone(resolve(None, model=date(2026, 12, 28), source=""))
+        # ...but the same date IS accepted when the text itself states it, in any supported spelling.
+        for stated in ("by December 28", "by 28 Dec", "by 2026-12-28", "by Dec 28th"):
+            with self.subTest(stated=stated):
+                self.assertEqual(
+                    resolve(None, model=date(2026, 12, 28), source=f"Rohan will deploy {stated}.").due_at.date(),
+                    date(2026, 12, 28))
 
 
 class QuotedWordsMustComeFromTheTranscript(unittest.TestCase):

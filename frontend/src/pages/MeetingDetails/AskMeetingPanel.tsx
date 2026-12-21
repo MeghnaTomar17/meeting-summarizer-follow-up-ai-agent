@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { Button } from "../../components/ui/Button";
 import { crossMeetingApi, type CrossMeetingAnswer } from "../../services/crossMeetingApi";
 import { ApiError } from "../../utils/apiClient";
-import { answersEnabled, describeAnswerError, isIndexingFailedNotice, isProcessingNotice, isUsableAnswer } from "../../utils/answerErrors";
+import { answersEnabled, describeAnswerError, isIndexingFailedNotice, isProcessingNotice, isStaleNotice, isUsableAnswer } from "../../utils/answerErrors";
 
 const MAX_QUESTION = 2000;
 const sourceLabels: Record<string, string> = { transcript_chunk: "Transcript", task: "Task", decision: "Decision", insight: "Insight", meeting: "Meeting" };
@@ -75,9 +75,9 @@ export function AskMeetingPanel({ meetingId, meetingTitle }: { meetingId: string
     {asking && <p role="status">Generating an answer from this meeting. Keep this page open.</p>}
     {error && <p role="alert" className="form-message form-error">{error}</p>}
     <div aria-live="polite">{answer && (answer.result.insufficient_evidence
-      ? (isProcessingNotice(answer.result.answer) || isIndexingFailedNotice(answer.result.answer))
+      ? (isProcessingNotice(answer.result.answer) || isIndexingFailedNotice(answer.result.answer) || isStaleNotice(answer.result.answer))
         ? <section aria-label="Answer" className="answer-card">
-            <h3 ref={heading} tabIndex={-1}>{isProcessingNotice(answer.result.answer) ? "Still processing" : "This meeting can’t be searched yet"}</h3>
+            <h3 ref={heading} tabIndex={-1}>{isProcessingNotice(answer.result.answer) ? "Still processing" : isStaleNotice(answer.result.answer) ? "The meeting changed" : "This meeting can’t be searched yet"}</h3>
             <p>{answer.result.answer}</p>
           </section>
         : <section aria-label="Answer" className="answer-card">

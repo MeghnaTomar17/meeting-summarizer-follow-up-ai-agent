@@ -107,8 +107,8 @@ export const meetingApi = {
     apiClient.get<{ participant_id: string; assigned_tasks: number }>(`meetings/${encodeURIComponent(id)}/participants/${encodeURIComponent(participant)}/impact`),
   mergeParticipant: (id: string, participant: string, input: { into_participant_id: string; expected_version: number; target_expected_version: number }) =>
     apiClient.post<{ participant: ParticipantRecord; merged_participant_id: string; reassigned_tasks: number }>(`meetings/${encodeURIComponent(id)}/participants/${encodeURIComponent(participant)}/merge`, input),
-  removeParticipant: (id: string, participant: string, confirmUnassign: boolean) =>
-    apiClient.delete<{ removed_participant_id: string; unassigned_tasks: number }>(`meetings/${encodeURIComponent(id)}/participants/${encodeURIComponent(participant)}${confirmUnassign ? "?confirm_unassign=true" : ""}`),
+  removeParticipant: (id: string, participant: string, confirmUnassign: boolean, expectedVersion: number) =>
+    apiClient.delete<{ removed_participant_id: string; unassigned_tasks: number }>(`meetings/${encodeURIComponent(id)}/participants/${encodeURIComponent(participant)}?expected_version=${expectedVersion}${confirmUnassign ? "&confirm_unassign=true" : ""}`),
   getProcessingStatus: (id: string) => apiClient.get<MeetingProcessingStatus>(`meetings/${encodeURIComponent(id)}/processing-status`),
   create: (input: MeetingCreateInput) => apiClient.post<MeetingDetails>("meetings", input),
   createTranscript: (id: string, input: TranscriptInput) => apiClient.post<TranscriptRecord>(`meetings/${encodeURIComponent(id)}/transcript`, input),

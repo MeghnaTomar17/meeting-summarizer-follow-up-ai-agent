@@ -362,7 +362,7 @@ class EvidenceEngineTests(unittest.TestCase):
         self.assertTrue(selection.trace)
         for entry in selection.trace:
             self.assertEqual(set(entry), {"id", "kind", "score", "tokens", "selected", "reason", "meeting", "revision"})
-            self.assertIn(entry["reason"], {"selected", "context", "small_set", "below_cutoff", "duplicate", "over_budget", "not_reached"})
+            self.assertIn(entry["reason"], {"selected", "context", "small_set", "pinned", "below_cutoff", "duplicate", "over_budget", "not_reached"})
         dumped = json.dumps(selection.trace)
         for secret in ("idempotency", "WhatsApp", "Priya", "release blocker"):
             self.assertNotIn(secret, dumped)
@@ -487,6 +487,37 @@ class AnswerPathTests(unittest.IsolatedAsyncioTestCase):
                 response = await self.Service(provider, evidence_budget_tokens=3000).answer(self.fx.request(question, bundle=bundle))
                 self.assertEqual(len(provider.requests), 1, question)
                 self.assertNotIn("Closest matching task", response.answer)
+
+    async def test_overdue_and_unresolved_questions_never_send_an_unbounded_bundle(self) -> None:
+        from shared.schemas.cross_meeting import CrossMeetingTaskRecord
+        from shared.schemas.pagination import build_paginated_response
+        from shared.schemas.task import TaskStatus
+        past = datetime(2020, 1, 5, 18, 29, 59, 999999, tzinfo=timezone.utc)
+        late = CrossMeetingTaskRecord(id=uuid.uuid4(), meeting_id=self.fx.atlas, title="Renew the TLS certificate",
+                                      description=None, status=TaskStatus.OPEN, due_at=past, created_at=NOW,
+                                      assignee_name="Priya Mehta", assignee_source="owner", meeting_timezone="Asia/Kolkata")
+        tasks = build_paginated_response([late, *self.fx.structured.tasks.items], page=1, page_size=100,
+                                         total=1 + len(self.fx.structured.tasks.items))
+        bundle = self.fx.bundle.model_copy(update={"structured": self.fx.structured.model_copy(update={"tasks": tasks})})
+        full = self.Agent.build_question_request("Which tasks are overdue?", bundle, now=NOW.isoformat(), task_filter="all")
+        for question in ("Which tasks are overdue?", "Which tasks are still open?"):
+            with self.subTest(question=question):
+                provider = FakeProvider({"answer": "The certificate task.", "insufficient_evidence": False,
+                                         "evidence_ids": [str(late.id)]})
+                response = await self.Service(provider, evidence_budget_tokens=800).answer(self.fx.request(question, bundle=bundle))
+                sent = provider.requests[0].input_text
+                self.assertLess(self.engine.estimate_tokens(sent), self.engine.estimate_tokens(full.input_text) / 2)
+                self.assertLessEqual(self.engine.estimate_tokens(sent), 800 + 200)  # evidence budget + question framing
+                self.assertIn(str(late.id), sent)  # the task the question is about was pinned, not ranked away
+                self.assertEqual([c.record_id for c in response.citations], [late.id])
+
+    async def test_the_serialized_prompt_not_just_the_raw_text_fits_the_evidence_budget(self) -> None:
+        for budget in (700, 1200, 2500):
+            with self.subTest(budget=budget):
+                provider = FakeProvider({"answer": "Not stated.", "insufficient_evidence": True, "evidence_ids": []})
+                await self.Service(provider, evidence_budget_tokens=budget).answer(self.fx.request(QUESTION))
+                sent = provider.requests[0].input_text
+                self.assertLessEqual(self.engine.estimate_tokens(sent), budget)
 
     async def test_an_ai_suggested_owner_is_never_worded_like_an_approver(self) -> None:
         task = self.fx.structured.tasks.items[0].model_copy(update={"assignee_source": "ai_suggestion"})

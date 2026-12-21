@@ -72,6 +72,39 @@ class GroundingTests(unittest.TestCase):
         # An address with no name is still fine, and a name inside the address counts as association.
         self.assertEqual(sanitize((None, "rohan.gupta@example.com")).recipients, [(None, "rohan.gupta@example.com")])
 
+    def test_several_people_near_one_address_only_the_one_it_belongs_to_keeps_it(self) -> None:
+        source = "Priya: My email is priya@example.com. Rahul will prepare the next report."
+        result = sanitize(("Rahul", "priya@example.com"), ("Priya", "priya@example.com"), source=source)
+        self.assertEqual(result.recipients, [("Rahul", None), ("Priya", "priya@example.com")])
+        self.assertEqual(result.unassociated_email, 1)
+
+    def test_a_name_that_merely_precedes_an_address_in_an_instruction_does_not_own_it(self) -> None:
+        for source in (
+            "Aarav: Rahul, please send the notes to ops-desk@example.com today.",
+            "Aarav: Rahul asked Priya about it, her address is ops-desk@example.com.",
+            "Karan: ops-desk@example.com is the shared mailbox. Rahul has access.",
+            "Rahul left. Priya: my email is ops-desk@example.com",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(sanitize(("Rahul", "ops-desk@example.com"), source=source).recipients, [("Rahul", None)])
+
+    def test_an_address_the_transcript_ties_to_the_person_is_kept(self) -> None:
+        for name, email, source in (
+            ("Priya", "ops-desk@example.com", "Priya: my email is ops-desk@example.com."),
+            ("Priya Mehta", "ops-desk@example.com", "Priya Mehta's address: ops-desk@example.com"),
+            ("Priya", "ops-desk@example.com", "You can reach Priya at ops-desk@example.com."),
+            ("Priya", "ops-desk@example.com", "ops-desk@example.com (Priya)"),
+            ("Rohan Gupta", "rohan.gupta@example.com", "Please copy rohan.gupta@example.com on the notes."),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(sanitize((name, email), source=source).recipients, [(name, email)])
+
+    def test_an_address_without_a_name_is_review_only_but_must_be_in_the_transcript(self) -> None:
+        # The draft keeps it as a suggestion; nothing is sent until the owner confirms the recipients.
+        self.assertEqual(sanitize((None, "ops-desk@example.com"), source="mail ops-desk@example.com").recipients,
+                         [(None, "ops-desk@example.com")])
+        self.assertEqual(sanitize((None, "invented@example.com"), source="mail ops-desk@example.com").recipients, [])
+
     def test_a_substring_of_a_longer_address_is_not_grounding(self) -> None:
         source = "write to xrohan@example.com or rohan@example.com.au"
         self.assertEqual(sanitize(("Rohan", "rohan@example.com"), source=source).recipients, [("Rohan", None)])
