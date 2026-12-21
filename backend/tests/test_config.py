@@ -113,6 +113,7 @@ class ConfigTestCase(unittest.TestCase):
         ).decode()
         settings = gateway_module.GatewaySettings(
             app_env=AppEnv.PRODUCTION,
+            google_redirect_uri="https://converra.meghnatomar.live/google-callback.html",
             jwt_secret=SecretStr(strong_secret),
             internal_principal_private_key=SecretStr(private_key_pem),
         )
@@ -120,6 +121,15 @@ class ConfigTestCase(unittest.TestCase):
         self.assertEqual(
             settings.internal_principal_private_key.get_secret_value(), private_key_pem
         )
+        for invalid in ("http://converra.meghnatomar.live/google-callback.html",
+                        "https://other.example/google-callback.html",
+                        "http://127.0.0.1:5173/google-callback.html"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                gateway_module.GatewaySettings(
+                    _env_file=None, app_env=AppEnv.PRODUCTION,
+                    jwt_secret=strong_secret, internal_principal_private_key=private_key_pem,
+                    google_redirect_uri=invalid,
+                )
 
     def test_meeting_configuration_has_only_public_internal_principal_key(self) -> None:
         meeting_module = _load_service_settings_module("meeting-service")
@@ -180,6 +190,39 @@ class ConfigTestCase(unittest.TestCase):
             "gateway-jwt-secret-value-32-chars-min!!",
         )
         self.assertEqual(ai.openai_api_key.get_secret_value(), "sk-test-openai-key")
+
+    def test_production_execution_roles_do_not_require_signing_private_keys(self) -> None:
+        def pair():
+            key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            return (
+                key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                  serialization.NoEncryption()).decode(),
+                key.public_key().public_bytes(serialization.Encoding.PEM,
+                                              serialization.PublicFormat.SubjectPublicKeyInfo).decode(),
+            )
+        _, gateway_public = pair()
+        job_private, job_public = pair()
+        publication_private, publication_public = pair()
+        ai = _load_service_settings_module("ai-service")
+        ai_values = dict(_env_file=None, app_env=AppEnv.PRODUCTION,
+                         internal_principal_public_key=gateway_public,
+                         outbox_publication_auth_public_key=publication_public)
+        self.assertIsNone(ai.AIExecutionSettings(**ai_values).background_job_signing_private_key)
+        with self.assertRaises(ValidationError):
+            ai.AISettings(**ai_values)
+        with self.assertRaises(ValidationError):
+            ai.AIExecutionSettings(**ai_values, background_job_signing_private_key=job_private)
+        self.assertIsNotNone(ai.AISettings(
+            **ai_values, background_job_signing_private_key=job_private).background_job_signing_private_key)
+        meeting = _load_service_settings_module("meeting-service")
+        meeting_values = dict(_env_file=None, app_env=AppEnv.PRODUCTION,
+                              internal_principal_public_key=gateway_public,
+                              background_job_verification_public_key=job_public)
+        self.assertIsNone(meeting.MeetingAPISettings(**meeting_values).outbox_publication_auth_private_key)
+        with self.assertRaises(ValidationError):
+            meeting.MeetingSettings(**meeting_values)
+        self.assertIsNotNone(meeting.MeetingSettings(
+            **meeting_values, outbox_publication_auth_private_key=publication_private).outbox_publication_auth_private_key)
 
     def test_repository_root_env_file_independent_of_cwd(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

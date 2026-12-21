@@ -17,13 +17,25 @@ __pycache__
 htmlcov
 
 node_modules
+**/node_modules
+**/__pycache__
+**/*.pyc
 frontend/dist
 frontend/.vite
 
 .idea
 .vscode
 *.md
-docs
+docs/*
+!docs/engineering
+docs/engineering/*
+!docs/engineering/evidence
+docs/engineering/evidence/*
+!docs/engineering/evidence/ollama-token-parity-llama3.2-3b-ollama-0.40.25.json
+.mannerai
+.env.production.local
+**/.env
+**/.env.*
 data
 volumes
 *.log

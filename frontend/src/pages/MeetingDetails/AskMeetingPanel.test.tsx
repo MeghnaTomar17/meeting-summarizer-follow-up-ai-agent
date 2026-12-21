@@ -30,6 +30,7 @@ describe("AskMeetingPanel", () => {
   afterEach(() => { vi.unstubAllEnvs(); });
 
   it("stays unavailable, without a form, unless answers are enabled", () => {
+    vi.stubEnv("VITE_ANSWERS_ENABLED", "0");
     vi.stubEnv("VITE_LOCAL_ANSWERS", "0");
     renderPanel();
     expect(screen.getByText(/Answer generation remains unavailable/)).toBeInTheDocument();
@@ -37,6 +38,8 @@ describe("AskMeetingPanel", () => {
   });
 
   it("states the scope clearly and validates before any request", () => {
+    vi.stubEnv("VITE_ANSWERS_ENABLED", "1");
+    vi.stubEnv("VITE_LOCAL_ANSWERS", "0");
     renderPanel();
     expect(screen.getByText(/other meetings are never searched/i)).toBeInTheDocument();
     expect(screen.getByRole("form", { name: "Ask about Project Atlas" })).toBeInTheDocument();

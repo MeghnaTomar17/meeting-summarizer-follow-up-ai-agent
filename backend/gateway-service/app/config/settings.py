@@ -53,8 +53,7 @@ class GatewaySettings(SharedSettings):
     google_client_id: str = ""
     google_client_secret: SecretStr = SecretStr("")
     gmail_encryption_key: SecretStr = SecretStr("")
-    google_redirect_uri: str = Field(default="http://127.0.0.1:5173/google-callback.html",
-                                     pattern=r"^http://127\.0\.0\.1:5173/google-callback\.html$")
+    google_redirect_uri: str = "http://127.0.0.1:5173/google-callback.html"
     jwt_secret: SecretStr = Field(default=SecretStr(_DEV_JWT_SECRET))
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60
@@ -72,6 +71,13 @@ class GatewaySettings(SharedSettings):
 
     @model_validator(mode="after")
     def validate_production_jwt_secret(self) -> GatewaySettings:
+        expected_callback = (
+            "https://converra.meghnatomar.live/google-callback.html"
+            if self.app_env == AppEnv.PRODUCTION
+            else "http://127.0.0.1:5173/google-callback.html"
+        )
+        if self.google_redirect_uri != expected_callback:
+            raise ValueError("GOOGLE_REDIRECT_URI must match the approved environment callback.")
         if self.app_env != AppEnv.PRODUCTION:
             return self
 

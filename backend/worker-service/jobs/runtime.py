@@ -72,7 +72,7 @@ def _load_service_types() -> dict[str, Any]:
     ai_types = load_service_attributes(
         "ai-service",
         {
-            "app.config.settings": ("get_settings",),
+            "app.config.settings": ("get_execution_settings",),
             "app.background_processing": (
                 "AIProcessingJob",
                 "AIProcessingJobExecutorService",
@@ -96,7 +96,8 @@ def _load_service_types() -> dict[str, Any]:
             ),
         },
     )
-    return {**ai_types, **meeting_types, "backend_root": _backend_root()}
+    return {**ai_types, **meeting_types, "backend_root": _backend_root(),
+            "get_settings": ai_types["get_execution_settings"]}
 
 
 class _Phase8ExecutorAdapter:

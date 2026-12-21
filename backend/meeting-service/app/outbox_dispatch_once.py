@@ -13,7 +13,7 @@ import logging
 import sys
 from datetime import datetime, timedelta, timezone
 
-from app.config.settings import get_settings
+from app.config.settings import get_dispatcher_settings as get_settings
 from app.database import shutdown_database, startup_database
 from app.services.job_outbox_runtime import (
     OneShotOutboxStatus,

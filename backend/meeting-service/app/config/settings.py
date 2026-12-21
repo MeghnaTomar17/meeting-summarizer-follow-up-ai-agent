@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from urllib.parse import urlparse
+from typing import ClassVar
 
 from cryptography.hazmat.primitives.serialization import load_pem_private_key, load_pem_public_key
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
@@ -30,6 +31,7 @@ CQIDAQAB
 class MeetingSettings(SharedSettings):
     """Meeting service settings."""
 
+    _requires_publication_key: ClassVar[bool] = True
     service_name: str = "meeting-service"
     ai_service_url: str = "http://localhost:8002"
     ai_service_timeout_seconds: float = Field(default=45.0, gt=0, le=120)
@@ -125,7 +127,7 @@ class MeetingSettings(SharedSettings):
             if not isinstance(parsed_public_key, RSAPublicKey) or parsed_public_key.key_size < 2048:
                 raise ValueError("BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY must be RSA-2048 or stronger")
         auth_key = self.outbox_publication_auth_private_key
-        if self.app_env == AppEnv.PRODUCTION and auth_key is None:
+        if self.app_env == AppEnv.PRODUCTION and self._requires_publication_key and auth_key is None:
             raise ValueError("OUTBOX_PUBLICATION_AUTH_PRIVATE_KEY is required in production")
         if auth_key is not None:
             try:
@@ -140,8 +142,15 @@ class MeetingSettings(SharedSettings):
         return self
 
 
+class MeetingAPISettings(MeetingSettings):
+    """HTTP API records outbox events; the dispatcher alone signs publication."""
+
+    _requires_publication_key = False
+
+
 Settings = MeetingSettings
 
-get_settings = cached_settings_factory(MeetingSettings)
+get_settings = cached_settings_factory(MeetingAPISettings)
+get_dispatcher_settings = cached_settings_factory(MeetingSettings)
 
 __all__ = ["MeetingSettings", "Settings", "get_settings"]

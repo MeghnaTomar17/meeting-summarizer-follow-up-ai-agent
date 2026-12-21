@@ -91,10 +91,9 @@ class OllamaProviderTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_local_slot_rejects_concurrent_answer_and_releases_on_exit(self):
         import os
         import tempfile
-        if os.name != "nt":
-            self.skipTest("Windows launcher")
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
-            "MANNERAI_LOCAL_GENERATION_LOCK": str(Path(folder) / "generation.lock")
+            "MANNERAI_LOCAL_GENERATION_LOCK": str(Path(folder) / "generation.lock"),
+            "TASK06_WAIT_FOR_GENERATION_SLOT": "0",
         }):
             async with self.provider_module.local_generation_slot(False):
                 with self.assertRaises(self.provider_module.ModelProviderUnavailableError):

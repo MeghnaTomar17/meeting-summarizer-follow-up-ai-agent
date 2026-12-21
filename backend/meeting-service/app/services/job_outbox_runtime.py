@@ -149,7 +149,7 @@ def create_one_shot_outbox_runtime(
         raise RuntimeError("Meeting Service database session factory is not initialized.")
 
     if settings is None:
-        from app.config.settings import get_settings
+        from app.config.settings import get_dispatcher_settings as get_settings
 
         settings = get_settings()
 

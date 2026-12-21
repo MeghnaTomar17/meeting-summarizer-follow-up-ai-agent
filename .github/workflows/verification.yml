@@ -1,0 +1,108 @@
+name: Verification
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: verification-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+          cache: pip
+      - run: pip install -r requirements.txt pytest==8.3.4 pytest-cov==6.0.0 coverage==7.6.10
+      - run: |
+          python -m pytest backend/tests -q --cov=backend --cov-branch --cov-report=term-missing --cov-report=xml:coverage.xml --junitxml=backend-tests.xml
+          python -m alembic heads
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-results
+          path: |
+            coverage.xml
+            backend-tests.xml
+
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16.2-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci-disposable-only
+          POSTGRES_DB: converra_disposable_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci -d converra_disposable_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      POSTGRES_INTEGRATION_TEST_DATABASE_URL: postgresql+asyncpg://ci:ci-disposable-only@127.0.0.1:5432/converra_disposable_test
+      POSTGRES_TEST_EXPECTED_HOST: 127.0.0.1
+      POSTGRES_TEST_EXPECTED_PORT: "5432"
+      POSTGRES_TEST_EXPECTED_DATABASE: converra_disposable_test
+      DATABASE_URL: postgresql+asyncpg://unused:unused@127.0.0.1:5432/converra_ci_application
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+          cache: pip
+      - run: pip install -r requirements.txt pytest==8.3.4
+      - name: Migrate only disposable PostgreSQL
+        run: DATABASE_URL="$POSTGRES_INTEGRATION_TEST_DATABASE_URL" python -m alembic upgrade head
+      - name: Guarded integration checks
+        env:
+          RUN_POSTGRES_INTEGRATION: "1"
+        run: |
+          python -m pytest -q backend/tests/test_meeting_participants_postgres_integration.py backend/tests/test_task_editing_postgres_integration.py backend/tests/test_cross_meeting_postgres_integration.py --junitxml=postgres-tests.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: postgres-results
+          path: postgres-tests.xml
+
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      VITE_GATEWAY_API_URL: /api/v1
+      VITE_ANSWERS_ENABLED: "1"
+      VITE_TASK06_LONG_ANSWER: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.16.0"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run test
+      - run: npm run typecheck
+      - run: npm run build
+
+  infrastructure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compose validation (placeholder inputs only)
+        run: |
+          bash -n scripts/production.sh
+          docker compose --env-file infrastructure/production/.env.example -f docker-compose.production.yml config --quiet
+      - name: Build production targets without starting services
+        run: docker compose --env-file infrastructure/production/.env.example -f docker-compose.production.yml build gateway-service meeting-service ai-service search-service worker-service nginx
+      - name: Resolve required Ollama image
+        run: docker buildx imagetools inspect ollama/ollama:0.40.25

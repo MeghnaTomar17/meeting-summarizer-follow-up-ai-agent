@@ -14,7 +14,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable
 
-from app.config.settings import MeetingSettings, get_settings
+from app.config.settings import MeetingSettings, get_dispatcher_settings as get_settings
 from app.database import shutdown_database, startup_database
 from app.services.transcript_work_reconciliation import TranscriptWorkReconciliationService
 from app.services.job_outbox_dispatcher import OutboxPollingDispatcher
@@ -113,6 +113,10 @@ async def run_outbox_dispatcher(
         if os.environ.get("TASK06_PACE_PUBLICATION") == "1":
             from redis.asyncio import Redis
             broker = Redis.from_url("redis://127.0.0.1:56379/1", socket_timeout=3)
+        elif os.environ.get("CONVERRA_PACE_PUBLICATION") == "1":
+            from redis.asyncio import Redis
+            # Production uses the same dedicated broker database as Celery.
+            broker = Redis.from_url(os.environ["CELERY_BROKER_URL"], socket_timeout=3)
         ready = False
 
         async def callback() -> OneShotOutboxResult:

@@ -1,0 +1,328 @@
+name: converra-production
+x-app: &app
+  restart: unless-stopped
+  init: true
+  security_opt: ["no-new-privileges:true"]
+  networks: [private]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+x-db: &db
+  APP_ENV: production
+  DATABASE_URL: postgresql+asyncpg://converra:${POSTGRES_PASSWORD:?required}@postgres:5432/converra
+  DATABASE_POOL_SIZE: "3"
+  DATABASE_MAX_OVERFLOW: "2"
+  DATABASE_ECHO: "false"
+x-broker: &broker
+  CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?required}@redis:6379/1
+  REDIS_URL: redis://:${REDIS_PASSWORD:?required}@redis:6379/0
+  PROCESSING_JOB_LEASE_SECONDS: "2400"
+x-inference: &inference
+  APP_ENV: production
+  AI_MODEL_PROVIDER: ollama
+  AI_MODEL: llama3.2:3b
+  OLLAMA_BASE_URL: http://ollama:11434
+  OLLAMA_TIMEOUT_SECONDS: "180"
+  AI_CONTEXT_TOKENS: "10240"
+  AI_MAX_OUTPUT_TOKENS: "4096"
+  AI_BUDGET_SAFETY_MARGIN_TOKENS: "256"
+  AI_TOKEN_PARITY_EVIDENCE_PATH: /app/parity/linux-parity.json
+  MANNERAI_LOCAL_GENERATION_LOCK: /app/runtime/generation.lock
+  MANNERAI_SHORT_RESIDENCY: "1"
+  INTERNAL_PRINCIPAL_PUBLIC_KEY: ${INTERNAL_PRINCIPAL_PUBLIC_KEY:?required}
+  OUTBOX_PUBLICATION_AUTH_PUBLIC_KEY: ${OUTBOX_PUBLICATION_AUTH_PUBLIC_KEY:?required}
+x-meeting: &meeting
+  <<: *db
+  PROCESSING_JOB_LEASE_SECONDS: "2400"
+  INTERNAL_PRINCIPAL_PUBLIC_KEY: ${INTERNAL_PRINCIPAL_PUBLIC_KEY:?required}
+  BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY: ${BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY:?required}
+  AI_SERVICE_URL: http://ai-service:8002
+  AI_SERVICE_TIMEOUT_SECONDS: "120"
+x-worker: &worker
+  <<: [*db, *broker]
+  BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY: ${BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY:?required}
+  SEARCH_SERVICE_URL: http://search-service:8003
+  PROCESSING_DEADLINE_SECONDS: "1800"
+  CELERY_TASK_TIME_LIMIT_SECONDS: "2100"
+  CELERY_VISIBILITY_TIMEOUT_SECONDS: "3600"
+  INDEX_REQUEST_TIMEOUT_SECONDS: "300"
+  CELERY_WORKER_CONCURRENCY: "1"
+  CELERY_WORKER_PREFETCH_MULTIPLIER: "1"
+  CELERY_TASK_ACKS_LATE: "true"
+  CELERY_TASK_REJECT_ON_WORKER_LOST: "true"
+
+services:
+  postgres:
+    <<: *app
+    image: postgres:16.2-alpine
+    environment:
+      POSTGRES_USER: converra
+      POSTGRES_DB: converra
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "converra", "-d", "converra"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    mem_limit: 1g
+  redis:
+    <<: *app
+    image: redis:7.2.7-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?required}
+    command: ["sh", "-ec", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\" --maxmemory-policy noeviction"]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$REDIS_PASSWORD redis-cli ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    mem_limit: 512m
+  qdrant:
+    <<: *app
+    image: qdrant/qdrant:v1.12.5
+    volumes: [qdrant_data:/qdrant/storage]
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    mem_limit: 1g
+  ollama:
+    <<: *app
+    image: ollama/ollama:0.40.25
+    networks: [private, model-egress]
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_MAX_QUEUE: "4"
+      OLLAMA_KEEP_ALIVE: "30s"
+      OLLAMA_CONTEXT_LENGTH: "10240"
+    volumes: [ollama_models:/root/.ollama]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+    mem_limit: 8g
+    cpus: 3.0
+    stop_grace_period: 2m
+
+  migrate:
+    <<: *app
+    profiles: [maintenance]
+    build: {context: ., dockerfile: infrastructure/docker/production.Dockerfile, target: meeting}
+    image: converra-meeting:local
+    restart: "no"
+    environment: *db
+    working_dir: /app
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres: {condition: service_healthy}
+  schema-check:
+    <<: *app
+    image: converra-meeting:local
+    build: {context: ., dockerfile: infrastructure/docker/production.Dockerfile, target: meeting}
+    restart: "no"
+    environment: *db
+    working_dir: /app
+    command: ["python", "/app/check-schema.py"]
+    depends_on:
+      postgres: {condition: service_healthy}
+  model-check:
+    <<: *app
+    image: converra-ai:local
+    build: {context: ., dockerfile: infrastructure/docker/production.Dockerfile, target: ai}
+    restart: "no"
+    command: ["python", "/app/backend/scripts/verify-models.py"]
+    volumes: [parity_data:/app/parity]
+    depends_on:
+      ollama: {condition: service_healthy}
+    mem_limit: 1g
+
+  gateway-service:
+    <<: *app
+    image: converra-gateway:local
+    build: {context: ., dockerfile: infrastructure/docker/production.Dockerfile, target: gateway}
+    networks: [private, edge]
+    environment:
+      <<: *db
+      JWT_SECRET: ${JWT_SECRET:?required}
+      INTERNAL_PRINCIPAL_PRIVATE_KEY: ${INTERNAL_PRINCIPAL_PRIVATE_KEY:?required}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?required}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?required}
+      GMAIL_ENCRYPTION_KEY: ${GMAIL_ENCRYPTION_KEY:?required}
+      GOOGLE_REDIRECT_URI: https://converra.meghnatomar.live/google-callback.html
+      MEETING_SERVICE_URL: http://meeting-service:8001
+      AI_SERVICE_URL: http://ai-service:8002
+      SEARCH_SERVICE_URL: http://search-service:8003
+      AI_SERVICE_TIMEOUT_SECONDS: "750"
+      SEARCH_SERVICE_TIMEOUT_SECONDS: "150"
+      SEARCH_SERVICE_INDEX_TIMEOUT_SECONDS: "300"
+    depends_on:
+      meeting-service: {condition: service_healthy}
+      ai-service: {condition: service_healthy}
+      search-service: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    mem_limit: 512m
+    stop_grace_period: 16m
+  meeting-service:
+    <<: *app
+    image: converra-meeting:local
+    build: {context: ., dockerfile: infrastructure/docker/production.Dockerfile, target: meeting}
+    environment: *meeting
+    depends_on:
+      schema-check: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8001/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    mem_limit: 512m
+  ai-service:
+    <<: *app
+    image: converra-ai:local
+    build: {context: ., dockerfile: infrastructure/docker/production.Dockerfile, target: ai}
+    environment:
+      <<: [*inference, *broker]
+      BACKGROUND_JOB_SIGNING_PRIVATE_KEY: ${BACKGROUND_JOB_SIGNING_PRIVATE_KEY:?required}
+      ANSWER_DEADLINE_SECONDS: "720"
+      TASK06_WAIT_FOR_GENERATION_SLOT: "1"
+    volumes: [inference_state:/app/runtime, parity_data:/app/parity:ro]
+    depends_on:
+      model-check: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8002/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    mem_limit: 1g
+    stop_grace_period: 13m
+  search-service:
+    <<: *app
+    image: converra-search:local
+    build: {context: ., dockerfile: infrastructure/docker/production.Dockerfile, target: search}
+    environment:
+      APP_ENV: production
+      INTERNAL_PRINCIPAL_PUBLIC_KEY: ${INTERNAL_PRINCIPAL_PUBLIC_KEY:?required}
+      BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY: ${BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY:?required}
+      MEETING_SERVICE_URL: http://meeting-service:8001
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_COLLECTION_NAME: meeting_chunks_qwen3_v1
+      QDRANT_DISTANCE_METRIC: Cosine
+      EMBEDDING_PROVIDER: ollama
+      EMBEDDING_MODEL: qwen3-embedding:0.6b
+      EMBEDDING_DIMENSIONS: "1024"
+      EMBEDDING_MODEL_DIGEST: sha256:ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d
+      EMBEDDING_BASE_URL: http://ollama:11434
+      OLLAMA_BASE_URL: http://ollama:11434
+      EMBEDDING_TIMEOUT_SECONDS: "120"
+      MANNERAI_RELEASE_EMBEDDINGS: "1"
+    depends_on:
+      model-check: {condition: service_completed_successfully}
+      qdrant: {condition: service_healthy}
+      meeting-service: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8003/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    mem_limit: 512m
+  worker-service:
+    <<: *app
+    image: converra-worker:local
+    build: {context: ., dockerfile: infrastructure/docker/production.Dockerfile, target: worker}
+    environment:
+      APP_ENV: production
+      BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY: ${BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY:?required}
+    depends_on:
+      redis: {condition: service_healthy}
+      schema-check: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8004/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    mem_limit: 512m
+  celery-worker:
+    <<: *app
+    image: converra-worker:local
+    build: {context: ., dockerfile: infrastructure/docker/production.Dockerfile, target: worker}
+    environment:
+      <<: [*worker, *inference]
+    command: ["celery", "-A", "worker_queue.celery_app:celery_app", "worker", "--pool=solo", "--concurrency=1", "--prefetch-multiplier=1", "--loglevel=INFO", "--hostname=converra@%h"]
+    volumes: [inference_state:/app/runtime, parity_data:/app/parity:ro]
+    depends_on:
+      schema-check: {condition: service_completed_successfully}
+      search-service: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      model-check: {condition: service_completed_successfully}
+    # A solo worker cannot answer inspect ping while executing a long job.
+    healthcheck:
+      test: ["CMD", "python", "/app/check-process.py", "worker_queue.celery_app"]
+      interval: 30s
+      timeout: 10s
+      retries: 4
+    mem_limit: 1g
+    stop_grace_period: 40m
+  outbox-dispatcher:
+    <<: *app
+    image: converra-meeting:local
+    build: {context: ., dockerfile: infrastructure/docker/production.Dockerfile, target: meeting}
+    environment:
+      <<: [*meeting, *broker]
+      OUTBOX_PUBLICATION_AUTH_PRIVATE_KEY: ${OUTBOX_PUBLICATION_AUTH_PRIVATE_KEY:?required}
+      CONVERRA_PACE_PUBLICATION: "1"
+      OUTBOX_DISPATCH_BATCH_SIZE: "1"
+      OUTBOX_DISPATCH_POLL_INTERVAL_SECONDS: "5"
+      TRANSCRIPT_WORK_RECONCILIATION_ENABLED: "true"
+      TRANSCRIPT_WORK_RECONCILIATION_GRACE_SECONDS: "3600"
+    command: ["python", "-m", "app.outbox_dispatcher"]
+    depends_on:
+      celery-worker: {condition: service_healthy}
+      ai-service: {condition: service_healthy}
+      schema-check: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "/app/check-process.py", "app.outbox_dispatcher"]
+      interval: 30s
+      timeout: 5s
+      retries: 4
+    mem_limit: 512m
+    stop_grace_period: 3m
+  nginx:
+    <<: *app
+    image: converra-frontend:local
+    build: {context: ., dockerfile: infrastructure/docker/frontend.Dockerfile}
+    networks: [edge]
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ${TLS_DIR:?required}:/tls:ro
+    depends_on:
+      gateway-service: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "--no-check-certificate", "--header=Host: converra.meghnatomar.live", "https://127.0.0.1/health"]
+      interval: 20s
+      timeout: 10s
+      retries: 5
+    mem_limit: 192m
+    stop_grace_period: 16m
+
+networks:
+  private: {internal: true}
+  edge: {}
+  model-egress: {}
+volumes:
+  postgres_data:
+  redis_data:
+  qdrant_data:
+  ollama_models:
+  inference_state:
+  parity_data:
+

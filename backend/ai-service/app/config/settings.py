@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import ClassVar, Literal
 from urllib.parse import urlparse
 
 from cryptography.hazmat.primitives import serialization
@@ -32,6 +32,7 @@ class AISettings(SharedSettings):
     Gemini settings remain reserved and have no runtime provider.
     """
 
+    _requires_signing_key: ClassVar[bool] = True
     service_name: str = "ai-service"
     internal_principal_public_key: str = _DEV_INTERNAL_PRINCIPAL_PUBLIC_KEY
     background_job_signing_private_key: SecretStr | None = None
@@ -110,7 +111,7 @@ class AISettings(SharedSettings):
     @model_validator(mode="after")
     def validate_job_signing_key(self) -> AISettings:
         value = self.background_job_signing_private_key
-        if self.app_env == AppEnv.PRODUCTION and value is None:
+        if self.app_env == AppEnv.PRODUCTION and self._requires_signing_key and value is None:
             raise ValueError("BACKGROUND_JOB_SIGNING_PRIVATE_KEY is required in production")
         if value is not None:
             try:
@@ -164,6 +165,19 @@ class AISettings(SharedSettings):
         return value
 
 
+class AIExecutionSettings(AISettings):
+    """Worker-only provider configuration; never authorizes or publishes jobs."""
+
+    _requires_signing_key = False
+
+    @model_validator(mode="after")
+    def reject_signing_key(self) -> AIExecutionSettings:
+        if self.app_env == AppEnv.PRODUCTION and self.background_job_signing_private_key is not None:
+            raise ValueError("The execution-only worker must not receive the job signing key.")
+        return self
+
+
 get_settings = cached_settings_factory(AISettings)
+get_execution_settings = cached_settings_factory(AIExecutionSettings)
 
 __all__ = ["AISettings", "get_settings"]

@@ -72,7 +72,8 @@ describe("IntelligencePage", () => {
     expect(crossMeetingApi.answer).toHaveBeenCalledOnce();
   });
   it("generates only on request and links the cited meeting", async () => {
-    vi.stubEnv("VITE_LOCAL_ANSWERS", "1");
+    vi.stubEnv("VITE_ANSWERS_ENABLED", "1");
+    vi.stubEnv("VITE_LOCAL_ANSWERS", "0");
     vi.mocked(crossMeetingApi.retrieveEvidence).mockResolvedValue(evidence);
     vi.mocked(crossMeetingApi.answer).mockResolvedValue({ answer: "Review comes first.", insufficient_evidence: false,
       citations: [{ source_type: "decision", record_id: "decision-1", meeting_id: "meeting-1", start_ms: null, end_ms: null }] });
@@ -85,6 +86,8 @@ describe("IntelligencePage", () => {
     expect(screen.getByRole("region", { name: "Answer" }).querySelector("a")).toHaveAttribute("href", "/meetings/meeting-1");
   });
   it("retrieves evidence and links transcript and structured sources to their meetings", async () => {
+    vi.stubEnv("VITE_ANSWERS_ENABLED", "0");
+    vi.stubEnv("VITE_LOCAL_ANSWERS", "0");
     vi.mocked(crossMeetingApi.retrieveEvidence).mockResolvedValue(evidence);
     render(<MemoryRouter><IntelligencePage /></MemoryRouter>);
     expect(screen.getByText(/Answer generation remains unavailable/)).toBeInTheDocument();

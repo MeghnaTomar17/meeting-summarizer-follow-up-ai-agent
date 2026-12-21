@@ -42,18 +42,24 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def local_generation_slot(interactive: bool):
-    """Serialize the Windows launcher's two local generation processes."""
+    """Serialize the two inference processes using a shared OS file lock."""
     path = os.environ.get("MANNERAI_LOCAL_GENERATION_LOCK")
     if not path:
         yield
         return
-    import msvcrt
     with open(path, "a+b") as slot:
         slot.seek(0)
+        def try_lock():
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(slot.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(slot.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         deadline = asyncio.get_running_loop().time() + 300
         while True:
             try:
-                msvcrt.locking(slot.fileno(), msvcrt.LK_NBLCK, 1)
+                try_lock()
                 break
             except OSError:
                 if (interactive and os.environ.get("TASK06_WAIT_FOR_GENERATION_SLOT") != "1") or asyncio.get_running_loop().time() >= deadline:
