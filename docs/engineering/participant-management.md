@@ -57,7 +57,7 @@ transaction as the meeting.
 | `PATCH /{pid}` | Edit name/email, confirm or unconfirm. Requires `expected_version` |
 | `GET /{pid}/impact` | Count of tasks that reference the participant |
 | `POST /{pid}/merge` | Fold into another participant (`into_participant_id`, both versions) |
-| `DELETE /{pid}?confirm_unassign=true` | Remove. Tasks referencing it need the explicit flag |
+| `DELETE /{pid}?expected_version=N[&confirm_unassign=true]` | Remove. `expected_version` is required (a participant changed since the dialog opened gets 409); tasks referencing it need the explicit flag and are left with no assignee (the AI suggestion is cleared too) |
 
 Rules:
 

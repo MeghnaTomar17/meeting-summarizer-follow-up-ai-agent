@@ -24,8 +24,14 @@ The assignee an owner picks is a **participant of the same meeting**
 (`tasks.assignee_participant_id`, added in Gate B with a composite same-meeting
 foreign key). It is a display identity, not a login, and choosing it does not
 confirm the participant's email or touch any recipient. The AI's
-`suggested_assignee_name` is kept as provenance and is never converted into a
-participant automatically. The existing `assignee_id` (organization member)
+`suggested_assignee_name` is never converted into a participant automatically. While
+the owner has not decided, it is shown as an unverified suggestion. An explicit "no
+assignee" (clearing the assignee, rejecting the suggestion in the editor, or confirming
+the removal of the assigned participant) is the owner's decision and is authoritative: it
+clears `suggested_assignee_name`, records the old value in
+`owner_edits.assignee.original_suggestion`, and every reader (task list, dashboard,
+analytics, "unassigned" questions, assignee questions, answers) then sees a task with no
+assignee. Re-processing never restores it (AI persistence is insert-only). The existing `assignee_id` (organization member)
 path is unchanged.
 
 ### API contract
@@ -65,8 +71,8 @@ participant's *current* name, so a rename shows on tasks), `version` and
   content edit (not in `owner_edited_fields`).
 * Merging or removing a participant (Gate B) now also bumps the version of every
   task it re-points or unassigns, so an editor opened before that is rejected as
-  stale instead of silently re-applying an old assignee. The original AI
-  suggestion stays visible.
+  stale instead of silently re-applying an old assignee. A removal clears the AI
+  suggestion too (see above); a merge keeps the target participant as the assignee.
 * The overview drawer's open-task rows include `assignee_participant_name`, so
   the dashboard no longer shows only the AI suggestion after the owner assigned
   someone.

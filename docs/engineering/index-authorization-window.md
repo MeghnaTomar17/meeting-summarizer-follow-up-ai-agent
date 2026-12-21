@@ -82,3 +82,31 @@ See the live test guide, "Indexing authorization window": index a deliberately l
 synthetic transcript on an isolated stack and confirm either success under the window or
 `INDEX_AUTHORIZATION_WINDOW` with no vectors and a counted retry; confirm no stale or
 duplicate vectors are queryable afterwards.
+
+
+## Decision record (audit resolution, bounded operational design)
+
+Status: **the safe, bounded behavior is the shipped design; the long-transcript fix is an
+owner decision, deliberately not implemented here.** Reasons: every real fix adds a new
+trust edge or relaxes a replay window, which the stabilization constraints forbid doing
+without the owner's explicit approval, and nothing in the audit shows a transcript that
+actually exceeds the window on the target machine.
+
+What is guaranteed today (all tested):
+
+* Embedding is bounded by the signed authorization's remaining validity, reduced by the
+  reserve and by the time already spent in the call; an overrun fails before any write.
+* If the post-write re-check cannot run, the written vectors are removed; nothing
+  unverified is queryable.
+* The Worker records the failure as `authorization_window_exceeded` (retryable exactly
+  like `search_unavailable`; attempts, leases and queue behavior unchanged), so a job that
+  is failing for this reason is distinguishable in the job table from an outage.
+
+Operational envelope until the owner chooses: transcripts must embed in about 100 s on the
+target host. Measure it once with the live guide section 8 (index a 150+ turn transcript on
+the isolated stack and record the Search log's embedding time). If the measured time is under
+roughly 60 s for the largest expected transcript there is ample margin and no change is
+needed. If it is not, adopt option 1 above: add one service-to-service endpoint on the AI
+service that mints a purpose-, job- and revision-bound token (120 s cap kept) for the final
+re-check only, covered by a threat-model review and tests that a replayed or wrong-job token
+is refused. Choosing option 3 instead needs an explicit written risk acceptance.

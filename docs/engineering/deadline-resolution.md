@@ -63,8 +63,10 @@ No migration. No queue, lease, retry or timeout change.
   invented "11:59 PM". Overdue checks (`due_at < now`) therefore treat a
   date-only deadline as overdue after that local day ends.
 * **Unknown stays null**: ungrounded quotes, ambiguous phrases, a missing
-  reference for a year-less phrase, and an unquoted model date outside
-  `[meeting date, +366 days]` all give `due_at = NULL`. The task is kept.
+  reference for a year-less phrase, and a model date it did not quote all give
+  `due_at = NULL` unless the task's own source text writes out that exact date ("December
+  28", "28 Dec", "2026-12-28") and it lies in `[meeting date, +366 days]`: a plausible date
+  is not evidence. The task is kept.
 * **Fail closed**: a deadline that resolved to a date but has no meeting timezone, an
   unknown timezone, or a local time skipped by a clock change raises
   `DeadlineRepresentationError`, which fails the tasks operation with

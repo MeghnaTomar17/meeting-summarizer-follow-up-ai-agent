@@ -180,6 +180,17 @@ failed, expect "This meeting can’t be searched yet". Also ask "List all tasks 
 Dec 23" (a normal model answer, not a wrong exact list), and "Who owns X?" where X has only
 an AI-suggested owner (the answer must say AI-suggested, unconfirmed). Confirm Intelligence (global) and Search still work.
 
+## 7b. Audit-resolution checks (after the code fixes)
+
+Task unassignment: on a task with an AI-suggested owner choose "Leave unassigned (reject the
+AI suggestion)", save, reload: the card, the Dashboard drawer and "List unassigned tasks"
+all show no owner and no suggestion. Deadline: process a transcript where no deadline is
+stated and confirm no task gets a due date. Recipients: a transcript with two people near one
+address must keep the address only on its owner. Overdue / "still open" questions: confirm the
+logged input tokens stay inside the budget. Replace a transcript while an answer is being
+generated: the answer must be discarded with the "changed" notice. If answers are enabled in a
+production-style build (`VITE_ANSWERS_ENABLED=1`), repeat the section 7 checks there.
+
 ## 8. Gate G: performance, 404s, memory, indexing window
 
 * **Answer efficiency** (IMP-04): from §6 logs compare baseline vs now per question:

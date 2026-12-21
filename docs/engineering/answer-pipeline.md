@@ -99,6 +99,18 @@ Key properties:
   unverified. This is an instruction, not a guarantee; it is covered by a prompt test and
   a PostgreSQL test that an owner's edit is what the next query reports, and the model's
   behaviour on a contradiction is a live-test item.
+* **Every model path is bounded**: ordinary questions, and the overdue / unresolved /
+  recurrence / task-filtered paths, all go through the evidence engine whenever the full
+  bundle would exceed the budget (those tasks are pinned first). The selection is measured
+  on the *serialized prompt* (ids and field names included) and tightened in up to five
+  passes until it fits; the provider's exact token preflight remains the last guard. The
+  compound-question path selects short passages through its own small choice schema and is
+  bounded by construction.
+* **Freshness**: after generation the Gateway re-validates the transcript revisions the
+  evidence came from; if any was replaced meanwhile the answer is discarded with a "ask
+  again" notice, and a failed re-check fails closed. Structured task and decision rows are
+  durable owner-maintained records and are not tied to a transcript revision (see
+  `audit-resolution.md`, E-07).
 * **Safety unchanged**: citations are rebuilt server-side from retrieved records and
   must be among the ids the model was shown; money, recurrence, overdue and unresolved
   checks are untouched; transcript text stays untrusted data; nothing is cached across

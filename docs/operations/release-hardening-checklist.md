@@ -39,8 +39,12 @@ service objectives; define production values separately.
       elsewhere. Confirm head with `alembic current`.
 * [ ] Secrets provisioned through the deployment mechanism: signing key pair, internal
       principal keys, Google client credentials. Rotate anything ever pasted into logs.
-* [ ] Decide whether Ask AI / answer generation is enabled in the production build
-      (`VITE_LOCAL_ANSWERS` currently gates it to dev builds); it is off by default.
+* [ ] Decide whether Ask AI / answer generation is enabled in the production build. It is
+      off by default. The explicit production switch is `VITE_ANSWERS_ENABLED=1` at build
+      time (baked into the bundle; `VITE_LOCAL_ANSWERS=1` still works for dev servers only).
+      It only reveals the UI: the endpoints require sign-in and enforce owner and meeting
+      scope on the server. Before enabling, complete the live guide sections 6 to 8 on the
+      production model host and confirm answer timeouts fit the edge proxy.
 * [ ] Model availability and digests verified on the host; context size confirmed
       (`AI_CONTEXT_TOKENS`); token-parity evidence file present and matching.
 * [ ] Health checks wired to the orchestrator; background workers and the outbox

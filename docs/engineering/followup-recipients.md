@@ -27,8 +27,15 @@ timeouts or queue semantics changed (a retry was removed, none added).
 * `shared/utils/recipients.py` cleans suggestions when drafts are mapped:
   * an email survives only if it is **valid, appears word for word in the
     transcript** (case-insensitive, not a fragment of a longer address) **and, when
-    the recipient has a name, that name occurs within 200 characters of the address**
-    (so a real address is not attached to the wrong person);
+    the recipient has a name, the transcript itself ties that name to the address**:
+    either a distinct part of the name is in the address's local part (`priya@` for
+    Priya Mehta), or the name directly introduces the address through link words only
+    ("Priya: my email is ...", "Priya's address: ...", "Priya (priya@...)") inside one
+    sentence. A name that merely occurs near the address is not enough ("Priya: my email
+    is priya@x.com. Rahul will prepare the report" does not give Rahul Priya's address;
+    neither does "Rahul, please send it to ops@x.com"). Unproven pairs keep the name only;
+    an address with no name must still occur in the transcript and is a review-only
+    suggestion that nothing sends until the owner confirms the recipients;
   * anything else becomes a name-only suggestion; a name is never converted to
     an address; blank/placeholder/UUID names and empty recipients are dropped;
     duplicates collapse; length capped;
