@@ -1,131 +1,131 @@
 # Converra — AI Meeting Intelligence
 
-Converra processes meeting transcripts into summaries, action items, decisions and follow-up drafts. The workspace supports owner-scoped transcript search, cross-meeting evidence and analytics.
+Converra turns meeting transcripts into actionable, evidence-backed workspaces. It extracts structured meeting results, tracks commitments and decisions, and lets an authenticated owner retrieve information across meetings using local AI.
 
-## Status
+**Live:** [converra.meghnatomar.live](https://converra.meghnatomar.live) · **Portfolio:** [Project case study](https://meghnatomar.live/converra) · **Privacy:** [Privacy policy](https://meghnatomar.live/converra/privacy)
 
-**Execution-plan checkpoint.** Phase 6 frontend hardening (route titles/focus, overflow, touch targets) is implemented in code; rendered review remains open. Phase 5 search and evidence contracts have regression coverage, and the analytics fixture passed on disposable PostgreSQL. Live Qwen/Qdrant verification remains open under Phase 4. Queued meetings now reach a dedicated Celery consumer (`run-service celery` / Compose `celery-worker`) through the outbox dispatcher. AI generation is enabled through an exact, fail-closed token-budget gate once operator parity evidence has been recorded. See [Running background processing and unblocking AI generation](docs/operations/run-and-unblock-processing.md), the [API reference](docs/api/README.md), [AI processing architecture](docs/architecture/overview.md), [model context budgeting](docs/architecture/model-context-budgeting.md) and the [database guide](docs/database/README.md).
+**Release status (22 December 2026): publicly deployed on Azure.** The owner manually verified public HTTPS, external Google sign-in, fresh meeting processing, analytics and Intelligence. Google app branding and Gmail sensitive-scope verification remain pending; public sign-in is not evidence of Gmail approval.
 
-**Development mode:** test in a Python virtual environment. Full Docker stack testing is deferred to the final phase.
+## Features
 
-## Stack
+- Meeting transcript submission, immutable transcript revisions and durable processing status/recovery.
+- AI-generated summaries, action items, decisions, insights and follow-up drafts.
+- Participant identity management, owner-confirmed task assignments, explicit unassignment and completion tracking. AI suggestions are not confirmed assignments.
+- Owner-scoped transcript search with Qwen embeddings and Qdrant; evidence-grounded Intelligence for individual and cross-meeting questions, citations and abstention when evidence is insufficient.
+- Dashboard and analytics for meetings, open/completed tasks, decisions, follow-ups, trends, blockers and speaker activity; paginated detail records.
+- Google sign-in and authenticated workspace boundaries. Gmail delivery integration exists, subject to explicit consent, recipient review and Google's outstanding verification.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  U["Browser / React"] --> N["Nginx / HTTPS"]
+  N --> G["Gateway API"]
+  G --> M["Meeting Service"]
+  G --> S["Search Service"]
+  G --> A["AI Service"]
+  M --> P["PostgreSQL"]
+  G --> P
+  M --> D["Outbox dispatcher"]
+  D --> R["Redis / Celery broker"]
+  R --> C["Celery worker"]
+  C --> A
+  C --> S
+  C --> P
+  A --> O["Ollama / Llama"]
+  S --> O
+  S --> Q["Qdrant"]
+  W["Worker HTTP service"] -. health / worker image .- C
+```
+
+| FastAPI service | Local port | Responsibility |
+|---|---:|---|
+| Gateway | 8000 | Public API, authentication, integration and owner-scoped orchestration |
+| Meeting | 8001 | Meetings, transcripts, participants, domain results, analytics and durable workflows |
+| AI | 8002 | Structured agent generation and evidence-grounded answers |
+| Search | 8003 | Embeddings, revision-bound vector indexing and semantic retrieval |
+| Worker | 8004 | Worker HTTP health boundary; Celery separately executes background jobs |
+
+Five transcript-processing agents (summary, task, decision, follow-up and insight) plus one cross-meeting answer agent. The orchestrator is not counted as an agent. PostgreSQL is authoritative; Qdrant is a derived owner/revision-filtered index. The transactional outbox, signed service/job boundaries, idempotency, leases and recovery protect asynchronous processing. The worker HTTP API is not a queue consumer.
+
+## Technology stack
 
 | Layer | Technologies |
-|-------|----------------|
-| Frontend | React 19, TypeScript, Vite, React Router (plain CSS) |
-| Backend | FastAPI (microservices) |
-| Data | PostgreSQL is authoritative; Redis is the configured Celery broker; Search Service persists and owner-filters the derived Qdrant index |
-| AI | Five agents on local Ollama `llama3.2:3b`; exact token-budget gate; no paid-provider fallback |
-| Workers | Phase 8 executor integrated with the Phase 9 Celery worker and signed identity boundary |
-| Ops | Docker, Docker Compose, Nginx |
+|---|---|
+| Frontend | React 19, TypeScript, Vite, React Router, CSS |
+| Backend | Python 3.12, FastAPI, Pydantic, SQLAlchemy, Alembic |
+| Data and jobs | PostgreSQL, Redis, Celery, Qdrant |
+| AI | Ollama 0.40.25, Llama 3.2 3B, Qwen3-Embedding 0.6B; exact token-budget and runtime parity gates |
+| Authentication | Google OAuth, short-lived JWTs, rotating refresh sessions, scoped signed internal principals |
+| Delivery | Docker/Compose, Nginx, TLS, Azure Linux VM, GitHub Actions, Trivy |
 
-## Structure
+## Verified engineering metrics
 
-```
-meeting-summarizer-follow-up-ai-agent/
-├── frontend/          # React dashboard
-├── backend/           # gateway, meeting, ai, search, worker, shared
-├── scripts/           # setup and local run helpers
-├── database/          # PostgreSQL schema docs, Qdrant collections
-├── infrastructure/    # Dockerfiles, nginx
-└── docs/              # architecture, API, database
-```
+Measured from the release source snapshot [78fedac](https://github.com/MeghnaTomar17/meeting-summarizer-follow-up-ai-agent/commit/78fedac82ddf9398aca2b758c3eee4a145744052), before documentation closure.
 
-## Clone on a new device
+| Metric | Count |
+|---|---:|
+| Physical source lines (backend Python + frontend src TS/TSX/CSS, including tests) | 79,642 |
+| Non-test physical source lines within the same scope | 37,691 |
+| FastAPI microservices | 5 |
+| Concrete AI agents | 6 |
+| Public gateway business REST operations | 59 |
+| Internal business HTTP operations | 57 |
+| Health operations | 15 |
+| Total HTTP operations (all five services) | 131 |
+| Alembic migration files | 21 |
+| Unique passing automated test identities evidenced | 1,531 |
+
+The test figure is a deduplicated union of passing JUnit test identities from the security candidate regression evidence and authenticated analytics hotfix, not a new final-commit full-suite run. See the [release and interview handoff](CONVERRA_RELEASE_HANDOFF.md) for methodology, immutable image provenance and limitations.
+
+## Local development
+
+Prerequisites: Python 3.12, Node.js (CI uses 22.16.0), npm, Git, Docker with Compose, and the reviewed local Ollama runtime/models. Use a dedicated development database and local credentials; never point development or tests at production.
 
 ```bash
 git clone https://github.com/MeghnaTomar17/meeting-summarizer-follow-up-ai-agent.git
 cd meeting-summarizer-follow-up-ai-agent
+bash scripts/setup.sh
+bash scripts/start-infra.sh
 ```
 
-**Windows**
-
-```powershell
-.\scripts\setup.ps1
-.\scripts\start-infra.ps1          # optional: Postgres, Redis, Qdrant via Docker
-.\scripts\run-service.ps1 gateway  # start gateway on :8000
-.\scripts\run-service.ps1 dispatcher  # outbox dispatcher (separate terminal)
-.\scripts\run-service.ps1 celery      # Celery consumer (separate terminal)
-```
-
-**macOS / Linux**
+Review the generated repository-root .env against .env.example; supply the required independent signing keys, OAuth configuration (if exercising Google login), and local service URLs. Keep secrets out of Git. Apply the committed Alembic migrations *only to the intended disposable/local development database*, after checking DATABASE_URL and the current schema:
 
 ```bash
-chmod +x scripts/*.sh
-./scripts/setup.sh
-./scripts/start-infra.sh           # optional: Postgres, Redis, Qdrant via Docker
-./scripts/run-service.sh gateway   # start gateway on :8000
-./scripts/run-service.sh dispatcher  # outbox dispatcher (separate terminal)
-./scripts/run-service.sh celery      # Celery consumer (separate terminal)
+source .venv/bin/activate
+python -m alembic current
+python -m alembic upgrade head
 ```
 
-Then verify:
+Start each in a separate terminal from the repository root:
 
 ```bash
-curl http://localhost:8000/health
+bash scripts/run-service.sh gateway
+bash scripts/run-service.sh meeting
+bash scripts/run-service.sh ai
+bash scripts/run-service.sh search
+bash scripts/run-service.sh worker
+bash scripts/run-service.sh dispatcher
+bash scripts/run-service.sh celery
 ```
 
-### What gets committed vs ignored
+On Windows use the corresponding setup.ps1, start-infra.ps1 and run-service.ps1 scripts (e.g. .\scripts\run-service.ps1 gateway). Configure Ollama and the exact runtime/token parity evidence following [background processing and AI setup](docs/operations/run-and-unblock-processing.md); generation fails closed if that evidence is missing or mismatched.
 
-| Committed | Not committed (local only) |
-|-----------|----------------------------|
-| Source code, Dockerfiles, `.env.example` | `.env` (secrets) |
-| Pinned `requirements.txt` | `.venv/` |
-| Setup scripts | `node_modules/`, build artifacts |
-
-Copy `.env.example` → `.env` on each machine. Never commit `.env`.
-
-## Local development (venv)
-
-1. **Setup once:** `scripts/setup.ps1` or `scripts/setup.sh`
-2. **Data stores (optional):** `scripts/start-infra.ps1` — runs only Postgres, Redis, Qdrant in Docker
-3. **Run a service:** `scripts/run-service.ps1 gateway|meeting|ai|search|worker`
-
-`.env.example` uses `localhost` URLs for venv development. Docker Compose overrides service URLs when running the full stack.
-
-## Docker (full stack — test at end)
+Frontend in a separate terminal:
 
 ```bash
-cp .env.example .env
-docker compose up --build
+cd frontend
+npm ci
+npm run dev
 ```
 
-Verify services:
+Use the Vite URL shown by the command, with the frontend gateway API URL configured for the local gateway (http://localhost:8000/api/v1). Gateway liveness: http://localhost:8000/health. The root Compose file is for local development; the production Compose and deployment overlays are separate.
 
-```bash
-curl http://localhost:8000/health          # gateway
-curl http://localhost:8001/health          # meeting-service
-curl http://localhost:8002/health          # ai-service
-curl http://localhost:8003/health          # search-service
-curl http://localhost:8004/health          # worker-service
-curl http://localhost/health               # nginx → gateway
-```
+## Release and maintenance
 
-## Health endpoints
+- [Release and interview handoff](CONVERRA_RELEASE_HANDOFF.md) — exact revisions, evidence, test accounting, acceptance and maintenance.
+- [Production deployment guide](docs/operations/production-deployment.md) — historical first-start and backup procedures; use the existing release project/overlays on Azure, not the generic example project name.
+- [Architecture](docs/architecture/overview.md) · [Model context budgeting](docs/architecture/model-context-budgeting.md) · [API reference](docs/api/README.md) · [Database guide](docs/database/README.md). Some historical documents retain older phase names/API examples; the committed source and release handoff govern the deployed release.
 
-Each service exposes:
-
-| Endpoint | Purpose |
-|----------|---------|
-| `GET /health` | Liveness (used by Docker) |
-| `GET /health/live` | Explicit liveness probe |
-| `GET /health/ready` | Readiness (dependency checks in Phase 2) |
-
-## Services
-
-| Service | Port (default) | Responsibility |
-|---------|----------------|----------------|
-| gateway-service | 8000 | Authentication and public meeting/domain API routing |
-| meeting-service | 8001 | Meeting, transcript, and domain-result APIs and persistence |
-| ai-service | 8002 | Transcript-to-domain-input AI processing; no database persistence side effects |
-| search-service | 8003 | Authenticated owner-scoped semantic retrieval from the derived Qdrant index |
-| worker-service | 8004 | Health probes and Phase 9 Celery background job execution |
-
-## Development
-
-See [`docs/architecture/project-foundation.md`](docs/architecture/project-foundation.md) for the current implementation boundary, [`docs/engineering/problems-and-solutions.md`](docs/engineering/problems-and-solutions.md) for the engineering history, and [`docs/study/phase-3-study-guide.md`](docs/study/phase-3-study-guide.md) for Phase 3–5 study notes.
-
-## License
-
-TBD
+Production uses an immutable 10-image release: the analytics hotfix replaced only meeting and worker images (four containers). Stage B authenticated the exact owner approval and passed the fresh security policy gate: 402 accepted HIGH findings, zero CRITICAL, zero unresolved. These are time-limited risk exceptions, not claims of zero vulnerabilities. Approval expires **21 January 2027**; review before expiry or any identity/configuration/exposure change. Do not rebuild, migrate, prune volumes or open additional ingress as routine maintenance.
 
