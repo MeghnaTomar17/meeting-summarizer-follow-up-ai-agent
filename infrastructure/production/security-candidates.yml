@@ -12,6 +12,7 @@ services:
       context: .
       dockerfile: infrastructure/docker/redis-security.Dockerfile
   qdrant:
+    cap_drop: [ALL]
     image: converra-qdrant:security-candidate
     build:
       context: .

@@ -86,6 +86,14 @@ case "$variant" in
             # Stripped binaries may not expose symbols. Record that limitation.
             go tool nm "$gosu_bin" > "$out/gosu-symbols.txt" 2>&1 || true
         fi
+        # Authenticated TCP and restart persistence on this disposable container only.
+        docker exec -e PGPASSWORD=ci-disposable-only "$cid" psql -h 127.0.0.1 -U ci -d converra_disposable_test -v ON_ERROR_STOP=1 -c 'CREATE TABLE ci_restart_probe (id integer PRIMARY KEY); INSERT INTO ci_restart_probe VALUES (37);'
+        if docker exec -e PGPASSWORD=incorrect "$cid" psql -h 127.0.0.1 -U ci -d converra_disposable_test -c 'SELECT 1'; then exit 1; fi
+        docker restart "$cid" >/dev/null
+        for i in {1..60}; do docker exec "$cid" pg_isready -h 127.0.0.1 -U ci && break; sleep 1; done
+        docker exec -e PGPASSWORD=ci-disposable-only "$cid" psql -h 127.0.0.1 -U ci -d converra_disposable_test -Atc 'SELECT id FROM ci_restart_probe' | grep -qx 37
+        docker exec -e PGPASSWORD=ci-disposable-only "$cid" psql -h 127.0.0.1 -U ci -d converra_disposable_test -v ON_ERROR_STOP=1 -c 'DROP TABLE ci_restart_probe;'
+        printf 'authenticated restart persistence passed\n' > "$out/postgres-restart.txt"
         testurl=postgresql+asyncpg://ci:ci-disposable-only@disposable-pg:5432/converra_disposable_test
         "${test_runner[@]}" -e DATABASE_URL="$testurl" variant-python python -m alembic upgrade head
         mapfile -t tests < <(git grep -l RUN_POSTGRES_INTEGRATION -- backend/tests/test_*.py)
@@ -115,8 +123,9 @@ case "$variant" in
         docker exec -e REDISCLI_AUTH=ci-disposable-only "$cid" redis-cli get ci-persistence-check | grep -qx synthetic
         ;;
     qdrant-patched)
-        cid="$(docker run -d --network variant-isolated --security-opt no-new-privileges --name disposable-qdrant "$image")"
+        cid="$(docker run -d --network variant-isolated --security-opt no-new-privileges --cap-drop ALL --name disposable-qdrant "$image")"
         docker top "$cid" > "$out/processes.txt"
+        docker exec "$cid" sh -ec 'grep -E "^(CapEff|CapBnd|NoNewPrivs):" /proc/1/status; grep -Eq "^CapEff:[[:space:]]+0+$" /proc/1/status; grep -Eq "^CapBnd:[[:space:]]+0+$" /proc/1/status; grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/1/status; ls -ld /qdrant /qdrant/storage; test -w /qdrant/storage' > "$out/qdrant-runtime-controls.txt"
         docker exec "$cid" sh -ec 'id; dpkg-query -W; for cmd in node npm sqlite3 krb5kdc kadmind systemd-homed; do command -v "$cmd" || true; done' > "$out/packages.txt"
         docker exec "$cid" sh -ec 'ldd /qdrant/qdrant' > "$out/qdrant-linked.txt" 2>&1 || printf '\nLinkage unavailable; review binary separately.\n' >> "$out/qdrant-linked.txt"
         "${test_runner[@]}" -i variant-python python - <<'PY'
@@ -133,6 +142,37 @@ for _ in range(60):
 else:
     raise SystemExit("Qdrant not ready")
 PY
+        # A synthetic point must survive restart in the isolated container storage.
+        "${test_runner[@]}" -i variant-python python - <<'PY'
+from qdrant_client import QdrantClient, models
+client = QdrantClient(url="http://disposable-qdrant:6333", timeout=15)
+client.create_collection("ci_restart_probe", vectors_config=models.VectorParams(size=3, distance=models.Distance.COSINE))
+client.upsert("ci_restart_probe", points=[models.PointStruct(id=37, vector=[1.0, 0.0, 0.0], payload={"synthetic": True})], wait=True)
+client.close()
+PY
+        docker restart "$cid" >/dev/null
+        "${test_runner[@]}" -i variant-python python - <<'PY'
+import time
+from qdrant_client import QdrantClient
+client = QdrantClient(url="http://disposable-qdrant:6333", timeout=5)
+for _ in range(60):
+    try:
+        points = client.retrieve("ci_restart_probe", [37], with_payload=True)
+        if points:
+            assert points[0].payload == {"synthetic": True}
+            break
+    except (OSError, RuntimeError):
+        pass
+    except Exception as exc:
+        if not exc.__class__.__module__.startswith(("qdrant_client", "httpx", "httpcore")):
+            raise
+    time.sleep(1)
+else:
+    raise SystemExit("Qdrant restart probe failed")
+client.delete_collection("ci_restart_probe")
+client.close()
+PY
+        printf 'synthetic point restart persistence passed\n' > "$out/qdrant-restart.txt"
         # The private dashboard is not needed by Converra. Confirm the vendor-
         # documented static-content override actually prevents serving it.
         "${test_runner[@]}" -i variant-python python - <<'PY'

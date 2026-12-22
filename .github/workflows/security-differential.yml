@@ -96,10 +96,34 @@ jobs:
   images:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Resolve owner-reviewed immutable archive source, if configured
+        id: reviewed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -f infrastructure/production/reviewed-image-source.json ]]; then
+            run_id="$(jq -er '.run_id | tostring | select(test("^[0-9]+$"))' infrastructure/production/reviewed-image-source.json)"
+            revision="$(jq -er '.revision | select(test("^[0-9a-f]{40}$"))' infrastructure/production/reviewed-image-source.json)"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" | jq -e --arg revision "$revision" '.head_sha == $revision and .head_branch == "security/production-remediation" and .event == "push" and .status == "completed" and .path == ".github/workflows/security-differential.yml"' >/dev/null
+            echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.reviewed.outputs.run_id != ''
+        with:
+          name: reviewable-images
+          run-id: ${{ steps.reviewed.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/reviewed-images
       - name: Verify and install Trivy
         run: |
           cd "$RUNNER_TEMP"
@@ -111,8 +135,11 @@ jobs:
           tar xzf "$file" trivy
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Build production images and scan ten candidates
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           bash -n scripts/verify-security-images.sh
+          python3 -m unittest discover -s scripts/tests -p test_security_policy.py
           docker compose --env-file infrastructure/production/.env.example -f docker-compose.production.yml config --quiet
           bash scripts/verify-security-images.sh
       - uses: actions/upload-artifact@v4
@@ -122,6 +149,15 @@ jobs:
           path: |
             ${{ runner.temp }}/security-reports/
             docs/engineering/evidence/converra-security-inventory.csv
+
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('infrastructure/production/reviewed-image-source.json') == ''
+        with:
+          name: reviewable-images
+          path: ${{ runner.temp }}/reviewable-images/
+          if-no-files-found: ignore
+          retention-days: 3
+          compression-level: 0
 
   security-variant-evaluation:
     # Isolated comparison only; the ten-image release gate remains independent.
