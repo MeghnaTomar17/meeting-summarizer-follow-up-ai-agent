@@ -443,7 +443,7 @@ class TaskEditingPostgresTestCase(unittest.IsolatedAsyncioTestCase):
         await self._update(task_id, TaskUpdate(assignee_participant_id=None, expected_version=done.version))
         cleared = await record("completed_tasks")
         self.assertIsNone(cleared.assignee_participant_name)
-        self.assertEqual(cleared.suggested_assignee_name, "Ananya")
+        self.assertIsNone(cleared.suggested_assignee_name)  # Explicit owner unassignment suppresses the AI suggestion.
         self.assertEqual(cleared.completed_at, completed.completed_at)
 
 
