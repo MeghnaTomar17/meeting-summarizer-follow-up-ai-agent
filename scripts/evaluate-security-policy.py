@@ -103,10 +103,17 @@ def scan_rows(directory):
     return findings, reports
 
 
+def sealed_files(directory, reports):
+    names = {"images.txt", "counts.tsv", "trivy-version.txt"}
+    for pattern in ("*.runtime-inventory.txt", "*.qdrant-entrypoint.txt", "*.qdrant-http.txt"):
+        names.update(p.name for p in directory.glob(pattern))
+    return {**reports, **{n: sha(directory / n) for n in sorted(names)}}
+
+
 def seal(directory, revision):
     require(bool(re.fullmatch(r"[0-9a-f]{40}", revision)), "invalid source revision")
     _, reports = scan_rows(directory)
-    files = {**reports, **{n: sha(directory / n) for n in ("images.txt", "counts.tsv", "trivy-version.txt")}}
+    files = sealed_files(directory, reports)
     manifest = {"schema": 1, "profile": "trivy-vuln-all-severities-all-packages", "revision": revision, "files": files}
     (directory / "scan-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
@@ -155,7 +162,7 @@ def evaluate(directory, approvals_path, previous_path, today, owner_proofs=None)
     manifest = read_json(directory / "scan-manifest.json")
     require(manifest.get("schema") == 1 and manifest.get("profile") == "trivy-vuln-all-severities-all-packages", "untrusted or filtered scan profile")
     require(bool(re.fullmatch(r"[0-9a-f]{40}", manifest.get("revision", ""))), "missing source revision")
-    expected = {**reports, **{n: sha(directory / n) for n in ("images.txt", "counts.tsv", "trivy-version.txt")}}
+    expected = sealed_files(directory, reports)
     require(manifest.get("files") == expected, "scan artifact integrity mismatch")
     for filename in reports:
         timestamp = datetime.fromisoformat(read_json(directory / filename)["CreatedAt"].replace("Z", "+00:00"))

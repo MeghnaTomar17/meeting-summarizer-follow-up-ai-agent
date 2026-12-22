@@ -115,6 +115,8 @@ jobs:
             run_id="$(jq -er '.run_id | tostring | select(test("^[0-9]+$"))' infrastructure/production/reviewed-image-source.json)"
             revision="$(jq -er '.revision | select(test("^[0-9a-f]{40}$"))' infrastructure/production/reviewed-image-source.json)"
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" | jq -e --arg revision "$revision" '.head_sha == $revision and .head_branch == "security/production-remediation" and .event == "push" and .status == "completed" and .path == ".github/workflows/security-differential.yml"' >/dev/null
+            # Stage A must have completed all eleven functional/compatibility gates.
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" | jq -e '[.jobs[] | select(.name != "images")] | length == 11 and all(.conclusion == "success")' >/dev/null
             echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/download-artifact@v4
@@ -155,8 +157,8 @@ jobs:
         with:
           name: reviewable-images
           path: ${{ runner.temp }}/reviewable-images/
-          if-no-files-found: ignore
-          retention-days: 3
+          if-no-files-found: error
+          retention-days: 7
           compression-level: 0
 
   security-variant-evaluation:

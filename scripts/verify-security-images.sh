@@ -16,31 +16,27 @@ echo "Evidence directory $out"
 dc=(docker compose -p converra-security-ci --env-file infrastructure/production/.env.example
     -f docker-compose.production.yml -f infrastructure/production/security-candidates.yml)
 "${dc[@]}" config --quiet
-# A reviewed archive is optional; an approval must never transfer to a rebuild.
+# Stage A builds once. Stage B loads ALL ten exact images, including clean ones.
 services=(gateway-service meeting-service ai-service search-service worker-service nginx postgres redis ollama qdrant)
-images=(converra-gateway:local converra-meeting:local converra-ai:local converra-search:local converra-worker:local converra-frontend:local converra-postgres:security-candidate converra-redis:security-candidate converra-ollama:security-candidate converra-qdrant:security-candidate)
 if [[ -f infrastructure/production/reviewed-image-source.json ]]; then
     [[ "${GITHUB_ACTIONS:-}" == true && -n "${RUNNER_TEMP:-}" ]]
     reviewed=infrastructure/production/reviewed-image-source.json
     revision="$(jq -er '.revision | select(test("^[0-9a-f]{40}$"))' "$reviewed")"
     expected="$(jq -er '.archive_sha256 | select(test("^[0-9a-f]{64}$"))' "$reviewed")"
-    # Only review metadata may change after the archived build.
+    manifest_sha="$(jq -er '.scan_manifest_sha256 | select(test("^[0-9a-f]{64}$"))' "$reviewed")"
+    git merge-base --is-ancestor "$revision" HEAD
     test -z "$(git diff --name-only "$revision" HEAD -- . ':!infrastructure/production/security-policy.json' ':!infrastructure/production/reviewed-image-source.json')"
-    archive="$RUNNER_TEMP/reviewed-images/images.tar.gz"
+    source_dir="$RUNNER_TEMP/reviewed-images"
+    archive="$source_dir/images.tar.gz"
     printf '%s  %s\n' "$expected" "$archive" | sha256sum -c -
-    test "$(cat "$RUNNER_TEMP/reviewed-images/revision.txt")" = "$revision"
+    printf '%s  %s\n' "$manifest_sha" "$source_dir/scans/scan-manifest.json" | sha256sum -c -
+    test "$(cat "$source_dir/revision.txt")" = "$revision"
+    python3 scripts/verify-release-archive.py "$source_dir" "$revision"
+    jq -e --arg binding "release_archive_sha256=$expected" '.exceptions | all(.evidence | contains($binding))' infrastructure/production/security-policy.json >/dev/null
     docker load -i "$archive"
-    mapfile -t approved_images < <(jq -r '.exceptions[].image' infrastructure/production/security-policy.json | sort -u)
-    test "${#approved_images[@]}" -gt 0
-    for image in "${approved_images[@]}"; do
-        exact="$(docker image inspect --format '{{.Id}}' "$image")"
-        jq -e --arg image "$image" --arg exact "$exact" '[.exceptions[] | select(.image == $image)] | length > 0 and all(.image_id == $exact)' infrastructure/production/security-policy.json >/dev/null
-    done
-    build=()
-    for i in "${!services[@]}"; do
-        if ! printf '%s\n' "${approved_images[@]}" | grep -Fxq "${images[$i]}"; then build+=("${services[$i]}"); fi
-    done
-    if ((${#build[@]})); then "${dc[@]}" build --pull --no-cache "${build[@]}"; fi
+    while IFS=$'\t' read -r image exact high critical; do
+        test "$(docker image inspect --format '{{.Id}}' "$image")" = "$exact"
+    done < <(tail -n +2 "$source_dir/scans/counts.tsv")
 else
     "${dc[@]}" build --pull --no-cache "${services[@]}"
 fi
@@ -98,7 +94,46 @@ while IFS= read -r image; do
     printf '%s\t%s\t%s\n' "$image" "$id" "$counts" >> "$out/counts.tsv"
 done < "$out/images.txt"
 cat "$out/counts.tsv"
+# Probe the exact scanned Qdrant image rather than a separately rebuilt variant.
+# No published port, external network, existing storage or production data.
+qimage=converra-qdrant:security-candidate
+qid="$(docker image inspect --format '{{.Id}}' "$qimage")"
+qnet="security-exact-qdrant-$(cat /proc/sys/kernel/random/uuid)"
+docker network create --internal "$qnet" >/dev/null
+qcid="$(docker run -d --network "$qnet" --network-alias qdrant --security-opt no-new-privileges --cap-drop ALL "$qimage")"
+trap 'docker stop "$qcid" >/dev/null || true' EXIT
+asset="$(sed -n 's@^/qdrant/static/\(assets/.*\.js\)$@\1@p' "$out/${qid#sha256:}.runtime-inventory.txt" | sed -n '1p')"
+test -n "$asset"
+docker run --rm -i --network "$qnet" --entrypoint python converra-ai:local - "$asset" <<'PY' | tee "$out/${qid#sha256:}.qdrant-http.txt"
+import sys, time, urllib.request, urllib.error
+base = "http://qdrant:6333"
+for _ in range(60):
+    try:
+        if urllib.request.urlopen(base + "/readyz", timeout=2).status == 200:
+            break
+    except OSError:
+        pass
+    time.sleep(1)
+else:
+    raise SystemExit("Exact Qdrant not ready")
+for path in ("/dashboard/", "/dashboard/" + sys.argv[1], "/" + sys.argv[1], "/dashboard/qdrant-web-ui.spdx.json"):
+    try:
+        urllib.request.urlopen(base + path, timeout=5)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        print(path, exc.code)
+    else:
+        raise SystemExit("Dashboard asset accessible: " + path)
+PY
+docker exec "$qcid" sh -ec 'grep -E "^(CapEff|CapBnd|NoNewPrivs):" /proc/1/status; grep -Eq "^CapEff:[[:space:]]+0+$" /proc/1/status; grep -Eq "^CapBnd:[[:space:]]+0+$" /proc/1/status; grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/1/status; cat /qdrant/entrypoint.sh; test -w /qdrant/storage' > "$out/${qid#sha256:}.qdrant-entrypoint.txt"
+docker stop "$qcid" >/dev/null
+trap - EXIT
 python3 scripts/evaluate-security-policy.py "$out" --seal-revision "$(git rev-parse HEAD)"
+if [[ -f infrastructure/production/reviewed-image-source.json ]]; then
+    # A newly available fix is a new decision even if the CVE identity is unchanged.
+    python3 scripts/verify-release-archive.py "$source_dir" "$revision" "$out"
+fi
 policy_exit=0
 owner_args=()
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
@@ -106,24 +141,29 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
 fi
 python3 scripts/evaluate-security-policy.py "$out" --approvals infrastructure/production/security-policy.json \
     --previous docs/engineering/evidence/security-residual-observations-0acc381.csv "${owner_args[@]}" || policy_exit=$?
-# Archive residual-bearing images (shared layers deduplicated) only in isolated CI.
-# They contain no runtime model data, credentials, or volumes. A later explicitly
-# approved review can load the exact content-addressed images and rescan them.
+# Preserve the complete scanned release set, not just residual-bearing images.
+# One docker save deduplicates shared layers, including the five backends.
 if [[ "${GITHUB_ACTIONS:-}" == true && ! -f infrastructure/production/reviewed-image-source.json ]]; then
-    mapfile -t residual_images < <(awk -F '\t' 'NR>1 && ($3>0 || $4>0) {print $1}' "$out/counts.tsv")
-    if ((${#residual_images[@]})); then
-        archive_dir="$RUNNER_TEMP/reviewable-images"
-        mkdir "$archive_dir"
-        printf '%s\n' "$(git rev-parse HEAD)" > "$archive_dir/revision.txt"
-        docker save "${residual_images[@]}" | gzip -1 > "$archive_dir/images.tar.gz"
-        # Bound artifact storage; do not publish a large unexpected bundle.
-        if [[ "$(stat -c%s "$archive_dir/images.tar.gz")" -gt 1073741824 ]]; then
-            # Only this freshly created CI artifact; never any application volume.
-            rm -f "$archive_dir/images.tar.gz"
-            echo 'Reviewable image archive exceeds the 1 GiB storage limit' >&2
-            exit 1
-        fi
-        (cd "$archive_dir" && sha256sum images.tar.gz > images.sha256)
-    fi
+    archive_dir="$RUNNER_TEMP/reviewable-images-incomplete"
+    mkdir "$archive_dir"
+    printf '%s\n' "$(git rev-parse HEAD)" > "$archive_dir/revision.txt"
+    cp -a "$out" "$archive_dir/scans"
+    mapfile -t release_images < "$out/images.txt"
+    # Bound compressed storage to 8 GiB; actual size and integrity are required.
+    # Streaming avoids an additional uncompressed tar on the runner.
+    limit=8589934592
+    docker save "${release_images[@]}" | gzip -1 | head -c "$((limit+1))" > "$archive_dir/images.tar.gz" || {
+        echo 'Complete image archive creation failed or exceeded storage limit' >&2; exit 1;
+    }
+    size="$(stat -c%s "$archive_dir/images.tar.gz")"
+    echo "Complete ten-image compressed archive: $size bytes; limit $limit bytes"
+    test "$size" -le "$limit"
+    (cd "$archive_dir" && sha256sum images.tar.gz scans/scan-manifest.json > images.sha256)
+    python3 scripts/verify-release-archive.py "$archive_dir" "$(git rev-parse HEAD)"
+    mv "$archive_dir" "$RUNNER_TEMP/reviewable-images"
+    archive_dir="$RUNNER_TEMP/reviewable-images"
+    archive_hash="$(sha256sum "$archive_dir/images.tar.gz" | cut -d' ' -f1)"
+    python3 scripts/prepare-security-owner-review.py "$archive_dir/scans" docs/engineering/evidence/security-residual-observations-5a6503d.csv "$out/owner-review" "$archive_hash"
+    cp -a "$out/owner-review" "$archive_dir/owner-review"
 fi
 exit "$policy_exit"

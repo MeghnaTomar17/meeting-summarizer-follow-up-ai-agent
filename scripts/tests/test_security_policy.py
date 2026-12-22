@@ -3,6 +3,9 @@ import hashlib
 import importlib.util
 import json
 import tempfile
+import io
+import tarfile
+import shutil
 import unittest
 from datetime import date
 from pathlib import Path
@@ -124,6 +127,57 @@ class PolicyTests(unittest.TestCase):
     def test_stale_scan_fails(self):
         with self.assertRaisesRegex(ValueError, "stale"):
             policy.evaluate(self.root, self.approvals, None, date(2027, 1, 1))
+
+    def test_runtime_evidence_sealed(self):
+        evidence = self.root / "fixture.runtime-inventory.txt"
+        evidence.write_text("original")
+        policy.seal(self.root, "a" * 40)
+        evidence.write_text("modified")
+        with self.assertRaisesRegex(ValueError, "integrity"):
+            self.run_policy()
+
+    def test_release_archive_requires_all_exact_images(self):
+        spec = importlib.util.spec_from_file_location("archive", Path(__file__).parents[1] / "verify-release-archive.py")
+        archive = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(archive)
+        release = self.root / "release"
+        scans = release / "scans"
+        scans.mkdir(parents=True)
+        for name in ("images.txt", "counts.tsv", "trivy-version.txt", "scan-manifest.json"):
+            shutil.copy(self.root / name, scans / name)
+        for name in self.root.glob("*.json"):
+            shutil.copy(name, scans / name.name)
+        (release / "revision.txt").write_text("a" * 40)
+        def write_archive(omit_last=False, tamper=False):
+            with tarfile.open(release / "images.tar.gz", "w:gz") as tar:
+                manifest = []
+                def add(name, data):
+                    info = tarfile.TarInfo(name); info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+                images = sorted(policy.IMAGES)
+                for i, image in enumerate(images):
+                    if omit_last and i == len(images) - 1:
+                        continue
+                    digest = hashlib.sha256(image.encode()).hexdigest()
+                    config = "blobs/sha256/" + digest
+                    add(config, b"tampered" if tamper and i == 0 else image.encode())
+                    manifest.append({"Config":config, "RepoTags":[image], "Layers":[]})
+                add("manifest.json", json.dumps(manifest).encode())
+        write_archive()
+        archive.verify(release, "a" * 40)
+        archive.verify(release, "a" * 40, self.root)
+        changed = json.loads(self.report_path.read_text())
+        changed["Results"][0]["Vulnerabilities"][0]["FixedVersion"] = "1.2.4"
+        self.report_path.write_text(json.dumps(changed))
+        policy.seal(self.root, "a" * 40)
+        with self.assertRaisesRegex(ValueError, "fix availability changed"):
+            archive.verify(release, "a" * 40, self.root)
+        write_archive(omit_last=True)
+        with self.assertRaisesRegex(ValueError, "exactly the ten"):
+            archive.verify(release, "a" * 40)
+        write_archive(tamper=True)
+        with self.assertRaisesRegex(ValueError, "config digest"):
+            archive.verify(release, "a" * 40)
 
     def test_duplicate_approval_fails(self):
         self.approval()

@@ -86,13 +86,19 @@ case "$variant" in
             # Stripped binaries may not expose symbols. Record that limitation.
             go tool nm "$gosu_bin" > "$out/gosu-symbols.txt" 2>&1 || true
         fi
-        # Authenticated TCP and restart persistence on this disposable container only.
-        docker exec -e PGPASSWORD=ci-disposable-only "$cid" psql -h 127.0.0.1 -U ci -d converra_disposable_test -v ON_ERROR_STOP=1 -c 'CREATE TABLE ci_restart_probe (id integer PRIMARY KEY); INSERT INTO ci_restart_probe VALUES (37);'
-        if docker exec -e PGPASSWORD=incorrect "$cid" psql -h 127.0.0.1 -U ci -d converra_disposable_test -c 'SELECT 1'; then exit 1; fi
+        # Use a separate container: the official image trusts loopback by default.
+        # Exercise the same network-authentication boundary as application clients.
+        pg_ok=(docker run --rm --network variant-isolated -e PGPASSWORD=ci-disposable-only --entrypoint psql "$image" -h disposable-pg -U ci -d converra_disposable_test -v ON_ERROR_STOP=1)
+        "${pg_ok[@]}" -c 'CREATE TABLE ci_restart_probe (id integer PRIMARY KEY); INSERT INTO ci_restart_probe VALUES (37);'
+        if bad_auth="$(docker run --rm --network variant-isolated -e PGPASSWORD=incorrect --entrypoint psql "$image" -h disposable-pg -U ci -d converra_disposable_test -v ON_ERROR_STOP=1 -c 'SELECT 1' 2>&1)"; then
+            echo 'Wrong password accepted over the application network' >&2; exit 1
+        fi
+        printf '%s\n' "$bad_auth" | tee "$out/postgres-auth-rejection.txt"
+        grep -Fq 'password authentication failed' "$out/postgres-auth-rejection.txt"
         docker restart "$cid" >/dev/null
         for i in {1..60}; do docker exec "$cid" pg_isready -h 127.0.0.1 -U ci && break; sleep 1; done
-        docker exec -e PGPASSWORD=ci-disposable-only "$cid" psql -h 127.0.0.1 -U ci -d converra_disposable_test -Atc 'SELECT id FROM ci_restart_probe' | grep -qx 37
-        docker exec -e PGPASSWORD=ci-disposable-only "$cid" psql -h 127.0.0.1 -U ci -d converra_disposable_test -v ON_ERROR_STOP=1 -c 'DROP TABLE ci_restart_probe;'
+        "${pg_ok[@]}" -Atc 'SELECT id FROM ci_restart_probe' | grep -qx 37
+        "${pg_ok[@]}" -c 'DROP TABLE ci_restart_probe;'
         printf 'authenticated restart persistence passed\n' > "$out/postgres-restart.txt"
         testurl=postgresql+asyncpg://ci:ci-disposable-only@disposable-pg:5432/converra_disposable_test
         "${test_runner[@]}" -e DATABASE_URL="$testurl" variant-python python -m alembic upgrade head
