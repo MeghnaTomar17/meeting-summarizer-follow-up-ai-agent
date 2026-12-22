@@ -70,13 +70,19 @@ case "$variant" in
         docker exec "$cid" postgres --version | tee "$out/version.txt"
         grep -Eq "PostgreSQL\) 16\.16([[:space:]]|$)" "$out/version.txt"
         docker top "$cid" > "$out/processes.txt"
-        docker exec "$cid" sh -ec 'if command -v dpkg-query >/dev/null; then dpkg-query -W; else apk info -vv; fi' > "$out/packages.txt"
+        docker exec "$cid" sh -ec 'if command -v dpkg-query >/dev/null; then dpkg-query -W; else apk --no-network info -vv; fi' > "$out/packages.txt"
         docker exec "$cid" sh -ec 'ldd "$(command -v postgres)"' > "$out/postgres-linked.txt" 2>&1
+        if [[ "$variant" == postgres-alpine ]]; then docker exec "$cid" sh -ec 'command -v gosu >/dev/null'; fi
         if docker exec "$cid" sh -c 'command -v gosu >/dev/null'; then
             gosu_bin="$RUNNER_TEMP/gosu.bin"
             docker cp "$cid:/usr/local/bin/gosu" "$gosu_bin"
             sha256sum "$gosu_bin" > "$out/gosu.sha256"
             go version -m "$gosu_bin" > "$out/gosu-build.txt"
+            if [[ "$variant" == postgres-alpine ]]; then
+                grep -Eq ': go1\.26\.12$' "$out/gosu-build.txt"
+                grep -Fq 'vcs.revision=29b939aa5bd4dc588af765b8248f6e39150d2565' "$out/gosu-build.txt"
+                docker exec "$cid" sh -ec 'test "$(id -u postgres)" = "$(gosu postgres id -u)"; test "$(id -g postgres)" = "$(gosu postgres id -g)"'
+            fi
             # Stripped binaries may not expose symbols. Record that limitation.
             go tool nm "$gosu_bin" > "$out/gosu-symbols.txt" 2>&1 || true
         fi
@@ -99,7 +105,7 @@ case "$variant" in
         docker exec "$cid" redis-server --version | tee "$out/version.txt"
         grep -Eq "v=7\.2\.17([[:space:]]|$)" "$out/version.txt"
         docker top "$cid" > "$out/processes.txt"
-        docker exec "$cid" sh -ec 'if command -v dpkg-query >/dev/null; then dpkg-query -W; else apk info -vv; fi' > "$out/packages.txt"
+        docker exec "$cid" sh -ec 'if command -v dpkg-query >/dev/null; then dpkg-query -W; else apk --no-network info -vv; fi' > "$out/packages.txt"
         docker exec "$cid" sh -ec 'ldd "$(command -v redis-server)"' > "$out/redis-linked.txt" 2>&1
         "${test_runner[@]}" -e CELERY_BROKER_URL=redis://127.0.0.1:1/1 -e RUN_REDIS_CELERY_INTEGRATION=1 -e REDIS_CELERY_INTEGRATION_URL=redis://:ci-disposable-only@disposable-redis:6379/9 -e REDIS_CELERY_INTEGRATION_EXPECTED_HOST=disposable-redis -e REDIS_CELERY_INTEGRATION_EXPECTED_PORT=6379 -e REDIS_CELERY_INTEGRATION_EXPECTED_DATABASE=9 variant-python python -m pytest -q backend/tests/test_phase9_3_redis_celery.py --junitxml=/evidence/redis.xml
         docker exec -e REDISCLI_AUTH=ci-disposable-only "$cid" redis-cli set ci-persistence-check synthetic

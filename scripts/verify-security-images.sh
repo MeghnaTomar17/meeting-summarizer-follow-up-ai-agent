@@ -37,7 +37,19 @@ while IFS= read -r image; do
             for cmd in mount nsenter systemd-homed krb5kdc kadmind infocmp dpkg-source sqlite3 node npm curl; do
                 command -v "$cmd" || true
             done
-            if command -v dpkg-query >/dev/null; then dpkg-query -W; else apk info -vv; fi
+            if command -v dpkg-query >/dev/null; then
+                dpkg-query -W
+                for pkg in libsqlite3-0 libacl1; do
+                    if dpkg-query -W "$pkg" >/dev/null 2>&1; then
+                        apt-cache rdepends --installed "$pkg"
+                    fi
+                done
+                if command -v python >/dev/null; then
+                    python -c "import sqlite3, _sqlite3; print(sqlite3.sqlite_version, _sqlite3.__file__)"
+                    ldd "$(python -c "import _sqlite3; print(_sqlite3.__file__)")"
+                fi
+                if test -x /qdrant/qdrant; then ldd /qdrant/qdrant; fi
+            else apk --no-network info -vv; fi
         ' > "$out/${id#sha256:}.runtime-inventory.txt"
     fi
     counts="$(jq -r '[.Results[].Vulnerabilities[]?.Severity] | [(map(select(.=="HIGH"))|length), (map(select(.=="CRITICAL"))|length)] | @tsv' "$report")"
