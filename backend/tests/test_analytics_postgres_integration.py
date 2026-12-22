@@ -225,6 +225,7 @@ class AnalyticsPostgresIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
                     description="Synthetic analytics fixture; not an AI-generated result.",
                     scheduled_at=monday + timedelta(days=week_offsets[index]),
                     participants=["Alex Morgan", "Sam Rivera"],
+                    timezone_name="Asia/Kolkata",
                     status=MeetingStatus.PENDING,
                 )
                 for index in range(8)
@@ -330,6 +331,13 @@ class AnalyticsPostgresIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
                     for index in range(8)
                 ]
             )
+            # Populate all categories for the second owner so both sides of
+            # the isolation check exercise real, nonempty projections.
+            session.add_all([
+                Task(meeting_id=self.meeting_ids[8], title="Private open action", status=TaskStatus.OPEN),
+                Task(meeting_id=self.meeting_ids[8], title="Private completed action", status=TaskStatus.DONE),
+                Decision(meeting_id=self.meeting_ids[8], statement="Private decision", participants=["Other owner"]),
+            ])
             current_revision_id = uuid.uuid4()
             session.add(Transcript(
                 id=current_revision_id, meeting_id=self.meeting_ids[0], revision_number=2,
@@ -345,6 +353,41 @@ class AnalyticsPostgresIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
             empty_response = await service.trends(uuid.uuid4(), weeks=8)
             overview = await service.overview(self.owner_id, weeks=8)
             upcoming = await service.upcoming_followups(self.owner_id)
+            # Exercise the actual SQL projections through Pydantic, not fabricated tuples.
+            categories = {"meetings": 8, "open_tasks": 8, "completed_tasks": 4, "decisions": 4}
+            for category, expected_total in categories.items():
+                first = await service.overview_records(self.owner_id, category=category, page=1, page_size=3)
+                second = await service.overview_records(self.owner_id, category=category, page=2, page_size=3)
+                self.assertEqual(first.pagination.total, expected_total)
+                self.assertEqual(second.pagination.total, expected_total)
+                self.assertEqual(first.pagination.total_pages, (expected_total + 2) // 3)
+                self.assertEqual(len(first.items), 3)
+                self.assertEqual(len(second.items), min(3, expected_total - 3))
+                self.assertTrue({r.id for r in first.items}.isdisjoint(r.id for r in second.items))
+                for record in first.items + second.items:
+                    self.assertIn(record.meeting_id, self.meeting_ids[:8])
+                    self.assertIsNotNone(record.created_at)
+                    self.assertIsNotNone(record.scheduled_at)
+                    self.assertEqual(record.meeting_timezone, "Asia/Kolkata")
+                    self.assertIsNone(record.assignee_participant_name)
+                    if category == "meetings":
+                        index = self.meeting_ids.index(record.id)
+                        self.assertEqual(record.title, titles[index])
+                        self.assertEqual(record.scheduled_at, monday + timedelta(days=week_offsets[index]))
+                        self.assertEqual(record.participants, [])
+                    elif category == "decisions":
+                        self.assertEqual(record.participants, ["Alex Morgan", "Sam Rivera"])
+                        self.assertEqual(record.context, "Synthetic test record; not AI-generated.")
+                    else:
+                        self.assertIsNotNone(record.due_at)
+                        self.assertIn(record.status, ("open", "in_progress") if category == "open_tasks" else ("done",))
+                foreign = await service.overview_records(self.other_owner_id, category=category, page=1, page_size=3)
+                self.assertEqual(foreign.pagination.total, 1)
+                self.assertEqual([r.meeting_id for r in foreign.items], [self.meeting_ids[8]])
+                model = Meeting if category == "meetings" else Decision if category == "decisions" else Task
+                persisted = dict((await session.execute(select(model.id, model.created_at).where(
+                    model.id.in_([r.id for r in first.items + second.items])))).all())
+                self.assertEqual({r.id: r.created_at for r in first.items + second.items}, persisted)
             speakers = await service.speaker_participation(self.owner_id)
             task_completion = await service.task_completion_trends(self.owner_id)
             blockers = await service.recurring_blockers(self.owner_id)
