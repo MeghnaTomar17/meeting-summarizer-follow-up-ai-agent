@@ -37,7 +37,13 @@ if [[ -f infrastructure/production/reviewed-image-source.json ]]; then
     while IFS=$'\t' read -r image exact high critical; do
         test "$(docker image inspect --format '{{.Id}}' "$image")" = "$exact"
     done < <(tail -n +2 "$source_dir/scans/counts.tsv")
+elif [[ "${1:-}" == --preloaded-analytics-hotfix ]]; then
+    # Dedicated hotfix preparation, not an approval path. The ordinary raw scan,
+    # exact archive, owner-review and fail-closed policy gates below still run.
+    [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REF:-}" == refs/heads/fix/analytics-overview-record-mapping ]]
+    python3 scripts/verify-analytics-hotfix.py check-loaded "$RUNNER_TEMP/analytics-hotfix" "$(git rev-parse HEAD)"
 else
+    test "$#" -eq 0
     "${dc[@]}" build --pull --no-cache "${services[@]}"
 fi
 "${dc[@]}" config --images | sort -u > "$out/images.txt"
