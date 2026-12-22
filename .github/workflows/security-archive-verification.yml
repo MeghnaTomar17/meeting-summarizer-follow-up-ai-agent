@@ -1,0 +1,152 @@
+name: Immutable Stage A archive verification
+on:
+  push:
+    branches: [security/archive-verification-51032301394]
+permissions:
+  contents: read
+  actions: read
+  issues: read
+  pull-requests: read
+env:
+  TRIVY_DISABLE_TELEMETRY: "true"
+  DO_NOT_TRACK: "1"
+  OTEL_SDK_DISABLED: "true"
+  HF_HUB_DISABLE_TELEMETRY: "1"
+  STAGE_A_RUN: "51032301394"
+  STAGE_A_REVISION: "50812ddb287497088eff75e0e29b60c37dc21497"
+  ARCHIVE_ARTIFACT_ID: "17536750882"
+  ARCHIVE_ZIP_SHA: "b68d0ef29338fc13ded495acc8f77519f794415d520e5cdc37487796f8009e32"
+  IMAGE_ARCHIVE_SHA: "fa637e2a9f17273eea2ceba999cd05fe0a3b9158944fc52b31538a1cb0483e99"
+  SCAN_MANIFEST_SHA: "b5776f7a2894a355fc778addffbee79c82193ee33cf778b0d8a0641112c8e42a"
+  REVIEW_CSV_SHA: "b8d56eb99ea058ec8b115c9ad222578561b40c6d5ad3b0da1f7f1d88f201ae07"
+  REVIEW_JSON_SHA: "426e746ccc5eda85a46bb99907c3dfb25a7dfaac2fab6e6a7de0ba2a7569977b"
+jobs:
+  verify-immutable-release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: verification-request
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.STAGE_A_REVISION }}
+          path: stage-a
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Authenticate Stage A provenance and eleven passing gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STAGE_A_RUN" | jq -e --arg revision "$STAGE_A_REVISION" '.head_sha == $revision and .head_branch == "security/production-remediation" and .event == "push" and .status == "completed" and .path == ".github/workflows/security-differential.yml"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STAGE_A_RUN/jobs?per_page=100" | jq -e '[.jobs[] | select(.name != "images")] | length == 11 and all(.conclusion == "success")'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARCHIVE_ARTIFACT_ID" | jq -e --arg digest "sha256:$ARCHIVE_ZIP_SHA" --arg run "$STAGE_A_RUN" --arg revision "$STAGE_A_REVISION" '.name == "reviewable-images" and .expired == false and .digest == $digest and (.workflow_run.id | tostring) == $run and .workflow_run.head_sha == $revision and .size_in_bytes == 4029450706'
+      - name: Download the original ZIP and verify published and inner hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/stage-a-artifact.zip"
+          curl --fail --silent --show-error --location --retry 3 --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARCHIVE_ARTIFACT_ID/zip" --output "$zip"
+          printf '%s  %s\n' "$ARCHIVE_ZIP_SHA" "$zip" | sha256sum --check -
+          python3 -m zipfile -e "$zip" "$RUNNER_TEMP/reviewed-images"
+          rm "$zip" # only the independently verified, disposable runner download
+          cd "$RUNNER_TEMP/reviewed-images"
+          printf '%s  %s\n' "$IMAGE_ARCHIVE_SHA" images.tar.gz "$SCAN_MANIFEST_SHA" scans/scan-manifest.json "$REVIEW_CSV_SHA" owner-review/owner-review.csv "$REVIEW_JSON_SHA" owner-review/owner-review.json | sha256sum --check -
+          sha256sum --check images.sha256
+      - name: Verify all ten images and sealed reports, and independently calculate approval digest
+        working-directory: stage-a
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$STAGE_A_REVISION"
+          root="$RUNNER_TEMP/reviewed-images"
+          out="$RUNNER_TEMP/verified-owner-review"
+          mkdir "$out"
+          cp "$root/owner-review/owner-review.csv" "$root/owner-review/owner-review.json" "$root/scans/counts.tsv" "$root/scans/scan-manifest.json" "$root/images.sha256" "$out/"
+          python3 scripts/verify-release-archive.py "$root" "$STAGE_A_REVISION" | tee "$out/archive-verification.txt"
+          approval_date="$(date -u +%F)"
+          if [[ -f ../verification-request/.github/stage-b-51032301394.json ]]; then
+            approval_date="$(jq -er '.approval_date | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))' ../verification-request/.github/stage-b-51032301394.json)"
+          fi
+          python3 scripts/prepare-security-approval.py "$root" "$STAGE_A_RUN" "$approval_date" | tee "$out/approval-statement.txt"
+          python3 - "$root" "$out" "$approval_date" <<'PY'
+          from datetime import date, timedelta
+          from pathlib import Path
+          import hashlib, json, sys
+          root, out, utc = Path(sys.argv[1]), Path(sys.argv[2]), date.fromisoformat(sys.argv[3])
+          entries = json.loads((root/'owner-review/owner-review.json').read_text())['exceptions']
+          assert len(entries) == 402 and all(e['status'] == 'PROPOSED' and not e['approved_by'] and not e['approval_ref'] for e in entries)
+          key = ('image','image_id','target','package_type','cve','package','installed','severity')
+          for e in entries:
+              e.update(status='APPROVED', approved_by='MeghnaTomar17', approved_on=str(utc), expires_on=str(utc+timedelta(days=30)))
+              del e['approval_ref']
+          ordered = sorted(entries, key=lambda e: tuple(e[k] for k in key))
+          digest = hashlib.sha256(json.dumps(ordered, sort_keys=True, separators=(',',':'), ensure_ascii=False).encode()).hexdigest()
+          statement = 'Converra security exception approval sha256:' + digest
+          assert statement in (out/'approval-statement.txt').read_text().splitlines()
+          print('Independent canonical approval digest matches:', digest)
+          (out/'independent-digest.txt').write_text(statement+'\n')
+          PY
+          printf 'Stage A run %s, revision %s, original ZIP sha256 %s\n' "$STAGE_A_RUN" "$STAGE_A_REVISION" "$ARCHIVE_ZIP_SHA" >> "$out/archive-verification.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-owner-review
+          path: ${{ runner.temp }}/verified-owner-review/
+          if-no-files-found: error
+      - name: Authenticate explicit owner approval (Stage B only)
+        id: approval
+        working-directory: stage-a
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          request=../verification-request/.github/stage-b-51032301394.json
+          if [[ ! -f "$request" ]]; then echo 'Awaiting explicit owner approval; no image load or scan performed.'; exit 0; fi
+          approval_date="$(jq -er '.approval_date' "$request")"
+          comment="$(jq -er '.owner_comment' "$request")"
+          python3 scripts/prepare-security-approval.py "$RUNNER_TEMP/reviewed-images" "$STAGE_A_RUN" "$approval_date" --owner-comment "$comment"
+          python3 - <<'PY'
+          import importlib.util, pathlib, tempfile
+          spec = importlib.util.spec_from_file_location('policy', 'scripts/evaluate-security-policy.py')
+          p = importlib.util.module_from_spec(spec); spec.loader.exec_module(p)
+          approvals = pathlib.Path('infrastructure/production/security-policy.json')
+          with tempfile.TemporaryDirectory() as d:
+              proof = pathlib.Path(d)/'proof.json'
+              p.fetch_owner_proofs(approvals, proof)
+              p.verify_owner_proofs(p.read_json(approvals)['exceptions'], p.read_json(proof))
+          print('Authenticated explicit owner approval verified.')
+          PY
+          echo 'approved=true' >> "$GITHUB_OUTPUT"
+      - name: Verify and install Trivy
+        if: steps.approval.outputs.approved == 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          base=https://github.com/aquasecurity/trivy/releases/download/v0.77.0
+          file=trivy_0.77.0_Linux-64bit.tar.gz
+          curl -fsSLO "$base/$file"
+          curl -fsSLO "$base/trivy_0.77.0_checksums.txt"
+          grep -F "  $file" trivy_0.77.0_checksums.txt | sha256sum --check -
+          tar xzf "$file" trivy
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Stage B - rescan the exact ten archived images, never rebuild
+        if: steps.approval.outputs.approved == 'true'
+        working-directory: stage-a
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -f infrastructure/production/reviewed-image-source.json
+          test -f infrastructure/production/security-policy.json
+          bash scripts/verify-security-images.sh
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.approval.outputs.approved == 'true'
+        with:
+          name: stage-b-security-evidence
+          path: |
+            ${{ runner.temp }}/security-reports/
+            stage-a/infrastructure/production/security-policy.json
+            stage-a/infrastructure/production/reviewed-image-source.json
+          if-no-files-found: error
