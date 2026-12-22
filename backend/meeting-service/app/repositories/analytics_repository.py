@@ -47,34 +47,39 @@ class AnalyticsRepository:
             .where(TranscriptIndexJobRecord.meeting_id == Meeting.id, TranscriptIndexJobRecord.owner_id == owner_id)
             .order_by(TranscriptIndexJobRecord.created_at.desc(), TranscriptIndexJobRecord.job_id.desc()).limit(1).scalar_subquery())
         base = Meeting.created_by == owner_id, Meeting.deleted_at.is_(None)
+        # Label every projected field with its API name. Category-specific
+        # omissions use OverviewRecord defaults rather than positional NULL padding.
+        common = (
+            Meeting.id.label("meeting_id"), Meeting.title.label("meeting_title"),
+            Meeting.scheduled_at.label("scheduled_at"),
+            latest_processing.label("processing_status"), latest_index.label("indexing_status"),
+            Meeting.timezone_name.label("meeting_timezone"),
+        )
         if category == "meetings":
-            filters = base
-            fields = (Meeting.id, Meeting.id, Meeting.title, Meeting.title, Meeting.description,
-                      Meeting.scheduled_at, latest_processing, latest_index, Meeting.status,
-                      literal(None), literal(None), literal(None), literal(None), literal(None),
-                      literal(None), literal(None), literal(None), Meeting.created_at,
-                      literal(None), Meeting.timezone_name)
-            statement = select(*fields).where(*filters).order_by(Meeting.scheduled_at.desc().nullslast(), Meeting.created_at.desc(), Meeting.id.desc())
+            statement = (select(Meeting.id.label("id"), *common,
+                Meeting.title.label("title"), Meeting.description.label("description"),
+                Meeting.status.label("status"), Meeting.created_at.label("created_at"))
+                .where(*base).order_by(Meeting.scheduled_at.desc().nullslast(), Meeting.created_at.desc(), Meeting.id.desc()))
         elif category in ("open_tasks", "completed_tasks"):
             statuses = (TaskStatus.OPEN, TaskStatus.IN_PROGRESS) if category == "open_tasks" else (TaskStatus.DONE,)
             completed_at = (select(func.max(TaskCompletionEvent.completed_at))
                 .where(TaskCompletionEvent.task_id == Task.id).scalar_subquery())
-            statement = (select(Task.id, Meeting.id, Meeting.title, Task.title, Task.description,
-                Meeting.scheduled_at, latest_processing, latest_index, Task.status, Task.assignee_id,
-                User.email, Task.suggested_assignee_name, Task.due_at, completed_at,
-                literal(None), literal(None), Task.created_at, MeetingParticipant.display_name,
-                Meeting.timezone_name)
+            statement = (select(Task.id.label("id"), *common,
+                Task.title.label("title"), Task.description.label("description"), Task.status.label("status"),
+                Task.assignee_id.label("assignee_id"), User.email.label("assignee_email"),
+                Task.suggested_assignee_name.label("suggested_assignee_name"),
+                Task.due_at.label("due_at"), completed_at.label("completed_at"),
+                Task.created_at.label("created_at"), MeetingParticipant.display_name.label("assignee_participant_name"))
                 .join(Meeting, Meeting.id == Task.meeting_id).outerjoin(User, User.id == Task.assignee_id)
                 .outerjoin(MeetingParticipant, (MeetingParticipant.id == Task.assignee_participant_id)
                            & (MeetingParticipant.meeting_id == Task.meeting_id))
                 .where(*base, Task.status.in_(statuses)))
             statement = statement.order_by(Task.created_at.desc(), Task.id.desc())
         elif category == "decisions":
-            statement = (select(Decision.id, Meeting.id, Meeting.title, Decision.statement,
-                Decision.context, Meeting.scheduled_at, latest_processing, latest_index,
-                literal(None), literal(None), literal(None), literal(None), literal(None), literal(None),
-                Decision.context, Decision.participants, Decision.created_at, literal(None),
-                Meeting.timezone_name)
+            statement = (select(Decision.id.label("id"), *common,
+                Decision.statement.label("title"), Decision.context.label("description"),
+                Decision.context.label("context"), Decision.participants.label("participants"),
+                Decision.created_at.label("created_at"))
                 .join(Meeting, Meeting.id == Decision.meeting_id).where(*base)
                 .order_by(Decision.created_at.desc(), Decision.id.desc()))
         else:
@@ -83,7 +88,7 @@ class AnalyticsRepository:
         count_source = statement.order_by(None).subquery()
         total = await self._scalar(select(func.count()).select_from(count_source))
         result = await self._session.execute(statement.offset(offset).limit(limit))
-        return list(result.all()), total
+        return list(result.mappings().all()), total
 
     async def get_attention_followups(self, owner_id: UUID, *, offset: int, limit: int, exclude_ids: list[UUID] | None = None):
         """Return drafts, uncertain attempts, and definitive failures only."""

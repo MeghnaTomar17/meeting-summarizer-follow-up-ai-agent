@@ -38,6 +38,9 @@ class _Result:
     def all(self):
         return self._rows
 
+    def mappings(self):
+        return SimpleNamespace(all=lambda: self._rows)
+
     def scalars(self):
         return SimpleNamespace(all=lambda: self._rows)
 
@@ -151,9 +154,10 @@ class AnalyticsServiceTests(unittest.TestCase):
         owner_id = uuid.uuid4()
         meeting_id, task_id = uuid.uuid4(), uuid.uuid4()
         completed_at = datetime(2026, 11, 2, 12, tzinfo=timezone.utc)
-        row = (task_id, meeting_id, "Cedar", "Close launch review", "Context", None,
-               "completed", "completed", "done", None, None, "Nora", None,
-               completed_at, None, [], completed_at)
+        row = dict(id=task_id, meeting_id=meeting_id, meeting_title="Cedar",
+                   title="Close launch review", description="Context", processing_status="completed",
+                   indexing_status="completed", status="done", suggested_assignee_name="Nora",
+                   completed_at=completed_at, created_at=completed_at, participants=[])
         repository = SimpleNamespace(get_overview_records=AsyncMock(return_value=([row], 1)))
         result = asyncio.run(service_type(repository).overview_records(
             owner_id, category="completed_tasks", page=1, page_size=10))
@@ -168,18 +172,17 @@ class AnalyticsServiceTests(unittest.TestCase):
         service_type = importlib.import_module("app.services.analytics_service").AnalyticsService
         owner_id, meeting_id = uuid.uuid4(), uuid.uuid4()
         now = datetime(2026, 11, 2, 12, tzinfo=timezone.utc)
-        for category in ("meetings", "open_tasks", "completed_tasks"):
+        for category in ("meetings", "open_tasks", "completed_tasks", "decisions"):
             for participants in (None, ["Nora"]):
                 with self.subTest(category=category, participants=participants):
                     record_id = meeting_id if category == "meetings" else uuid.uuid4()
                     status = "ready" if category == "meetings" else ("done" if category == "completed_tasks" else "open")
-                    if category == "meetings":
-                        row = (record_id, meeting_id, "Cedar", "Cedar", None, now, "completed", "completed",
-                               status, None, None, None, None, None, None, participants, now)
-                    else:
-                        row = (record_id, meeting_id, "Cedar", "Review launch", "Context", now,
-                               "completed", "completed", status, None, None, "Nora", None,
-                               now if category == "completed_tasks" else None, None, participants, now)
+                    row = dict(id=record_id, meeting_id=meeting_id, meeting_title="Cedar",
+                               title="Cedar" if category == "meetings" else "Review launch",
+                               scheduled_at=now, processing_status="completed", indexing_status="completed",
+                               status=status, participants=participants, created_at=now,
+                               suggested_assignee_name=None if category == "meetings" else "Nora",
+                               completed_at=now if category == "completed_tasks" else None)
                     repository = SimpleNamespace(get_overview_records=AsyncMock(return_value=([row], 9)))
                     result = asyncio.run(service_type(repository).overview_records(
                         owner_id, category=category, page=2, page_size=7))
@@ -242,8 +245,8 @@ class AnalyticsServiceTests(unittest.TestCase):
         from shared.database.models.task import TaskStatus as ORMTaskStatus
 
         owner_id = uuid.uuid4()
-        row = (uuid.uuid4(), uuid.uuid4(), "Cedar", "Done", None, None, "completed", "completed",
-               ORMTaskStatus.DONE, None, None, None, None, datetime.now(timezone.utc), None, [], None)
+        row = dict(id=uuid.uuid4(), meeting_id=uuid.uuid4(), meeting_title="Cedar", title="Done",
+                   status=ORMTaskStatus.DONE, completed_at=datetime.now(timezone.utc))
         session = SimpleNamespace(execute=AsyncMock(side_effect=[_Result(scalar=1), _Result(rows=[row])]))
         records, total = asyncio.run(AnalyticsRepository(session).get_overview_records(
             owner_id, category="completed_tasks", offset=10, limit=10))
@@ -269,15 +272,9 @@ class AnalyticsServiceTests(unittest.TestCase):
         owner_id = uuid.uuid4()
         now = datetime.now(timezone.utc)
         rows_by_category = {
-            "meetings": [(uuid.uuid4(), uuid.uuid4(), "Cedar", "Cedar", None, now,
-                          "completed", "completed", "ready", None, None, None, None,
-                          None, None, [], now)],
-            "open_tasks": [(uuid.uuid4(), uuid.uuid4(), "Cedar", "Open", None, now,
-                            "completed", "completed", ORMTaskStatus.OPEN, None, None, None,
-                            None, None, None, [], now)],
-            "completed_tasks": [(uuid.uuid4(), uuid.uuid4(), "Cedar", "Done", None, now,
-                                 "completed", "completed", ORMTaskStatus.DONE, None, None, None,
-                                 None, now, None, [], now)],
+            category: [dict(id=uuid.uuid4(), meeting_id=uuid.uuid4(), meeting_title="Cedar",
+                            title=category, created_at=now)]
+            for category in ("meetings", "open_tasks", "completed_tasks", "decisions")
         }
         for category, rows in rows_by_category.items():
             with self.subTest(category=category):
@@ -290,6 +287,17 @@ class AnalyticsServiceTests(unittest.TestCase):
                     self.assertIn("meetings.deleted_at IS NULL", statement.string)
                 self.assertIn("LIMIT", data_sql.string)
                 self.assertIn("OFFSET", data_sql.string)
+                labels = list(session.execute.await_args_list[1].args[0].selected_columns.keys())
+                self.assertEqual(len(labels), len(set(labels)))
+                self.assertTrue({"id", "meeting_id", "meeting_title", "title", "created_at", "meeting_timezone"}.issubset(labels))
+                table = "meetings" if category == "meetings" else "decisions" if category == "decisions" else "tasks"
+                self.assertIn(f"{table}.created_at AS created_at", data_sql.string)
+                self.assertIn("meetings.timezone_name AS meeting_timezone", data_sql.string)
+                if category in ("open_tasks", "completed_tasks"):
+                    self.assertTrue({"assignee_participant_name", "suggested_assignee_name", "due_at", "completed_at"}.issubset(labels))
+                    self.assertIn("meeting_participants.display_name AS assignee_participant_name", data_sql.string)
+                if category == "decisions":
+                    self.assertTrue({"context", "participants"}.issubset(labels))
 
     def test_attention_followup_query_excludes_sent_and_active_ids_and_is_owner_scoped(self):
         _prepare_meeting_imports()

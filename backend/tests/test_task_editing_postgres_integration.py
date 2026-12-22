@@ -400,19 +400,51 @@ class TaskEditingPostgresTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_overview_records_show_the_owner_assigned_participant(self) -> None:
         from app.repositories.analytics_repository import AnalyticsRepository
-        from shared.schemas.task import TaskUpdate
+        from app.services.analytics_service import AnalyticsService
+        from shared.schemas.task import TaskStatus, TaskUpdate
 
         meeting_id = await self._meeting(["Ananya", "Dev"])
         people = await self._participants(meeting_id)
         task_id = await self._ai_task(meeting_id)
-        await self._update(task_id, TaskUpdate(assignee_participant_id=people["Dev"].id, expected_version=1))
+        assigned = await self._update(task_id, TaskUpdate(assignee_participant_id=people["Dev"].id, expected_version=1))
+        self.assertEqual(assigned.assignee_participant_name, "Dev")
+        async def record(category):
+            async with self.session_factory() as session:
+                service = AnalyticsService(AnalyticsRepository(session))
+                result = await service.overview_records(self.owner, category=category, page=1, page_size=50)
+                foreign = await service.overview_records(self.other_owner, category=category, page=1, page_size=50)
+                self.assertNotIn(task_id, {str(r.id) for r in foreign.items})
+                return next(r for r in result.items if str(r.id) == task_id)
+
+        opened = await record("open_tasks")
+        self.assertEqual(opened.assignee_participant_name, "Dev")
+        self.assertEqual(opened.meeting_timezone, "Asia/Kolkata")
+        self.assertEqual(opened.suggested_assignee_name, "Ananya")
+        self.assertEqual(opened.due_at, assigned.due_at)
+        self.assertEqual(opened.created_at, assigned.created_at)
+        self.assertIsNone(opened.completed_at)
+        self.assertIsNone(opened.assignee_id)
+        self.assertIsNone(opened.assignee_email)
+
+        done = await self._update(task_id, TaskUpdate(status=TaskStatus.DONE))
+        completed = await record("completed_tasks")
+        self.assertEqual(completed.assignee_participant_name, "Dev")
+        self.assertEqual(completed.created_at, opened.created_at)
+        self.assertEqual(completed.due_at, opened.due_at)
+        self.assertIsNotNone(completed.completed_at)
+        self.assertGreaterEqual(completed.completed_at, opened.created_at)
+        from sqlalchemy import func, select
+        from shared.database.models.task import TaskCompletionEvent
         async with self.session_factory() as session:
-            rows, _ = await AnalyticsRepository(session).get_overview_records(
-                self.owner, category="open_tasks", offset=0, limit=50)
-        row = next(r for r in rows if str(r[0]) == task_id)
-        self.assertEqual(row[-2], "Dev")  # assignee_participant_name
-        self.assertEqual(row[-1], "Asia/Kolkata")  # meeting_timezone, so the UI can show the right day
-        self.assertEqual(row[11], "Ananya")  # AI suggestion still reported separately
+            event_time = await session.scalar(select(func.max(TaskCompletionEvent.completed_at)).where(
+                TaskCompletionEvent.task_id == uuid.UUID(task_id)))
+        self.assertEqual(completed.completed_at, event_time)
+
+        await self._update(task_id, TaskUpdate(assignee_participant_id=None, expected_version=done.version))
+        cleared = await record("completed_tasks")
+        self.assertIsNone(cleared.assignee_participant_name)
+        self.assertIsNone(cleared.suggested_assignee_name)  # Explicit owner unassignment suppresses the AI suggestion.
+        self.assertEqual(cleared.completed_at, completed.completed_at)
 
 
 if __name__ == "__main__":

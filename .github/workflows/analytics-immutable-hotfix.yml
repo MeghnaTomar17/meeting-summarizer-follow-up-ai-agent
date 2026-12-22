@@ -1,0 +1,285 @@
+name: Analytics immutable hotfix preparation
+on:
+  push:
+    branches: [fix/analytics-overview-record-mapping, fix/analytics-overview-approval]
+permissions:
+  contents: read
+  actions: read
+  issues: read
+  pull-requests: read
+env:
+  TRIVY_DISABLE_TELEMETRY: 'true'
+  DO_NOT_TRACK: '1'
+  OTEL_SDK_DISABLED: 'true'
+  HF_HUB_DISABLE_TELEMETRY: '1'
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  APP_ENV: testing
+jobs:
+  prepare-reviewed-hotfix:
+    if: github.ref_name == 'fix/analytics-overview-record-mapping'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Authenticate and load the original approved release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/analytics-hotfix"
+          mkdir -p "$root/original" "$root/previous"
+          a=50812ddb287497088eff75e0e29b60c37dc21497
+          b=f35d75fb3143bb631977552e7c19e66101c82139
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51032301394" | jq -e --arg a "$a" '.head_sha == $a and .status == "completed"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51032301394/jobs?per_page=100" | jq -e '[.jobs[] | select(.name != "images")] | length == 11 and all(.conclusion == "success")'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51038640157" | jq -e --arg b "$b" '.head_sha == $b and .status == "completed" and .conclusion == "success" and .path == ".github/workflows/security-archive-verification.yml"'
+          fetch() {
+            local id="$1" run="$2" name="$3" digest="$4" rev="$5" dest="$6"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" | jq -e --arg name "$name" --arg digest "sha256:$digest" --arg run "$run" --arg rev "$rev" '.name == $name and .expired == false and .digest == $digest and (.workflow_run.id|tostring) == $run and .workflow_run.head_sha == $rev'
+            curl --fail --silent --show-error --location --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$root/$name.zip"
+            printf '%s  %s\n' "$digest" "$root/$name.zip" | sha256sum -c -
+            python3 -m zipfile -e "$root/$name.zip" "$dest"
+          }
+          fetch 17536750882 51032301394 reviewable-images b68d0ef29338fc13ded495acc8f77519f794415d520e5cdc37487796f8009e32 "$a" "$root/original"
+          fetch 17538976441 51038640157 stage-b-security-evidence e11cc12c789d41d19cbc8a84efde33ef42ae365e92c6287dc405c38c924aabc0 "$b" "$root/previous"
+          (cd "$root/original"; sha256sum -c images.sha256; printf '%s  %s\n' fa637e2a9f17273eea2ceba999cd05fe0a3b9158944fc52b31538a1cb0483e99 images.tar.gz b5776f7a2894a355fc778addffbee79c82193ee33cf778b0d8a0641112c8e42a scans/scan-manifest.json | sha256sum -c -)
+          python3 scripts/verify-release-archive.py "$root/original" "$a"
+          previous="$root/previous/_temp/security-reports"
+          policy_file=$(find "$root/previous" -path '*/infrastructure/production/security-policy.json' -type f)
+          test -f "$policy_file"
+          jq -e --arg a "$a" '.status == "PASS" and .revision == $a and (.accepted|length) == 402 and (.unresolved|length) == 0' "$previous/policy-evaluation.json"
+          python3 scripts/verify-release-archive.py "$root/original" "$a" "$previous"
+          python3 scripts/evaluate-security-policy.py "$previous" --approvals "$policy_file" --fetch-owner-proof --owner-proof "$root/old-owner-proof.json"
+          rm "$root/reviewable-images.zip" # verified disposable runner copy
+          docker load -i "$root/original/images.tar.gz"
+          while IFS=$'\t' read -r image exact high critical; do test "$(docker image inspect --format '{{.Id}}' "$image")" = "$exact"; done < <(tail -n +2 "$root/original/scans/counts.tsv")
+          rm "$root/original/images.tar.gz" # verified and loaded; the remote artifact is unchanged
+      - name: Build exactly two source-only overlays
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/analytics-hotfix"
+          ctx="$root/context"
+          for f in backend/meeting-service/app/repositories/analytics_repository.py backend/meeting-service/app/services/analytics_service.py; do install -D -m 644 "$f" "$ctx/$f"; done
+          cat > "$ctx/Dockerfile" <<'EOF'
+          ARG BASE
+          FROM ${BASE}
+          COPY --chown=0:0 backend/ /app/backend/
+          EOF
+          for role in meeting worker; do
+            image="converra-$role:local"
+            old=$(docker image inspect --format '{{.Id}}' "$image")
+            docker tag "$old" "analytics-approved-parent-$role:local"
+            docker build --pull=false --network=none --build-arg "BASE=analytics-approved-parent-$role:local" -t "$image" "$ctx"
+          done
+          python3 scripts/verify-analytics-hotfix.py record-loaded "$root" "$GITHUB_SHA"
+      - name: Focused offline tests and guarded PostgreSQL integration
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/analytics-hotfix"
+          mkdir -p "$root/wheels" "$root/tests"
+          # Only the disposable test container installs pytest; production layers never run pip.
+          python3 -m pip download --only-binary=:all: --dest "$root/wheels" pytest==8.3.4
+          common=(--rm --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" -v "$root/wheels:/wheels:ro" -v "$root/tests:/results" -w /repo -e APP_ENV -e OTEL_SDK_DISABLED -e HF_HUB_DISABLE_TELEMETRY -e DO_NOT_TRACK -e PYTHONDONTWRITEBYTECODE=1 --entrypoint sh)
+          test_cmd='python -m pip install --disable-pip-version-check --no-cache-dir --no-index --find-links=/wheels --target=/tmp/testdeps pytest==8.3.4 && PYTHONPATH=/tmp/testdeps:/repo/backend python -B -m pytest -q -p no:cacheprovider "$@"'
+          docker run --network none "${common[@]}" -e DATABASE_URL=postgresql+asyncpg://unused:unused@127.0.0.1:1/unused_application converra-meeting:local -ec "$test_cmd" sh backend/tests/test_analytics_service.py backend/tests/test_analytics_routes.py backend/tests/test_gateway_analytics.py backend/tests/test_meeting_participants.py backend/tests/test_participant_identity_policy.py backend/tests/test_task_editing.py --junitxml=/results/offline.xml
+          docker network create --internal analytics-hotfix-test
+          docker run -d --network analytics-hotfix-test --name disposable-analytics-pg --network-alias disposable-analytics-pg -e POSTGRES_DB=converra_analytics_disposable_test -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci-disposable-only converra-postgres:security-candidate
+          trap 'docker stop disposable-analytics-pg' EXIT
+          for i in {1..60}; do docker exec disposable-analytics-pg pg_isready -h 127.0.0.1 -U ci && break; sleep 1; done
+          docker exec disposable-analytics-pg pg_isready -h 127.0.0.1 -U ci
+          export POSTGRES_INTEGRATION_TEST_DATABASE_URL=postgresql+asyncpg://ci:ci-disposable-only@disposable-analytics-pg:5432/converra_analytics_disposable_test
+          export DATABASE_URL=postgresql+asyncpg://unused:unused@disposable-analytics-pg:5432/unused_application
+          export ANALYTICS_SAMPLE_FIXTURE_ID=$(cat /proc/sys/kernel/random/uuid)
+          docker run --network analytics-hotfix-test "${common[@]}" -e DATABASE_URL="$POSTGRES_INTEGRATION_TEST_DATABASE_URL" converra-meeting:local -ec 'PYTHONPATH=/repo/backend python -m alembic upgrade head'
+          docker run --network analytics-hotfix-test "${common[@]}" -e DATABASE_URL -e POSTGRES_INTEGRATION_TEST_DATABASE_URL -e POSTGRES_TEST_EXPECTED_HOST=disposable-analytics-pg -e POSTGRES_TEST_EXPECTED_PORT=5432 -e POSTGRES_TEST_EXPECTED_DATABASE=converra_analytics_disposable_test -e RUN_POSTGRES_INTEGRATION=1 -e ANALYTICS_SAMPLE_FIXTURE_ID converra-meeting:local -ec "$test_cmd" sh backend/tests/test_analytics_postgres_integration.py backend/tests/test_meeting_participants_postgres_integration.py backend/tests/test_participant_identity_postgres_integration.py backend/tests/test_task_editing_postgres_integration.py --junitxml=/results/postgres.xml
+          python3 - "$root/tests" <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          import sys
+          for f in Path(sys.argv[1]).glob('*.xml'):
+              cases = ET.parse(f).findall('.//testcase')
+              assert cases and not any(c.find('skipped') is not None or c.find('failure') is not None or c.find('error') is not None for c in cases), f
+              print(f.name, len(cases), 'passed without skips')
+          PY
+      - name: Verify Trivy and retain full scans and exact release archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/analytics-hotfix"
+          cd "$RUNNER_TEMP"
+          base=https://github.com/aquasecurity/trivy/releases/download/v0.77.0
+          file=trivy_0.77.0_Linux-64bit.tar.gz
+          curl -fsSLO "$base/$file"
+          curl -fsSLO "$base/trivy_0.77.0_checksums.txt"
+          grep -F "  $file" trivy_0.77.0_checksums.txt | sha256sum -c -
+          tar xzf "$file" trivy
+          export PATH="$RUNNER_TEMP:$PATH"
+          cd "$GITHUB_WORKSPACE"
+          python3 -m unittest discover -s scripts/tests -p test_security_policy.py
+          # Stage A must not pass the security gate: no new-image approval exists.
+          status=0
+          bash scripts/verify-security-images.sh --preloaded-analytics-hotfix || status=$?
+          python3 scripts/verify-analytics-hotfix.py compare "$root" "$RUNNER_TEMP/security-reports"
+          test "$status" -eq 1
+          jq -e '.status == "FAIL" and (.accepted|length) == 0 and (.unresolved|length) == .raw_high_critical and .raw_high_critical > 0' "$RUNNER_TEMP/security-reports/policy-evaluation.json"
+          test -s "$RUNNER_TEMP/reviewable-images/owner-review/owner-review.json"
+          python3 scripts/verify-release-archive.py "$RUNNER_TEMP/reviewable-images" "$GITHUB_SHA"
+          mkdir "$root/deployment" "$root/review"
+          docker save converra-meeting:local converra-worker:local | gzip -1 > "$root/deployment/replacement-images.tar.gz"
+          python3 scripts/verify-analytics-hotfix.py verify-delta "$root" "$root/deployment/replacement-images.tar.gz"
+          cp "$root/image-comparison.json" "$root/deployment/"
+          cp "$RUNNER_TEMP/reviewable-images/images.sha256" "$root/deployment/full-release.sha256"
+          (cd "$root/deployment"; sha256sum replacement-images.tar.gz image-comparison.json full-release.sha256 > checksums.sha256)
+          cp "$root/deployment/"*.sha256 "$root/image-comparison.json" "$root/finding-comparison.json" "$root/review/"
+          cp "$RUNNER_TEMP/reviewable-images/owner-review/"* "$root/review/"
+          cp "$RUNNER_TEMP/security-reports/counts.tsv" "$root/review/"
+          python3 scripts/prepare-security-approval.py "$RUNNER_TEMP/reviewable-images" "$GITHUB_RUN_ID" "$(date -u +%F)" | tee "$root/review/approval-statement.txt"
+          echo 'Preparation passed; SECURITY RELEASE GATE REMAINS FAILED/PENDING AUTHENTICATED OWNER APPROVAL.'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hotfix-verification-evidence
+          path: |
+            ${{ runner.temp }}/analytics-hotfix/tests/
+            ${{ runner.temp }}/analytics-hotfix/*-comparison.json
+            ${{ runner.temp }}/analytics-hotfix/*.txt
+            ${{ runner.temp }}/security-reports/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotfix-owner-review
+          path: ${{ runner.temp }}/analytics-hotfix/review/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotfix-two-image-deployment
+          path: ${{ runner.temp }}/analytics-hotfix/deployment/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotfix-reviewable-images
+          path: ${{ runner.temp }}/reviewable-images/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  authenticate-approved-hotfix:
+    if: github.ref_name == 'fix/analytics-overview-approval'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: request
+          persist-credentials: false
+      - name: Validate request and preparation provenance
+        id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          f=request/.github/analytics-hotfix-approval.json
+          run=$(jq -er '.run_id | tostring | select(test("^[0-9]+$"))' "$f")
+          rev=$(jq -er '.revision | select(test("^[0-9a-f]{40}$"))' "$f")
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e --arg rev "$rev" '.head_sha == $rev and .head_branch == "fix/analytics-overview-record-mapping" and .status == "completed" and .conclusion == "success" and .path == ".github/workflows/analytics-immutable-hotfix.yml"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" | jq -e '[.jobs[] | select(.name == "prepare-reviewed-hotfix")] | length == 1 and all(.conclusion == "success")'
+          echo "revision=$rev" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.request.outputs.revision }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch and verify the exact full and delta artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          f=request/.github/analytics-hotfix-approval.json
+          run=$(jq -er '.run_id | tostring' "$f")
+          rev=$(jq -er '.revision' "$f")
+          fetch() {
+            local key="$1" name="$2" dest="$3" id digest zip
+            id=$(jq -er --arg k "$key" '.[$k].id | tostring | select(test("^[0-9]+$"))' "$f")
+            digest=$(jq -er --arg k "$key" '.[$k].zip_sha256 | select(test("^[0-9a-f]{64}$"))' "$f")
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" | jq -e --arg name "$name" --arg digest "sha256:$digest" --arg run "$run" --arg rev "$rev" '.name == $name and .expired == false and .digest == $digest and (.workflow_run.id|tostring) == $run and .workflow_run.head_sha == $rev'
+            zip="$RUNNER_TEMP/$name.zip"
+            curl --fail --silent --show-error --location --retry 3 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$zip"
+            printf '%s  %s\n' "$digest" "$zip" | sha256sum -c -
+            python3 -m zipfile -e "$zip" "$dest"
+            rm "$zip"
+          }
+          fetch full hotfix-reviewable-images "$RUNNER_TEMP/reviewed-images"
+          fetch delta hotfix-two-image-deployment "$RUNNER_TEMP/delta"
+          cd candidate
+          test "$(git rev-parse HEAD)" = "$rev"
+          (cd "$RUNNER_TEMP/reviewed-images" && sha256sum -c images.sha256)
+          (cd "$RUNNER_TEMP/delta" && sha256sum -c checksums.sha256)
+          cmp "$RUNNER_TEMP/reviewed-images/images.sha256" "$RUNNER_TEMP/delta/full-release.sha256"
+          python3 scripts/verify-release-archive.py "$RUNNER_TEMP/reviewed-images" "$rev"
+          python3 scripts/verify-analytics-hotfix.py verify-delta "$RUNNER_TEMP/delta" "$RUNNER_TEMP/delta/replacement-images.tar.gz"
+          python3 - "$RUNNER_TEMP" "$rev" <<'PY'
+          import csv,json,sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          m=json.loads((root/'delta/image-comparison.json').read_text())
+          assert m['revision']==sys.argv[2]
+          with (root/'reviewed-images/scans/counts.tsv').open() as f:
+              ids={x['image']:x['image_id'] for x in csv.DictReader(f,delimiter='\t')}
+          assert ids=={k:v['after'] for k,v in m['images'].items()}
+          PY
+      - name: Authenticate explicit new-image owner approval
+        working-directory: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          f=../request/.github/analytics-hotfix-approval.json
+          run=$(jq -er '.run_id | tostring' "$f")
+          date=$(jq -er '.approval_date | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))' "$f")
+          comment=$(jq -er '.owner_comment' "$f")
+          python3 scripts/prepare-security-approval.py "$RUNNER_TEMP/reviewed-images" "$run" "$date" --owner-comment "$comment"
+          python3 - <<'PY'
+          import importlib.util, pathlib, tempfile
+          spec=importlib.util.spec_from_file_location('policy','scripts/evaluate-security-policy.py')
+          p=importlib.util.module_from_spec(spec); spec.loader.exec_module(p)
+          approvals=pathlib.Path('infrastructure/production/security-policy.json')
+          with tempfile.TemporaryDirectory() as d:
+              proof=pathlib.Path(d)/'proof.json'
+              p.fetch_owner_proofs(approvals,proof)
+              p.verify_owner_proofs(p.read_json(approvals)['exceptions'],p.read_json(proof))
+          print('Authenticated exact owner approval verified.')
+          PY
+      - name: Fresh full release security gate without rebuild
+        working-directory: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          base=https://github.com/aquasecurity/trivy/releases/download/v0.77.0
+          file=trivy_0.77.0_Linux-64bit.tar.gz
+          curl -fsSLO "$base/$file"
+          curl -fsSLO "$base/trivy_0.77.0_checksums.txt"
+          grep -F "  $file" trivy_0.77.0_checksums.txt | sha256sum -c -
+          tar xzf "$file" trivy
+          export PATH="$RUNNER_TEMP:$PATH"
+          cd "$GITHUB_WORKSPACE/candidate"
+          bash scripts/verify-security-images.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hotfix-stage-b-security-evidence
+          path: |
+            ${{ runner.temp }}/security-reports/
+            ${{ runner.temp }}/delta/*.json
+            ${{ runner.temp }}/delta/*.sha256
+            candidate/infrastructure/production/security-policy.json
+            candidate/infrastructure/production/reviewed-image-source.json
+          if-no-files-found: error

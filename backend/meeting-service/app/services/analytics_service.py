@@ -142,14 +142,10 @@ class AnalyticsService:
         rows, total = await self._repository.get_overview_records(
             owner_id, category=category, offset=(page - 1) * page_size, limit=page_size
         )
-        names = ("id", "meeting_id", "meeting_title", "title", "description", "scheduled_at",
-                 "processing_status", "indexing_status", "status", "assignee_id", "assignee_email",
-                 "suggested_assignee_name", "due_at", "completed_at", "context", "participants", "created_at",
-                 "assignee_participant_name", "meeting_timezone")
         items = []
         for row in rows:
-            record = dict(zip(names, row))
-            if record["participants"] is None:
+            record = dict(row)
+            if record.get("participants") is None:
                 record["participants"] = []
             items.append(OverviewRecord(**record))
         return build_paginated_response(items, page=page, page_size=page_size, total=total)
