@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from pydantic import Field, SecretStr, model_validator
 
@@ -55,7 +57,7 @@ class GatewaySettings(SharedSettings):
     gmail_encryption_key: SecretStr = SecretStr("")
     google_redirect_uri: str = "http://127.0.0.1:5173/google-callback.html"
     jwt_secret: SecretStr = Field(default=SecretStr(_DEV_JWT_SECRET))
-    jwt_algorithm: str = "HS256"
+    jwt_algorithm: Literal["HS256"] = "HS256"
     jwt_expire_minutes: int = 60
     refresh_token_expire_seconds: int = Field(default=2_592_000, ge=60, le=31_536_000)
     internal_principal_private_key: SecretStr = Field(
@@ -90,7 +92,9 @@ class GatewaySettings(SharedSettings):
             msg = "INTERNAL_PRINCIPAL_PRIVATE_KEY must not use the development key in production"
             raise ValueError(msg)
         try:
-            load_pem_private_key(private_key.encode(), password=None)
+            key = load_pem_private_key(private_key.encode(), password=None)
+            if not isinstance(key, RSAPrivateKey) or key.key_size < 2048:
+                raise ValueError("RSA key of at least 2048 bits required")
         except (TypeError, ValueError) as error:
             msg = "INTERNAL_PRINCIPAL_PRIVATE_KEY must be a valid unencrypted PEM private key"
             raise ValueError(msg) from error

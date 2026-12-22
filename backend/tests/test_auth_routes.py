@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from fastapi.routing import iter_route_contexts
+
 import importlib
 import sys
 import unittest
@@ -63,7 +65,7 @@ class AuthenticationRouteTestCase(unittest.TestCase):
         )
 
     def test_auth_router_is_mounted_under_api_v1(self) -> None:
-        paths = {route.path for route in self.app.routes}
+        paths = {route.path for route in iter_route_contexts(self.app.routes)}
         self.assertNotIn("/api/v1/auth/signup", paths)
         self.assertNotIn("/api/v1/auth/login", paths)
         self.assertIn("/api/v1/auth/google", paths)

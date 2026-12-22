@@ -54,7 +54,7 @@ x-worker: &worker
 services:
   postgres:
     <<: *app
-    image: postgres:16.2-alpine
+    image: postgres:16.16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
     environment:
       POSTGRES_USER: converra
       POSTGRES_DB: converra
@@ -68,7 +68,7 @@ services:
     mem_limit: 1g
   redis:
     <<: *app
-    image: redis:7.2.7-alpine
+    image: redis:7.2-bookworm@sha256:6a8e28edea75d4d5e9c98447447cc6c69f5ddb451f79177b10d76e877a6bdee5
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?required}
     command: ["sh", "-ec", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\" --maxmemory-policy noeviction"]
@@ -81,6 +81,8 @@ services:
     mem_limit: 512m
   qdrant:
     <<: *app
+    # Security upgrade must advance each minor version on a verified volume copy.
+    # See docs/engineering/evidence/converra-production-security-remediation.md.
     image: qdrant/qdrant:v1.12.5
     volumes: [qdrant_data:/qdrant/storage]
     healthcheck:
@@ -91,6 +93,7 @@ services:
     mem_limit: 1g
   ollama:
     <<: *app
+    # OS-only security candidate is separate until Linux parity is reverified.
     image: ollama/ollama:0.40.25
     networks: [private, model-egress]
     environment:
@@ -307,7 +310,7 @@ services:
     depends_on:
       gateway-service: {condition: service_healthy}
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "--no-check-certificate", "--header=Host: converra.meghnatomar.live", "https://127.0.0.1/health"]
+      test: ["CMD", "curl", "-fsSk", "--header", "Host: converra.meghnatomar.live", "https://127.0.0.1/health"]
       interval: 20s
       timeout: 10s
       retries: 5

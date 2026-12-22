@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.security import HTTPAuthorizationCredentials
-from jose import jwt
+import jwt
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -120,6 +120,7 @@ class CurrentUserDependencyTestCase(unittest.TestCase):
             {
                 "sub": str(uuid.uuid4()),
                 "type": "access",
+                "iat": datetime.now(timezone.utc),
                 "exp": datetime.now(timezone.utc) + timedelta(minutes=60),
             },
             "different-secret",
@@ -148,6 +149,15 @@ class CurrentUserDependencyTestCase(unittest.TestCase):
         self.assertEqual(error.exception.http_status, 401)
         self.session.commit.assert_not_called()
         self.session.rollback.assert_not_called()
+
+    def test_unsigned_and_nonexpiring_tokens_are_rejected_before_lookup(self) -> None:
+        claims = {"sub": str(uuid.uuid4()), "type": "access", "iat": datetime.now(timezone.utc)}
+        tokens = (jwt.encode(claims, _SECRET, algorithm="HS256"), jwt.encode(claims, None, algorithm="none"))
+        for token in tokens:
+            with patch.object(self.module, "UserRepository") as repository:
+                with self.assertRaises(self.UnauthorizedError):
+                    asyncio.run(self.module.get_current_user(self._credentials(token), self.session))
+                repository.assert_not_called()
 
 
 if __name__ == "__main__":

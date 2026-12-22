@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
-from jose import jwt
-from jose.exceptions import ExpiredSignatureError, JWTError
+import jwt
+from jwt.exceptions import ExpiredSignatureError, PyJWTError as JWTError
 
 from shared.schemas.ai_job_envelope import AIProcessingJobEnvelope
 
@@ -128,12 +128,8 @@ def verify_job_authorization(
             algorithms=[_ALGORITHM],
             issuer=issuer,
             audience=audience,
-            options={
-                "require_exp": True,
-                "require_iat": True,
-                "require_sub": True,
-                "leeway": clock_skew_seconds,
-            },
+            options={"require": ["exp", "iat", "sub"]},
+            leeway=clock_skew_seconds,
         )
         expected_claims = {
             "sub", "type", "iss", "aud", "iat", "exp", "jti", "job_id",

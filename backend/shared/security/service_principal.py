@@ -5,8 +5,9 @@ from __future__ import annotations
 import math
 from datetime import datetime, timedelta, timezone
 
-from jose import jwt
-from jose.exceptions import JWTError
+import jwt
+from jwt.exceptions import PyJWTError as JWTError
+from shared.security.rsa_keys import signing_key, verification_key
 
 SERVICE_PRINCIPAL_TYPE = "service_principal"
 OUTBOX_PUBLICATION_ISSUER = "meeting-service"
@@ -35,7 +36,7 @@ def create_service_principal(
             "iat": issued_at,
             "exp": issued_at + timedelta(seconds=expires_seconds),
         },
-        private_key,
+        signing_key(private_key),
         algorithm="RS256",
     )
 
@@ -51,11 +52,11 @@ def verify_service_principal(
     """Verify a service identity assertion for one issuer, subject and audience."""
     claims = jwt.decode(
         token,
-        public_key,
+        verification_key(public_key),
         algorithms=["RS256"],
         issuer=issuer,
         audience=audience,
-        options={"require_exp": True, "require_iat": True},
+        options={"require": ["exp", "iat"]},
     )
     issued_at = claims.get("iat")
     expires_at = claims.get("exp")

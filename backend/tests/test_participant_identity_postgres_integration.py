@@ -178,17 +178,21 @@ class ParticipantIdentityPostgresIntegrationTestCase(unittest.IsolatedAsyncioTes
 
         async with self.session_factory() as session:
             tasks, followups = self._services(session)
+            # Supply the current optimistic-concurrency token so these checks
+            # reach membership validation rather than failing schema validation.
+            version = (await tasks.get_task(str(self.task_id), self.owner_id)).version
             for candidate in (self.outsider_id, uuid.uuid4()):
                 with self.assertRaises(AppValidationError):
                     await tasks.update_task(
-                        str(self.task_id), TaskUpdate(assignee_id=str(candidate)), self.owner_id
+                        str(self.task_id), TaskUpdate(assignee_id=str(candidate), expected_version=version), self.owner_id
                     )
                 await session.rollback()
 
             assigned = await tasks.update_task(
-                str(self.task_id), TaskUpdate(assignee_id=str(self.member_id)), self.owner_id
+                str(self.task_id), TaskUpdate(assignee_id=str(self.member_id), expected_version=version), self.owner_id
             )
             self.assertEqual(assigned.assignee_id, str(self.member_id))
+            self.assertEqual(assigned.version, version + 1)
             self.assertEqual(assigned.suggested_assignee_name, "Ravi")
 
             draft = await followups.get_followup(str(self.followup_id), self.owner_id)

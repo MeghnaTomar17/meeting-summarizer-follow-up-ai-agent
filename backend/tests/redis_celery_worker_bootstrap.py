@@ -96,7 +96,8 @@ class _ReportingExecutor:
         from redis import Redis
 
         meeting = SimpleNamespace(
-            id=MEETING_ID, created_by=USER_ID, timezone_name="UTC", deleted_at=None
+            id=MEETING_ID, created_by=USER_ID, timezone_name="UTC", deleted_at=None,
+            scheduled_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
         )
         transcript = SimpleNamespace(
             id=TRANSCRIPT_ID,

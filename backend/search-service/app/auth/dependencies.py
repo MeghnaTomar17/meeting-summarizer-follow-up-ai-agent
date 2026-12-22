@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose.exceptions import JWTError
+from jwt.exceptions import PyJWTError as JWTError
 
 from app.config.settings import SearchSettings, get_settings
 from shared.exceptions.common import UnauthorizedError

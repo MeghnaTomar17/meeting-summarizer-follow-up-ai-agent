@@ -1,0 +1,41 @@
+# Final security closure - run 51027135905 (c175e24)
+
+**HOLD. No exceptions approved.** Candidate branch only; main/Azure/production data untouched. Run [51027135905](https://github.com/MeghnaTomar17/meeting-summarizer-follow-up-ai-agent/actions/runs/51027135905), revision c175e24091fdc356987b3d9174ef5b35cd4414c6. Complete logs downloaded (suite 137859073912); candidate-scans ZIP SHA256 `bad8e1d05899ebca5b57200b52607df055f01732da97a94e359fb5dac7f1033c`; postgres variant `eba70a011c6f5c3610546e0cec68fa037d9282915ae0b0c7a6d1b6504ee53c79`; qdrant variant `51c8bb2bc2b79ddced1b2f113e69b897d285ddccc40f9b61e0181faadee34899` all matched GitHub. Evidence extracted in D:/workspace/converra-ci-51027135905. Six-image archive upload 273541798 bytes (ZIP SHA256 `48701202275dcb513367559fea9e6ddb1486c2cd05e47a369ac4f949e2993d63`); local download did not complete. This confirms successful upload but not local byte verification of the archive.
+
+## Failure classification
+
+Postgres Alpine log step 4: PostgreSQL 16.16 ready, Gosu go1.26.12 and source revision matched, UID/GID checks passed, CREATE TABLE and INSERT succeeded. The incorrect-password `psql` connection from loopback returned 1 row; the script intentionally exited 1. PostgreSQL Docker image defaults to local trust (https://github.com/docker-library/docs/blob/master/postgres/content.md); the application connects from a separate network peer, not loopback. Changed only the guarded probe to a separate psql container on `variant-isolated`, with correct password, explicit wrong-password **diagnostic** assertion, persistence check and cleanup. No change to postgres image, auth policy, DB schema or production data. Candidate and baseline PostgreSQL both passed 63 integrations in this run. Rerun required to confirm corrected probe.
+
+All six functional gates passed (backend 1283/1290 passed, 71 skips each; PostgreSQL 63/63; frontend 196/196 with typecheck/build). Redis 8/8 each, Nginx TLS/SPA/health, Qdrant 5 passed/1 real embedding skipped, cap effective/bounding zero and NoNewPrivs1, point persisted after restart. Aggregate image job expected FAIL with empty approval policy. No app logic/dependency/image recipe changed in this batch. All 10 image IDs changed from 5a6503d. Exact key comparison: 402/402 same CVE/package/version/target/type/severity, no scanner fix changes, 45 CVEs, 90 grouped entries. Five backends 65 each; Qdrant 77; PostgreSQL, Nginx, Redis, Ollama 0. Total 402 HIGH / 0 CRITICAL.
+
+## Owner review (not active policy)
+
+`security-owner-review-c175e24.csv` contains all 402 current observations, each exact image ID, installed/fixed versions, prerequisites, advisory, controls, residual risk and proposed expiry (2027-01-21 if approved Dec 22). Complete technical proposal: 376 non-applicable and 26 mitigated. The 12 glibc rows CVE-2026-146838 (2.41-12+deb13u6, libc-bin/libc6 across backend/Qdrant) are now proposed non-applicable: exact aggregate inventory `locale -a`: C, C.utf8, POSIX; LC_CTYPE C.UTF-8 for all backends, POSIX Qdrant. No application locale selector, no yi_US/CP1255 locale; CP1258 has no supported locale. Debian tracker confirms unfixed stable, unstable fixed, minor/no DSA (https://security-tracker.debian.org/tracker/CVE-2026-146838). Do not install unstable libc. Keep locale and conversion boundaries.
+
+Qdrant CVE-2026-54369 libacl1 2.3.2-2+b1 proposed mitigated, not non-applicable: symlink/pathname ACL prerequisite, native ldd lacks libacl, no app ACL caller, root remains owner but CapEff/CapBnd zero, NoNewPrivs1, isolated storage, native service variant restart and owner isolation passed. Stable Debian fix pending point release; upstream 2.4.0, Debian 2.4.0-1 in forky/sid (https://security-tracker.debian.org/tracker/CVE-2026-54369). Do not remove libacl (coreutils/tar/sed/passwd dependency) or mix unstable ABI. Exact aggregate asset paths and no node/npm verified. The existing 25 dashboard mitigations plus Qdrant ACL proposal require exact Stage A entrypoint/asset probes (separate variant ID is not proof for aggregate). Verify recorded entrypoint manually for attacker-controlled pathname calls. Keep cap drop, private network, disabled dashboard, no shell/host mount or untrusted archive ingestion; reassess upstream fixed bundles. No stable compatible patch demonstrated for the remaining Debian findings. The prior 364+25 dispositions remain unchanged in technical scope; same finding identity does not transfer approval. Kerberos inventory no realm/keytab/config path and no app Kerberos auth. SQLite native Python dependency is retained, remote Qdrant store only, not exposed SQL/FTS ingestion. No scanner exclusions activated.
+
+## Two-stage release gate
+
+Stage A push this verification-only commit to `security/production-remediation`. All 11 other jobs must pass. Images job builds all ten once, scans raw all severity/package inventory, exact Qdrant HTTP/entrypoint controls, seals reports and runtime evidence. Creates one shared-layer-deduplicated `docker save | gzip` archive of ALL ten, hard compressed limit 8 GiB, retention seven days. Validates config digests against exact scanned tag map and all sealed reports before upload. Generation only rebinds exact matching prior finding identities and fix versions; unknown changes fail pending review. Candidate scan artifact includes `owner-review` CSV/JSON. `reviewable-images` contains archive, revision, raw scans, SHA256 of archive and manifest and review package. The expected FAIL is empty policy; size/upload of the expanded archive is not yet verified. Download and retain both artifacts and published ZIP digests before expiry. Do NOT approve historical CSV IDs. No public registry or production credentials.
+
+Stage B: verify downloaded ZIP digest against GitHub, extract to a temporary directory (example D:/workspace/converra-final-stage-a). From security clone run:
+
+```powershell
+python scripts/verify-release-archive.py D:/workspace/converra-final-stage-a <Stage-A-full-revision>
+python scripts/prepare-security-approval.py D:/workspace/converra-final-stage-a <Stage-A-run-id> <actual-UTC-approval-date>
+```
+
+Inspect every CSV row, the exact Qdrant entrypoint/HTTP proof and counts, confirm no required gate missing. If acceptable, owner posts the printed exact `Converra security exception approval sha256:<digest>` line on a repository issue/PR; batch binds ten-image archive SHA as part of each entry. No vague approval. Then, **only after owner posts**:
+
+```powershell
+python scripts/prepare-security-approval.py D:/workspace/converra-final-stage-a <Stage-A-run-id> <same-UTC-date> --owner-comment '<exact issue-comment URL>'
+git add infrastructure/production/security-policy.json infrastructure/production/reviewed-image-source.json
+git commit -m 'security: record exact release candidate owner-approved dispositions'
+git push origin security/production-remediation
+```
+
+Trusted CI confirms Stage A completed and all 11 non-image gates passed, checks source branch/workflow/revision ancestry and only two review metadata files differ. Loads ten images without a rebuild; rescan current DB, rejects changed IDs/findings/fix availability, expires/forged/unused approvals, manifest or archive tamper; authenticates actual owner comment via read-only GitHub API. Raw reports remain separate, no severity filtering. All existing regression jobs still run independently. Stage B passing means security risk decisions accepted for exact images, not production approval. If archive too large/expired, no fallback to rebuild with approvals; re-stage artifact capacity with owner approval. If a new advisory or patch appears, investigate it; no carry-forward by tag.
+
+## Remaining independent release gates
+
+Local policy tests and archive integrity synthetic tests pass; Windows Bash/Docker unavailable to agent, so no claim that the new ten-image archive upload, Qdrant exact asset probe or PostgreSQL updated check passed live. Stage A then owner decision then Stage B; final model identity/tokenizer 16 probes and real Qwen roundtrip using verified offline model store on disposable Linux remain mandatory. Preserve original Azure resources and data; verify empty Qdrant storage independently before any proposed fresh volume. No Azure deployment or merging. Public deployment HOLD.

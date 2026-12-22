@@ -74,8 +74,16 @@ class ApiDesignTestCase(unittest.TestCase):
 
         parent = APIRouter(prefix="/api/v1")
         parent.include_router(child, prefix="/meetings")
-        route_paths = [route.path for route in parent.routes]
-        self.assertIn("/api/v1/meetings/example", route_paths)
+        # Assert the public contract instead of FastAPI's internal route storage,
+        # which is now a tree of included routers rather than a flat list.
+        app = FastAPI()
+        app.include_router(parent)
+        self.assertIn("/api/v1/meetings/example", app.openapi()["paths"])
+        client = TestClient(app)
+        response = client.get("/api/v1/meetings/example")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok"})
+        self.assertEqual(client.get("/meetings/example").status_code, 404)
 
     def test_health_endpoints_outside_api_v1(self) -> None:
         for path in ("/health", "/health/live", "/health/ready"):

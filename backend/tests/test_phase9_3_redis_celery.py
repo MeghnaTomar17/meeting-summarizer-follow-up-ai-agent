@@ -11,6 +11,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 from celery import Celery
@@ -25,6 +26,89 @@ JOB_ID = UUID("50000000-0000-0000-0000-000000000005")
 MEETING_ID = UUID("30000000-0000-0000-0000-000000000003")
 TRANSCRIPT_ID = UUID("40000000-0000-0000-0000-000000000004")
 USER_ID = UUID("10000000-0000-0000-0000-000000000001")
+
+
+def _guarded_test_publisher(broker_url: str) -> Celery:
+    # Celery Settings.broker_url prioritizes CELERY_BROKER_URL over the
+    # constructor. The integration guard deliberately points that variable
+    # away from the disposable broker. Bind both operation-specific routes
+    # explicitly, without changing the guard or any application settings.
+    publisher = Celery("phase9.3-integration-publisher", broker=broker_url, backend=None)
+    publisher.conf.update(broker_read_url=broker_url, broker_write_url=broker_url)
+    if publisher.conf.broker_read_url != broker_url or publisher.conf.broker_write_url != broker_url:
+        raise RuntimeError("Integration publisher broker routes do not match the approved target.")
+    return publisher
+
+
+class Phase9_3PublisherIsolationTests(unittest.TestCase):
+    def test_guarded_publisher_routes_ignore_application_broker(self):
+        sentinel = "redis://127.0.0.1:1/1"
+        approved = "redis://:synthetic@disposable-redis:6379/9"
+        with patch.dict(os.environ, {"CELERY_BROKER_URL": sentinel,
+                                    "CELERY_BROKER_READ_URL": "",
+                                    "CELERY_BROKER_WRITE_URL": ""}):
+            publisher = _guarded_test_publisher(approved)
+            self.assertEqual(publisher.conf.broker_url, sentinel)
+            self.assertEqual(publisher.conf.broker_read_url, approved)
+            self.assertEqual(publisher.conf.broker_write_url, approved)
+            # Construct connections without opening sockets.
+            for connection in (publisher.connection_for_read(), publisher.connection_for_write()):
+                self.assertEqual(connection.hostname, "disposable-redis")
+                self.assertEqual(connection.port, 6379)
+                self.assertEqual(connection.virtual_host, "9")
+                self.assertEqual(connection.password, "synthetic")
+            self.assertEqual(os.environ["CELERY_BROKER_URL"], sentinel)
+
+    def test_guarded_publisher_rejects_conflicting_operation_override(self):
+        with patch.dict(os.environ, {"CELERY_BROKER_READ_URL": "redis://127.0.0.1:1/1"}):
+            with self.assertRaisesRegex(RuntimeError, "approved target"):
+                _guarded_test_publisher("redis://:synthetic@disposable-redis:6379/9")
+
+    def test_worker_bootstrap_executes_current_meeting_contract(self):
+        # Isolate bootstrap module imports just as the real subprocess does.
+        # Only the report sink is mocked; the owner-scoped transcript provider
+        # and deterministic summary/tasks pipeline execute unchanged.
+        env = os.environ.copy()
+        env.update({
+            "PYTHONPATH": os.pathsep.join(map(str, (
+                BACKEND_ROOT / "tests", WORKER_ROOT, BACKEND_ROOT,
+                AI_ROOT, BACKEND_ROOT / "meeting-service",
+            ))),
+            "CELERY_BROKER_URL": "redis://127.0.0.1:1/1",
+            "CELERY_BROKER_READ_URL": "redis://127.0.0.1:1/1",
+            "CELERY_BROKER_WRITE_URL": "redis://127.0.0.1:1/1",
+            "MANNERAI_REDIS_TEST_REPORT_KEY": "synthetic-probe",
+            "BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY": "",
+            "APP_ENV": "testing",
+            "OTEL_SDK_DISABLED": "true",
+            "HF_HUB_DISABLE_TELEMETRY": "1",
+            "DO_NOT_TRACK": "1",
+        })
+        code = """
+import asyncio
+import json
+from unittest.mock import patch
+from uuid import uuid4
+import redis_celery_worker_bootstrap as b
+from shared.security.execution_context import TrustedExecutionContext
+job = b._ai["AIProcessingJob"].from_authenticated_context(
+    job_id=uuid4(), meeting_id=b.MEETING_ID, transcript_id=b.TRANSCRIPT_ID,
+    requested_operations=["summary", "tasks"],
+    execution_context=TrustedExecutionContext._issue_from_authenticated_user_id(b.USER_ID),
+)
+with patch("redis.Redis.from_url") as redis:
+    result = asyncio.run(b._ReportingExecutor().execute(job))
+    assert result.status.value == "completed", result.failure
+    report = json.loads(redis.return_value.set.call_args.args[1])
+    assert report["status"] == "completed"
+    assert report["user_id"] == str(b.USER_ID)
+    assert report["requested_operations"] == ["summary", "tasks"]
+"""
+        process = subprocess.run(
+            [sys.executable, "-c", code], cwd=REPO_ROOT, env=env,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(process.returncode, 0, "Worker bootstrap fixture did not complete.")
 
 
 class Phase9_3BrokerConfigurationTests(unittest.TestCase):
@@ -207,6 +291,8 @@ class LiveRedisCeleryExecutionTests(unittest.TestCase):
                     ]
                 ),
                 "CELERY_BROKER_URL": broker_url,
+                "CELERY_BROKER_READ_URL": broker_url,
+                "CELERY_BROKER_WRITE_URL": broker_url,
                 "BACKGROUND_JOB_VERIFICATION_PUBLIC_KEY": public_pem,
                 "MANNERAI_REDIS_TEST_JOB_ID": str(job_id),
                 "MANNERAI_REDIS_TEST_REPORT_KEY": report_key,
@@ -233,7 +319,7 @@ class LiveRedisCeleryExecutionTests(unittest.TestCase):
             stderr=subprocess.DEVNULL,
         )
         try:
-            publisher = Celery("phase9.3-integration-publisher", broker=broker_url, backend=None)
+            publisher = _guarded_test_publisher(broker_url)
             publisher.conf.update(
                 broker_connection_timeout=settings.celery_broker_connection_timeout,
                 broker_transport_options={

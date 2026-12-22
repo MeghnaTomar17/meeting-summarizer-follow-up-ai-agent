@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from jose import jwt
+import jwt
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 WORKER_ROOT = BACKEND_ROOT / "worker-service"

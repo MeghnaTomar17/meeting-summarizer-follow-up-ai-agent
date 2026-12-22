@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
-from jose import jwt
-from jose.exceptions import JWTError
+import jwt
+from jwt.exceptions import PyJWTError as JWTError
 
 from shared.schemas.transcript_index_cleanup_job import (
     TRANSCRIPT_CLEANUP_COLLECTION,
@@ -120,7 +120,7 @@ def verify_transcript_index_cleanup_authorization(
             algorithms=[_ALGORITHM],
             issuer=_ISSUER,
             audience=_AUDIENCE,
-            options={"require_exp": True, "require_iat": True, "require_sub": True},
+            options={"require": ["exp", "iat", "sub"]},
         )
         expected = {
             "sub", "service_sub", "type", "iss", "aud", "iat", "exp", "jti",

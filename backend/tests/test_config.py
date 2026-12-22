@@ -85,6 +85,12 @@ class ConfigTestCase(unittest.TestCase):
         with self.assertRaises(ValidationError):
             SharedSettings(internal_principal_algorithm="HS256")
 
+    def test_gateway_algorithm_cannot_be_overridden_to_asymmetric_or_none(self) -> None:
+        gateway_module = _load_service_settings_module("gateway-service")
+        for algorithm in ("RS256", "none", "HS384"):
+            with self.subTest(algorithm=algorithm), self.assertRaises(ValidationError):
+                gateway_module.GatewaySettings(jwt_algorithm=algorithm)
+
     def test_cached_settings_behavior(self) -> None:
         first = get_base_settings()
         second = get_base_settings()

@@ -1,6 +1,6 @@
 # One shared dependency layer; each target copies only its service code.
-FROM python:3.12.10-slim-bookworm AS base
-RUN apt-get update && apt-get install -y --no-install-recommends curl \
+FROM python:3.12.16-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS base
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 appuser && useradd -u 10001 -g 10001 -M appuser
 WORKDIR /app
@@ -9,7 +9,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/shared ./backend/shared
 COPY infrastructure/production/check-process.py /app/check-process.py
 RUN mkdir /app/runtime /app/parity && chown 10001:10001 /app/runtime /app/parity
-ENV PYTHONPATH=/app/backend APP_ENV=production PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV PYTHONPATH=/app/backend APP_ENV=production PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+    FASTAPI_OTEL_AUTO_CONFIGURE=false OTEL_SDK_DISABLED=true HF_HUB_DISABLE_TELEMETRY=1
 USER 10001:10001
 
 FROM base AS gateway

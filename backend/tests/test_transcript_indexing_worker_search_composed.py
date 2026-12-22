@@ -14,7 +14,7 @@ from uuid import uuid4
 import httpx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from jose import jwt
+import jwt
 from pydantic import SecretStr
 
 BACKEND = Path(__file__).resolve().parents[1]
